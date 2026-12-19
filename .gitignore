@@ -1,0 +1,51 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Gradle / JVM
+.gradle/
+**/.gradle/
+**/build/
+**/.kotlin/
+
+# Android
+.android-home/
+android/.gradle/
+android/**/build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Windows / driver artifacts
+/artifacts/
+*.sys
+*.inf.bak
+*.cat
+*.pdb
+*.obj
+*.lib
+*.dll
+*.exe
+windows/**/bin/
+windows/**/obj/
+driver/**/bin/
+driver/**/obj/
+
+# Test and benchmark output
+/tmp/
+*.profraw
+perf.data*
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local runtime data, archives, and quarantine artifacts
+/dev-data/
+/$data/
+/visual.zip
+/installer/quarantine/

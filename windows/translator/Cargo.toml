@@ -1,0 +1,13 @@
+[package]
+name = "hyperdrive-translator"
+description = "HyperDrive Desktop block operation translator and HDP client wrapper"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hdp = { path = "../../protocol/hdp" }

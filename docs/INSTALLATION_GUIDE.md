@@ -1,0 +1,346 @@
+# HyperDrive X — Installation and Build Guide
+
+Status (2026-12-19): the Rust workspace, `hyperdrive-service.exe`, and
+`hyperdrive-desktop.exe` build and pass tests/smoke checks on this Windows host.
+Windows installers and the `HyperDriveVmd` Storport driver package exist as
+scripts/source but have **not been executed end-to-end** (no admin rights, no
+WDK kernel headers, no disposable Windows 11 VM here). The driver is unverified
+and must only be installed in a disposable test VM. Android APK builds were done
+earlier on Linux; the user reports building the latest APK in GitHub Codespaces
+and running it on a phone (raw build log not supplied here) and the build is not
+reproduced on this host. An optional **loopback iSCSI target** lets the service
+export the paired phone's disk to Windows' in-box iSCSI Initiator without
+installing a kernel driver, test-signing, or changing Secure Boot. Locally it
+is tested only against in-house loopback initiators. In a user-reported field
+run on 2026-12-19 (console-mode service, ADB forwarding to `127.0.0.1:41443`),
+`service.log` + diagnostics showed the real Windows initiator logging in/out
+(one active 1 GiB session, 41,326 SCSI commands, reads/writes/2 flushes, zero
+protocol errors) and the user reports Disk Management/GPT/NTFS plus installing
+and launching Counter-Strike 1.6 from the disk. Raw Disk Management/NTFS
+output, TRIM (`unmaps=0`), reconnect, read-only, SCM install, Wi-Fi/tethering,
+and benchmarks remain unverified (see [ISCSI_TARGET.md](ISCSI_TARGET.md)).
+
+Date: 2026-12-19
+
+## 1. What exists
+
+```text
+windows/iscsi/                in-house loopback iSCSI target crate (hyperdrive-iscsi)
+windows/service/              HyperDriveXService runtime + hyperdrive-service.exe
+windows/desktop/              HyperDrive Desktop egui app + hyperdrive-desktop.exe
+driver/                       HyperDriveVmd Storport miniport source, INF, WDK project, scripts, VM plan
+installer/                    install/uninstall scripts + quarantine of a foreign script
+install.ps1                   elevated one-shot Windows installer (service + desktop + optional driver)
+install.sh                    safe POSIX developer helper (fmt/clippy/test/build only)
+protocol/hdp/                 Rust HDP crate, session engines, vectors, fuzz crate
+android/                      storage engine (v1/v2), server host, TLS transport, JNI, Compose app
+shared/                       secure-transport, hdp-io, control-api, windows-abi
+windows/                      translator, connection, transport, bridge, cache, encryption, dpapi, iscsi, service, desktop
+docs/                         architecture, protocol, format, security, status, tests, audit, iSCSI
+```
+
+Prerequisites:
+
+- **Windows build (verified here):** Rust stable (tested with 1.97.1) with the
+  MSVC toolchain; PowerShell 5.1 for scripts. No admin rights are needed to
+  build/test/smoke the service and desktop app.
+- **Windows service/driver install:** elevated PowerShell on Windows 10/11.
+- **Driver build:** disposable Windows 11 x64 VM with VS 2022 "Desktop
+  development with C++", matching Windows SDK + WDK (kernel-mode headers,
+  `storport.lib`, Inf2Cat), and test-signing enabled for the VM only.
+- **Android build (not verified here):** Java 17+, Gradle, Android SDK platform
+  36 / NDK 27.2.12479018, `cargo-ndk`, Rust Android targets (details in
+  `android/README.md`). Optional Kotlin/JVM conformance needs Java + Gradle.
+
+## 2. Build and test on Windows (verified on this host)
+
+From the repository root in PowerShell:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --workspace --release
+```
+
+Expected: 296 tests pass, 0 failures; release binaries at
+`target\release\hyperdrive-service.exe` and
+`target\release\hyperdrive-desktop.exe`. See `TEST_RESULTS.md` for the full
+breakdown and evidence.
+
+Run the service without installing it (foreground, throwaway data directory):
+
+```powershell
+$dir = Join-Path $env:TEMP ("hdx-dev-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+.\target\release\hyperdrive-service.exe --console --data-dir $dir --bind-addr 127.0.0.1:47610
+```
+
+Type `stop` + Enter or press Ctrl+C to exit. Optional kernel bridge loop (logs
+an error and retries when `HyperDriveVmd` is not installed):
+
+```powershell
+.\target\release\hyperdrive-service.exe --console --data-dir $dir --driver-bridge
+```
+
+Optional loopback iSCSI target for this run (in-memory override, not written to
+`config.json`; `127.0.0.1:0` picks an ephemeral port):
+
+```powershell
+.\target\release\hyperdrive-service.exe --console --data-dir $dir --iscsi --iscsi-bind 127.0.0.1:0
+```
+
+Launch the desktop app (it connects to `127.0.0.1:47610` using the token in the
+data directory):
+
+```powershell
+.\target\release\hyperdrive-desktop.exe
+```
+
+Service CLI flags: `--console`, `--data-dir <PATH>`, `--bind-addr <ADDR>`
+(loopback only), `--driver-bridge`, `--iscsi`, `--iscsi-bind <ADDR>` (loopback
+only; for this run only), `--run-seconds <N>`, `--version`, `--help`.
+Environment override: `HYPERDRIVEX_DATA_DIR`.
+
+Data directory (default `%ProgramData%\HyperDriveX`):
+
+```text
+config.json           bind_addr, vault_name, client_device_name, client_name, driver_bridge, gaming_mode,
+                      iscsi_enabled, iscsi_bind_addr, iscsi_target_name, iscsi_read_only
+identity.dpapi        service identity, current-user DPAPI-protected
+control.token         64 hex characters for the loopback control API
+paired_servers.json   paired phone records
+vault\vault.hdx       format-v2 encrypted local vault
+vault\vault.meta.json vault metadata (name, key mode, geometry)
+vault\vault.key.dpapi DPAPI-wrapped vault key (only for DPAPI-mode vaults)
+service.log           local log
+```
+
+The control API is newline-delimited JSON over loopback TCP after a bearer-token
+handshake (`control.token`); commands cover ping/status/logs, pairing, remote
+disk I/O, vault management, `set_gaming_mode`, and `set_iscsi`. The desktop app
+(seven sections, including **iSCSI Target**) is the intended client.
+`StatusReport.iscsi` carries the iSCSI target state, listen address, metrics,
+and last error. The iSCSI config fields default to `iscsi_enabled=false`,
+`iscsi_bind_addr="127.0.0.1:3260"`,
+`iscsi_target_name="iqn.2026-01.local.hyperdrive:disk0"`, and
+`iscsi_read_only=false`; older `config.json` files without them load unchanged.
+
+## 3. Windows installation (elevated; scripts unverified end-to-end)
+
+Build the release binaries first. Then from an **elevated** PowerShell in the
+repository root:
+
+```powershell
+.\install.ps1                      # service + desktop (no kernel driver)
+.\install.ps1 -SkipDesktop         # service only
+.\install.ps1 -DesktopShortcut     # also create a Public Desktop shortcut
+.\install.ps1 -WithDriver          # also process the driver INF and enable driver bridge
+```
+
+`install.ps1` parameters: `-InstallDir` (default `%ProgramFiles%\HyperDriveX`),
+`-DataDir` (default `%ProgramData%\HyperDriveX`), `-ServiceExe`, `-DesktopExe`,
+`-SkipDesktop`, `-WithDriver`, `-DriverInfPath`, `-DriverBridge`,
+`-DisableDriverBridge`, `-SkipStart`, `-DesktopShortcut`.
+
+What `install.ps1` does (each step is a child script run with `powershell.exe
+-File` and checked for exit code):
+
+1. **`installer\install-service.ps1`** — validates `hyperdrive-service.exe
+   --version`, copies it to `<InstallDir>\hyperdrive-service.exe`, prepares the
+   data directory and ACLs (`icacls /inheritance:r`, SYSTEM/Administrators full
+   control, local `Users` read/execute on the directory; `config.json` RX and
+   `control.token` R for `Users` so the desktop app can connect), optionally
+   sets `driver_bridge` in `config.json` (`-DriverBridge` /
+   `-DisableDriverBridge`), creates/reconfigures the auto-start service
+   `HyperDriveXService` as LocalSystem with `binPath = "\"<exe>\""[ --data-dir
+   "<DataDir>"]` (no bridge flag in binPath), configures failure actions
+   `restart/5000/restart/10000/restart/30000` with reset `86400`, starts the
+   service, and checks that it is running and serving `control.token`.
+   Binding is loopback-only (`127.0.0.1:47610` by default).
+2. **`installer\deploy-desktop.ps1`** (unless `-SkipDesktop`) — copies
+   `hyperdrive-desktop.exe` to `<InstallDir>` and creates a Public Start Menu
+   shortcut `HyperDrive X.lnk` (plus a Public Desktop shortcut with
+   `-DesktopShortcut`; `-NoShortcut` skips shortcuts).
+3. **`driver\install-driver.ps1`** (only with `-WithDriver`) — uses the newest
+   `HyperDriveVmd.inf` under `artifacts\driver` unless `-DriverInfPath` is
+   given. See section 4: a WDK-built, signed (test-signed in a disposable VM)
+   package must exist first. `-WithDriver` also enables the service driver
+   bridge unless `-DisableDriverBridge` is passed.
+
+Notes and cautions:
+
+- The data directory ACL makes `control.token` readable by any local user so the
+  desktop app can connect. That is convenient for a single-user machine but
+  means any local user can command the service; see `SECURITY_MODEL.md` and
+  `KNOWN_LIMITATIONS.md`.
+- The scripts were only syntax-checked and non-admin guard-checked on this host.
+  They have **never** run elevated; expect to debug paths/ACL/SCM details on the
+  first real VM install.
+- Uninstall the service and desktop:
+
+  ```powershell
+  .\installer\uninstall-service.ps1            # adds -PurgeData to remove the data directory
+  .\driver\uninstall-driver.ps1                # elevated; removes device + staged package
+  ```
+
+### 3.1 Attaching the phone disk via iSCSI (elevated Windows; user-reported working, not reproduced here)
+
+This path uses Windows' built-in iSCSI Initiator and needs **no kernel driver,
+no test-signing, and no Secure Boot change**. Locally it is verified only
+against in-house loopback initiators. In the user-reported field run on
+2026-12-19 (console-mode service, ADB forwarding to `127.0.0.1:41443`, 1 GiB
+store), the supplied `service.log` + diagnostics show the target listening on
+`127.0.0.1:3260`, the real Windows initiator logging in/out (`logins=3`,
+`logouts=2`, one active session), 41,326 SCSI commands, reads/writes/2 flushes,
+and zero protocol errors; the user reports Disk Management/GPT/NTFS and running
+Counter-Strike 1.6 from the disk. Raw Disk Management/NTFS output,
+TRIM (`unmaps=0`), reconnect, read-only export, SCM installation, and any
+benchmark remain unverified. The steps below are the intended flow from
+`ISCSI_TARGET.md` §6.
+
+Prerequisites: `HyperDriveXService` is running (for example
+`Start-Service HyperDriveXService` in an elevated PowerShell, or a console
+`hyperdrive-service.exe` run), a paired phone is connected with session state
+`ACTIVE`, and the iSCSI target is enabled (desktop **iSCSI Target -> Turn
+iSCSI target on**, or `ControlCommand::SetIscsi { enabled: true }`; default
+listener `127.0.0.1:3260`, default target
+`iqn.2026-01.local.hyperdrive:disk0`). Then in an **elevated Command Prompt**:
+
+```bat
+iscsicli QAddTargetPortal 127.0.0.1 3260
+iscsicli QAddTarget iqn.2026-01.local.hyperdrive:disk0
+iscsicli QLoginTarget iqn.2026-01.local.hyperdrive:disk0
+```
+
+Open Disk Management (`diskmgmt.msc`), locate the new disk (vendor `HYPERDRV`,
+product `X Mobile Disk`), bring it **Online**, initialize it as **GPT** (this
+destroys any previous partition table in the exported phone image), create an
+**NTFS** volume, and assign a drive letter. Detach with:
+
+```bat
+iscsicli SessionList
+iscsicli LogoutTarget <SessionId>
+```
+
+(Log out **before** turning the target off or disconnecting the phone.)
+Troubleshooting, security, and limitations are in `ISCSI_TARGET.md`: the target
+is loopback-only, has **no CHAP authentication** (any local process can reach
+it while enabled), offers no persistent reservations/MPIO/iSER/iSCSI boot, and
+has no performance numbers. `--iscsi`/`--iscsi-bind` are per-run overrides only
+and do not persist `iscsi_enabled`.
+
+Field-run notes (2026-12-19): the two `control authentication rejected` log
+warnings were control-API token rejections before the desktop connected, not
+iSCSI logins (`rejected_logins=0`, `protocol_errors=0`). `allocated_blocks=0`
+in diagnostics is a connect-time bootstrap snapshot, not live allocation.
+Counter-Strike 1.6's reported "106+ FPS" is anecdotal game-runtime evidence,
+not a storage benchmark.
+
+## 4. Driver (`HyperDriveVmd`) — disposable VM only
+
+**Never install an unsigned/test-signed kernel driver on a primary machine and
+never disable Secure Boot or driver signature enforcement on one.** Follow the
+full safety and test matrix in `driver/vm-test-plan.md`. Summary for a
+disposable Windows 11 x64 VM with snapshots, VS 2022 C++ workload, matching
+Windows SDK + WDK, and WDK Visual Studio extension:
+
+```powershell
+# In the elevated VM (test VM only), if test signing is not already enabled:
+bcdedit /set testsigning on
+shutdown /r /t 0
+
+# After reboot, elevated PowerShell in the repo root:
+.\driver\build-driver.ps1             # MSBuild + Inf2Cat -> artifacts\driver (x64 Release default)
+.\driver\sign-driver-test.ps1         # creates test cert in LocalMachine store, signs .cat, verifies /pa /v
+.\driver\install-driver.ps1           # pnputil /add-driver /install + UpdateDriverForPlugAndPlayDevicesW
+```
+
+`build-driver.ps1` takes `-Configuration` (default `Release`) and `-Platform`
+(default `x64`). `sign-driver-test.ps1` creates a `CN=HyperDrive X Test Driver
+(DISPOSABLE VM)` code-signing cert in `Cert:\LocalMachine\My`, trusts it in
+LocalMachine Root + TrustedPublisher, exports the public cert to
+`%ProgramData%\HyperDriveX-test-signing\HyperDriveXTestRoot.cer`, signs the
+catalog with the newest SDK x64 `signtool.exe`, and verifies with `/pa /v`. It
+does not enable test signing or reboot. `install-driver.ps1` accepts
+`-InfPath`. `uninstall-driver.ps1` removes devices (`pnputil /remove-device`,
+fallback `Remove-PnpDevice`) and the staged driver package.
+
+Production distribution requires a Microsoft-signed package (attestation or
+HLK); none exists. The driver has never been built against a real WDK here —
+only a stub-header C syntax compile was done. While the driver is absent, the
+service's driver bridge logs the missing device and retries; pairing, remote
+disk I/O, and the encrypted vault work without the driver (the 2026-12-19
+field-run log + diagnostics, not reproduced here, show pairing and an active
+HDP session over ADB forwarding plus the iSCSI target serving real Windows
+Initiator SCSI I/O; raw Disk Management/NTFS output, TRIM, reconnect,
+Wi-Fi/tethering, SCM install, and performance remain unverified).
+
+## 5. Android build notes (not verified on this host)
+
+On Linux/macOS with Android SDK/NDK and `cargo-ndk`:
+
+```bash
+cd android
+./build-native.sh
+./gradlew --no-daemon testDebugUnitTest assembleDebug
+```
+
+This was done earlier in a Linux environment (debug APK with three ABIs, 7
+JUnit tests, 34 JNI symbols matched; see `AUDIT_AND_ROADMAP.md`) and the user
+reports building the latest APK in GitHub Codespaces and running it on a
+physical phone in the 2026-12-19 field run (no raw Gradle log supplied here).
+The build is not reproduced on this host, format-v2 encryption is not wired
+into the Android app, and no release build/signing exists. `android/README.md`
+and `docs/ANDROID_STORAGE.md` describe the app.
+
+## 6. Scripts
+
+- `scripts/check-env.sh` — environment summary.
+- `scripts/test.sh` — POSIX helper for `cargo fmt --check`, `clippy`, `cargo
+  test --workspace`, golden-vector drift check, and optionally the Kotlin/JVM
+  conformance and Android build when toolchains are present.
+- `scripts/gen-vectors.sh` — regenerate HDP golden vectors (only for intentional
+  protocol changes).
+- `scripts/fuzz.sh` — short fuzz smoke runs (requires nightly + `cargo-fuzz`).
+- Root `install.sh` — safe local POSIX developer helper: runs fmt, clippy, tests,
+  and `cargo build --release -p hyperdrive-service`, then prints Windows
+  installation instructions. It downloads nothing and changes no system files.
+  It does not install the Windows service or driver.
+
+## 7. Quarantine note
+
+The root `install.sh` in this repository before 2026-12-18 was a 61,586-byte
+unrelated Polygate Linux installer (SHA-256
+`6A970DF5417C0ABFF624380BBA8C1D1E2577028ED7B1FB811278CBC2CB7DF8DA`). It was
+never executed by this work. It is preserved for audit only as
+`installer/quarantine/foreign-polygate-install.sh.txt` and must not be executed.
+See `installer/quarantine/README.md`.
+
+## 8. What is verified vs not
+
+Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 296 tests including
+61 `windows/iscsi` and 27 service tests, release build, service `--console`
+smoke with file creation and clean exit, iSCSI-enabled console smoke printing
+the listener banner on an ephemeral loopback port without persisting
+`iscsi_enabled`, default disabled smoke, earlier driver-bridge missing-device
+smoke, desktop window launch/close smoke, PowerShell parse + non-admin guards,
+stub-header C syntax compile).
+
+Not verified here: in-house loopback tests of the iSCSI target and
+`ServiceIscsiBackend` cover correctness only. The user-reported field run on
+2026-12-19 supplies `service.log` + diagnostics showing the **real Microsoft
+iSCSI Initiator (`iscsicli`/`iscsicpl`) login/logout, one active 1 GiB session,
+41,326 SCSI commands, reads/writes/2 flushes, and zero protocol errors over ADB
+forwarding**, and the user reports **Disk Management online/GPT, NTFS
+format/mount, and Counter-Strike 1.6 installed and launched from the disk**.
+Not supplied/reproduced here: raw `iscsicli`/Disk Management/`Get-Disk`/
+`Get-Volume`/NTFS output, TRIM/UNMAP through NTFS (`unmaps=0`), read-only
+export, disconnect/reconnect mid-volume, output after logout/target-off,
+Wi-Fi/USB tethering, SCM-installed service, and any iSCSI performance
+benchmark (the reported "106+ FPS" is not a storage measurement). Also
+unverified: WDK driver build/link/Inf2Cat/signing, driver install/bind, any
+SCSI or IOCTL exchange, Disk Management/NTFS through the driver, elevated
+`install.ps1` or child installer scripts, SCM install/start as LocalSystem,
+DPAPI under the service account, reproduction of the desktop↔service↔phone
+session here, Android build logs on this host, real network sessions,
+performance, and independent security review.

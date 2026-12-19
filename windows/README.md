@@ -1,0 +1,222 @@
+# HyperDrive Desktop (Windows)
+
+Status: **IMPLEMENTED on Windows; partially verified.** The Rust workspace
+builds on Windows and all 296 workspace tests pass on the Windows host (see
+`../docs/TEST_RESULTS.md`), including 61 tests for the in-house loopback iSCSI
+target and 27 for the service. Release binaries `hyperdrive-service.exe` and
+`hyperdrive-desktop.exe` were built and smoke-tested. The kernel driver package
+and installer/SCM path remain unverified. The loopback iSCSI target is verified
+locally only with in-house loopback initiators; in a user field run on
+2026-12-19 (console-mode service, ADB forwarding to `127.0.0.1:41443`), the
+supplied `service.log` + diagnostics show the real Windows iSCSI Initiator
+logging in/out (one active 1 GiB session, 41,326 SCSI commands,
+reads/writes/2 flushes, zero protocol errors), and the user reports Disk
+Management/GPT/NTFS plus installing and launching Counter-Strike 1.6 from the
+disk. Raw Disk Management/NTFS output, TRIM (`unmaps=0`), reconnect, SCM
+install, Wi-Fi/tethering, and iSCSI benchmarks remain unverified and not
+reproduced here — see below.
+
+## Crates and binaries
+
+- `translator/` (`hyperdrive-translator`): sans-I/O HDP client/translator.
+  Bootstraps geometry, validates Windows operations against negotiated policy,
+  splits I/O at the negotiated limit, preserves FUA, orders flushes, reassembles
+  reads, maps errors, handles transport loss/reset. Tested against a mock HDP
+  server (8 tests).
+- `connection/` (`hyperdrive-windows-connection`): blocking TCP + pinned TLS 1.3
+  connection runtime with exporter-bound HDP AUTH driving the translator. Single
+  in-flight operation; no pipelining or built-in close/reconnect helper yet.
+  2 loopback tests.
+- `transport/` (`hyperdrive-transport`): sans-I/O adaptive bearer scoring,
+  hysteresis, chunk sizing, and migration/failover state machine. Not wired to
+  the service; no discovery or multi-bearer I/O (11 tests).
+- `bridge/` (`hyperdrive-bridge`): platform-neutral version 1 bridge contract
+  with request/result validation, in-flight limits, job transitions, and
+  bridge-to-translator mapping. The live kernel bridge in `windows/service`
+  uses `driver_bridge.rs` + `shared/windows-abi`, not this crate (19 tests).
+- `cache/` (`hyperdrive-cache`): read cache and write-back cache. Write
+  insertion rejects wrapping LBA ranges, evicts only `durable == true` entries,
+  returns `CacheError::WriteBackFull` when capacity is full of unflushed writes,
+  and invalidates overlapping cached reads on every write (7 tests).
+- `encryption/` (`hyperdrive-encryption`): AES-256-GCM block engine with AAD
+  binding (disk UUID, LBA, block length, key epoch, format version),
+  domain-separated nonce derivation, journal nonce domain separation, Argon2id
+  password key derivation, key verifier (constant-time), key hierarchy/Vault,
+  and a toggle/rotation migration controller (16 tests: 12 encryption + 4
+  migration). `KeyHierarchy`/`Vault` do not yet zeroize key material on drop and
+  epoch derivation uses SHA-256 rather than HKDF (documented limitation).
+- `dpapi/` (`hyperdrive-dpapi`): Windows current-user DPAPI `protect`/
+  `unprotect` wrapper. 2 tests (Windows only).
+- `iscsi/` (`hyperdrive-iscsi`): zero-dependency, `forbid(unsafe_code)`
+  in-house iSCSI target (RFC 7143 subset) exposing a `BlockBackend` to Windows'
+  built-in iSCSI Initiator over loopback TCP without any kernel driver,
+  test-signing, or Secure Boot change. Covers PDU framing + CRC32C
+  header/data digests, Login Phase (Normal/Discovery, `AuthMethod=None`,
+  operational key negotiation, class-2 errors), 128-wide CmdSN window, Full
+  Feature Phase dispatch, immediate-data + R2T/Data-Out writes with deferred
+  SCSI commands, Text/SendTargets, NOP, TMF subset, Logout, Reject handling,
+  and the SCSI command set Windows uses (INQUIRY + VPD, REQUEST SENSE, REPORT
+  LUNS, READ CAPACITY 10/16, MODE SENSE/SELECT, READ/WRITE 6/10/16 with FUA,
+  SYNCHRONIZE CACHE, UNMAP, WRITE SAME, VERIFY, unit attentions) plus metrics.
+  61 tests (45 unit + 16 loopback); see `../docs/ISCSI_TARGET.md`.
+- `service/` (`hyperdrive-service`): see below.
+- `desktop/` (`hyperdrive-desktop`): `eframe`/`egui` 0.38 desktop UI with a
+  seven-section sidebar: Dashboard, Pair & Connect, Remote Disk, Encrypted
+  Vault, Gaming Mode, **iSCSI Target**, and Logs. A worker thread owns the
+  blocking `ControlClient`; the UI supports auto refresh, base64 block
+  read/write, hex previews, masked secrets, confirmation dialogs, copyable
+  diagnostics, and an iSCSI status/toggle/metrics tab with copyable elevated
+  `iscsicli` attach commands. 11 unit tests; launch smoke-tested on Windows
+  (window `HyperDrive X`, responsive, clean close); no automated UI integration
+  tests.
+
+## `hyperdrive-service`
+
+Binary: `target\release\hyperdrive-service.exe` (`windows/service/src/main.rs`).
+It runs as the `HyperDriveXService` Windows service via `windows-service 0.8`
+(SCM dispatcher) or in the foreground with `--console`.
+
+CLI flags:
+
+```text
+--console             Run in the foreground instead of as a Windows service
+--data-dir <PATH>     Override the data directory (default: %ProgramData%\HyperDriveX)
+--bind-addr <ADDR>    Override the loopback control API address
+--driver-bridge       Enable the optional kernel driver IOCTL bridge loop
+--iscsi               Enable the loopback iSCSI target for this run
+--iscsi-bind <ADDR>   Override the loopback iSCSI listen address (default 127.0.0.1:3260)
+--run-seconds <N>     Diagnostic: stop automatically after N seconds
+--version             Print version
+--help                Print this help
+```
+
+`--iscsi` and `--iscsi-bind` are in-memory overrides for the current run only;
+they never rewrite `config.json`. Persisting the target state uses the control
+API `set_iscsi` command (or editing `config.json`).
+
+Data directory contents:
+
+- `config.json`: `bind_addr` (loopback only), `vault_name`,
+  `client_device_name`, `client_name`, `driver_bridge` (default `false`),
+  `gaming_mode` (default `false`), and the iSCSI fields `iscsi_enabled`
+  (default `false`), `iscsi_bind_addr` (default `"127.0.0.1:3260"`),
+  `iscsi_target_name` (default `"iqn.2026-01.local.hyperdrive:disk0"`), and
+  `iscsi_read_only` (default `false`).
+- `identity.dpapi`: service device identity bundle protected with current-user
+  DPAPI.
+- `control.token`: 64 hex characters; compared in constant time by the control
+  server.
+- `paired_servers.json`: paired phone records (fingerprints, endpoints, names,
+  timestamps).
+- `vault/`: `vault.hdx` (format-v2 encrypted store), `vault.meta.json`, and
+  optional `vault.key.dpapi` for DPAPI-mode vaults.
+- `service.log`: local service log.
+
+Control API (`shared/control-api`): newline-delimited JSON over loopback TCP
+after an `AuthRequest` token handshake. Commands: `ping`, `status`, `logs`,
+`pair`, `list_paired`, `forget_paired`, `connect`, `disconnect`, `remote_read`,
+`remote_write`, `remote_flush`, `remote_unmap`, `vault_create`, `vault_unlock`,
+`vault_lock`, `vault_status`, `vault_read`, `vault_write`, `vault_flush`,
+`vault_trim`, `set_gaming_mode`, and `set_iscsi`
+(`{"command":"set_iscsi","enabled":true}` → `IscsiToggleResult { enabled }`).
+`StatusReport` carries bridge/Gaming Mode fields plus `iscsi: IscsiStatus`
+(`enabled`, `running`, `bind_addr`, `listen_addr`, `target_name`, `read_only`,
+`metrics: IscsiMetrics`, `error`); new fields are `#[serde(default)]`. Secrets
+and block data are redacted from `Debug`.
+
+Vault: single local format-v2 encrypted store; key from Argon2id password or a
+random 32-byte key wrapped with current-user DPAPI. Limits: 1 TiB max, 1024
+blocks per control I/O, default journal 4 MiB, default checkpoint slot 1 MiB.
+
+Driver bridge (`driver_bridge.rs` + `driver_ioctl.rs`): enabled with
+`--driver-bridge` or `config.json` `"driver_bridge": true`. In `--console` mode
+the flag overrides config for that run. The bridge opens the root-enumerated
+adapter `ROOT\HYPERDRIVEVMD` via `\\?\GLOBALROOT` + `SPDRP_PHYSICAL_DEVICE_OBJECT_NAME`
+and sends `IOCTL_MINIPORT_PROCESS_SERVICE_IRP` (`0x0004D038`) envelopes from
+`shared/windows-abi`: `GET_VERSION`, `GET_PENDING_REQUEST`, `COMPLETE_REQUEST`,
+`QUERY_DEVICE_STATE`, `CONFIGURE_DEVICE`. Pure conversion/lifecycle logic is
+covered by tests; the real IOCTL loop has only been smoke-tested against a
+missing device (logs error 2 and retries). It has never spoken to an installed
+`HyperDriveVmd` driver.
+
+Loopback iSCSI target (`windows/iscsi` + `windows/service/src/iscsi.rs`): when
+`iscsi_enabled` is true the runtime starts the target at boot (best-effort: a
+bind/start failure is recorded in `iscsi.error` and does not fail startup).
+`Runtime::set_iscsi(enabled)` starts/stops the listener, persists
+`iscsi_enabled` (shutting the listener down if persistence fails), retries
+after failure, and is idempotent; `shutdown_iscsi()` stops it during service
+shutdown. Config validation requires a loopback `iscsi_bind_addr` that does not
+collide with a nonzero control port and an ASCII `iqn.` target name of 5–223
+characters. `ServiceIscsiBackend` implements the target's `BlockBackend` over
+the shared active HDP connection: every operation holds the connection mutex,
+geometry is the phone's negotiated geometry with `read_only` forced by
+`iscsi_read_only`, and remote I/O is split at
+`min(1024 blocks, phone max_request_blocks, 4 MiB / block_size)`. A multi-chunk
+write that fails part-way can leave earlier chunks persisted. With no active
+session, media commands return NOT READY `02/04/02`; reconnect queues a
+medium-changed unit attention `06/28/00`. The target is loopback-only and
+unauthenticated (`AuthMethod=None`, no CHAP): any local process can log in
+while it is enabled. Locally it has only been exercised by in-house loopback
+harnesses. The 2026-12-19 user field run (`service.log` + diagnostics) shows
+the real Windows iSCSI Initiator logging in/out, an active 1 GiB session,
+`scsi_commands=41326`, reads/writes/2 flushes, zero rejected logins, and zero
+protocol errors over ADB forwarding, and the user reports
+Disk Management/GPT/NTFS + Counter-Strike 1.6 running from the disk. Raw Disk
+Management/NTFS output, TRIM (`unmaps=0`), reconnect, SCM install, and any
+iSCSI performance numbers remain unverified. Note: `allocated_blocks` in
+connection diagnostics is the connect-time bootstrap snapshot, not live
+allocation (the field run showed 0 after ~1.46 GB written). See
+`../docs/ISCSI_TARGET.md`.
+
+Legacy API: `Service` in `windows/service/src/lib.rs` still combines the cache
+core with the in-memory `Vault` and is kept for API/test compatibility
+(`tests/service.rs` unchanged).
+
+## Verified on this host
+
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
+  warnings`, `cargo test --workspace`: PASS (296 tests, including 61
+  `hyperdrive-iscsi`, 27 service, 6 control-api, 11 desktop).
+- Release build of service and desktop: PASS (`hyperdrive-service.exe`
+  2,840,576 bytes; `hyperdrive-desktop.exe` 7,499,776 bytes).
+- Service `--version`, `--help`, foreground `--console` smoke (ready banner,
+  files created, clean stop), iSCSI console smoke (`--iscsi --iscsi-bind
+  127.0.0.1:0`: listening banner printed, listener start/stop logged, exit 0,
+  `iscsi_enabled` left `false` in `config.json`), default disabled smoke,
+  `--driver-bridge` smoke (missing driver logged, retry loop stops cleanly),
+  desktop window launch/close smoke.
+- Service integration tests (`tests/iscsi.rs`): control API toggle persistence
+  and listener lifecycle, failed-start reporting and retry, end-to-end SCSI I/O
+  over a loopback HDP phone harness, disconnected/reconnected medium states,
+  and read-only export.
+- Installer PowerShell scripts parse cleanly and fail with a clear message when
+  run without elevation; they were not executed elevated.
+
+## Not verified
+
+- Reproduction here of the user-reported 2026-12-19 field run, and raw
+  `iscsicli`/Disk Management/`Get-Disk`/`Get-Volume`/NTFS output, TRIM/UNMAP
+  (`unmaps=0`), read-only export, disconnect/reconnect, Wi-Fi/USB tethering,
+  copy/`diskspd` timing, and any storage benchmark. The supplied
+  `service.log` + diagnostics show real Windows iSCSI Initiator login/logout,
+  one active 1 GiB session, 41,326 SCSI commands, 27,721 reads, 13,222 writes,
+  2 flushes, zero rejected logins, and zero protocol errors over ADB forwarding
+  (`127.0.0.1:41443`); the user reports Counter-Strike 1.6 installed and
+  launched from the disk at "106+ FPS" (not a storage benchmark). The field
+  run used console mode, no vault, no Gaming Mode, and no driver bridge.
+- Installing/starting the service through the Windows Service Control Manager
+  as `LocalSystem` (requires an elevated host).
+- Installer scripts end-to-end (service install, ACLs, config patch, shortcuts,
+  uninstall).
+- Reproduction of a real control-API/phone session here (loopback tests exist;
+  the field log shows control API + pairing + HDP connection working, with two
+  control-token rejections before the desktop connected).
+- `HyperDriveVmd` driver compile/link (needs real WDK), signing, install, and
+  any SCSI/IOCTL traffic.
+- Any NTFS format, mount, or real disk I/O through the `HyperDriveVmd` disk
+  path (the iSCSI path is user-reported in the field run above).
+
+See [../docs/ISCSI_TARGET.md](../docs/ISCSI_TARGET.md),
+[../docs/DRIVER_DESIGN.md](../docs/DRIVER_DESIGN.md),
+[../docs/INSTALLATION_GUIDE.md](../docs/INSTALLATION_GUIDE.md), and
+[../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).

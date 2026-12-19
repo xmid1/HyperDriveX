@@ -1,0 +1,10 @@
+[package]
+name = "hyperdrive-transport"
+description = "HyperDrive adaptive bearer selection, chunk sizing, and migration state machine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true

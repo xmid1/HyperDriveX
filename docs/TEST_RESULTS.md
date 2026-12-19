@@ -1,0 +1,378 @@
+# HyperDrive X — Test Results
+
+Date: 2026-12-19
+
+Status: **Windows host Rust workspace, release binaries, driver stub/harness
+checks, service/desktop smoke tests, and in-house loopback iSCSI tests pass.
+A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
+supplies `service.log` + diagnostics showing real Windows iSCSI Initiator
+login/logout cycles, an active 1 GiB session, 41,326 SCSI commands, and zero
+protocol errors; the user reports Disk Management/GPT/NTFS and running
+Counter-Strike 1.6 from the disk, but raw Disk Management/NTFS output and
+benchmarks were not supplied. Kernel driver real build/install/VM tests, SCM
+service install, elevated installer execution, field-run reproduction here,
+TRIM/unmaps, reconnect, Wi-Fi/USB tethering, Android build logs here, and
+storage benchmarks remain unverified.**
+
+This file separates what was actually executed here, what a user reported
+from an external field run (with the supplied log/diagnostics), historical
+results from other environments, and what remains unverified. Local tests
+alone do not prove a HyperDrive disk can be mounted on Windows; the field-run
+claims below are limited to the stated evidence and are not reproduced here.
+
+## 1. Environment
+
+| Item | Value |
+| --- | --- |
+| Host | Windows x64, PowerShell 5.1, non-administrator account |
+| Rust | rustc / cargo 1.97.1 |
+| Workspace | 19 Rust crates (`Cargo.toml` workspace members) |
+| Build tools present | MSVC 14.44 (`cl.exe`), VS 2022 Build Tools MSBuild, `signtool.exe`, Windows Kits 10.0.22621.0 (no kernel-mode WDK headers), `storport.lib` usable via WDK not available |
+| Not present | Administrator rights, WDK kernel headers / WDK Visual Studio extension, Windows 11 test VM, Android SDK/NDK/Gradle toolchain on this host, Android device/emulator, Java/Kotlin run, network access to a real phone |
+
+## 2. Commands run on this host (2026-12-19)
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --workspace --release
+```
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS (exit 0) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) |
+| `cargo test --workspace` | PASS — **296 passed, 0 failed, 0 ignored** across 31 test binaries with tests (43 harness invocations including empty unit targets) and 18 doc-test suites (0 doc tests) |
+| `cargo build --workspace --release` | PASS (exit 0) |
+
+Logs from the run are kept in the session temp directory as
+`cargo-test-workspace.log` and `cargo-build-release.log`.
+
+Release artifacts (`target/release/`, built 2026-12-19 13:30 local):
+
+| Binary | Size (bytes) |
+| --- | ---: |
+| `hyperdrive-service.exe` | 2,840,576 |
+| `hyperdrive-desktop.exe` | 7,499,776 |
+
+## 3. Rust test breakdown (296 passed)
+
+| Crate | Test target(s) | Tests |
+| --- | --- | ---: |
+| `protocol/hdp` | unit 5, `malformed` 8, `protocol` 7, `session` 33, `vectors` 1 | 54 |
+| `android/jni` | `host` | 4 |
+| `android/storage-engine` | unit 3, `service` 4, `store` 32 | 39 |
+| `android/transport` | `transport` (loopback) | 3 |
+| `android/server` | `host` | 5 |
+| `windows/translator` | `translator` (mock server) | 8 |
+| `windows/transport` | `transport` | 11 |
+| `windows/connection` | `connection` (loopback TLS/HDP) | 2 |
+| `windows/bridge` | `adapter` 8, `bridge` 11 | 19 |
+| `windows/cache` | `cache` | 7 |
+| `windows/dpapi` | unit (Windows) | 2 |
+| `windows/encryption` | `encryption` 12, `migration` 4 | 16 |
+| `windows/iscsi` | unit 45, `loopback` 16 | 61 |
+| `windows/service` | unit 14 (incl. 4 `ServiceIscsiBackend`), `iscsi` 5, `runtime` 7, `service` 1 | 27 |
+| `windows/desktop` | unit | 11 |
+| `shared/control-api` | unit | 6 |
+| `shared/secure-transport` | `transport` | 11 |
+| `shared/hdp-io` | `io` | 2 |
+| `shared/windows-abi` | unit | 8 |
+| **Total** | | **296** |
+
+### 3.1 Coverage added in the 2026-12-19 loopback iSCSI pass
+
+- **`windows/iscsi` (61 tests: 45 unit + 16 loopback):**
+  - PDU framing, CRC32C header/data digests, reject reasons, reserved fields
+    and PDU size limits.
+  - Login negotiation and error classes (`0200`..`020b`), operational key
+    clamping/rejection, `AuthMethod=None`, TSIH/portal-group-tag/MRDSL,
+    CmdSN window (`128` wide), `StatSN` progression.
+  - INQUIRY with VPD pages, REQUEST SENSE, REPORT LUNS, READ CAPACITY(10/16),
+    MODE SENSE/SELECT, READ/WRITE(6/10/16) incl. FUA.
+  - Write flows with immediate data and multiple R2Ts, R2T/Data-Out
+    validation, data-digest recovery R2T, deferred SCSI commands during an
+    active write, Data-In flags and residual handling.
+  - Text/SendTargets (discovery and normal sessions, continuations,
+    chunking), NOP-Out, TMF subset (abort task/task set, clear ACA/task set,
+    LUN reset, warm/cold reset, Task Reassign → Response 5), Logout reasons,
+    SNACK, read-only export (`07/27/00`, MODE SENSE WP bit), unit attentions,
+    UNMAP/WRITE SAME/VERIFY, and metrics.
+- **Service (`windows/service`):**
+  - 4 unit tests for `ServiceIscsiBackend` error/geometry mapping and config
+    validation for the iSCSI fields.
+  - `tests/iscsi.rs` (5 tests): control API toggle persistence and listener
+    lifecycle (idempotent start/stop, restart); boot failure reported in
+    `iscsi.error` without failing the runtime and retry after the port is
+    released; end-to-end 6-block FUA write over a loopback HDP phone harness
+    with 4 KiB blocks, `MaxRecvDataSegmentLength=4096`, `MaxBurstLength=8192`,
+    `FirstBurstLength=4096`, CRC32C both ways, R2T layout `(4096, 8192)`,
+    `(12288, 8192)`, `(20480, 4096)`, 6 Data-In PDUs (`F` every second PDU,
+    `S` last only), SYNC CACHE, 24-byte UNMAP, metrics, logout, and
+    verification that the phone store holds the writes and unmaps; disconnected
+    NOT READY `02/04/02`, reconnect UA `06/28/00`, no UA on disconnect, restore
+    on reconnect; read-only export (`07/27/00`, phone store untouched).
+- **Control API (`shared/control-api`, 6 unit tests):** adds `set_iscsi` wire
+  format (`{"command":"set_iscsi","enabled":true}`), `IscsiStatus` /
+  `IscsiMetrics` round-trip, older `StatusReport` payload defaulting, and
+  partial metrics tolerance.
+- **Desktop (`windows/desktop`, 11 unit tests):** adds
+  `iscsi_setup_commands_use_listen_endpoint_and_target` (copyable elevated
+  `iscsicli` commands use the live listen address/target IQN) and iSCSI lines
+  in diagnostics.
+
+### 3.2 Coverage from the earlier audit-fix and upgrade passes (still present)
+
+- **HDP session fixes (audit #2/#3):**
+  `busy_write_response_retry_is_accepted_not_rejected_as_expired` proves a
+  `BlockWrite` rejected with `BUSY`/`NOT_READY` does not advance
+  `highest_request_id`, so a retry with the same request ID is accepted.
+  `pinned_duplicate_cache_enforces_count_limit_and_backpressures_writes` (and
+  companion tests) prove pinned duplicate-cache entries are bounded by hard
+  count/byte limits with `BUSY` backpressure instead of growing without bound.
+- **Format v2 hardening (audit #4/#5, `android/storage-engine`, 32 store tests
+  total):**
+  `encrypted_superblock_mac_rejects_forgery_and_falls_back_to_backup`,
+  `encrypted_checkpoints_are_authenticated_and_hide_mapping`,
+  `encrypted_checkpoint_header_tamper_and_relocation_are_rejected`,
+  `forged_checkpoint_header_cannot_raise_recovered_high_water`,
+  `encrypted_nonce_sequences_are_monotonic_across_reopens_crashes_and_checkpoints`,
+  `encrypted_rollback_recovery_advances_watermark_from_journal_and_checkpoint_slots`,
+  and `encrypted_store_uses_backup_superblock_and_replays_after_rollback` cover
+  the keyed superblock MAC, encrypted/AAD-bound checkpoints, durable 65,536
+  sequence reservations, and high-water recovery.
+- **Service/control/ABI:** service tests cover `gaming_mode` config default and
+  round-trip (missing field defaults to `false`), Gaming Mode runtime toggle
+  and persistence, driver-bridge status/telemetry, bridge malformed-packet
+  salvage (`INVALID_REQUEST` completion for truncated packets exposing a
+  nonzero request ID), and bridge environment handling. `control-api` adds a
+  wire-format test for `{"command":"set_gaming_mode","enabled":true}` and
+  `DriverBridgeStatus`/`StatusReport` default-compatible decoding.
+  `windows-abi` adds version-info round-trip/validation checks and 0.3.0
+  capabilities.
+- **Desktop (11 unit tests):** UTC timestamp formatting, civil-date leap-year
+  and epoch edges, remote I/O geometry validation, vault validation,
+  capacity parsing bounds, block-size pattern builder cap, diagnostics content
+  (Gaming Mode, bridge, connection, iSCSI), display helpers, bounded hex
+  preview, explicit confirmation text for irreversible actions, and iSCSI
+  setup commands.
+- **Earlier audit fixes kept:** control-api non-loopback dial rejection
+  (`connect_rejects_non_loopback_endpoints_before_dialing`),
+  `HDX_OP_WRITE` LBA overflow assertions, storage `decode_txn` op-count
+  allocation bound, and cache durable-only eviction/`WriteBackFull`/read
+  invalidation tests.
+
+The `windows/service` legacy `Service` API and `windows/service/tests/service.rs`
+were intentionally left unchanged; all previous tests still pass.
+
+## 4. Smoke tests and script checks on this host
+
+| Check | Result |
+| --- | --- |
+| iSCSI console smoke (fresh release, 2026-12-19): `hyperdrive-service.exe --console --data-dir <temp> --bind-addr 127.0.0.1:0 --iscsi --iscsi-bind 127.0.0.1:0 --run-seconds 2` | PASS — exited 0, printed `iSCSI target listening on 127.0.0.1:<port> (target iqn.2026-01.local.hyperdrive:disk0)`, logged listener start and stop, and left `config.json` with `iscsi_enabled = false` (the `--iscsi` / `--iscsi-bind` overrides are in-memory only) |
+| Default disabled console smoke (fresh release, 2026-12-19): `hyperdrive-service.exe --console --data-dir <temp> --bind-addr 127.0.0.1:0 --run-seconds 2` | PASS — exited 0, no iSCSI banner line, and `config.json` kept `iscsi_enabled = false`, `iscsi_bind_addr = 127.0.0.1:3260`, `iscsi_target_name = iqn.2026-01.local.hyperdrive:disk0` |
+| `hyperdrive-service.exe --console --data-dir <temp> --bind-addr 127.0.0.1:0 --run-seconds 2` (2026-12-18) | PASS — printed `HyperDrive X service 0.1.0 ready (control API 127.0.0.1:61661, data dir ...)`, created `vault/`, `config.json` (204 bytes), `control.token` (64 bytes), `identity.dpapi` (910 bytes), `service.log` (367 bytes); log lines: runtime starting, generated and DPAPI-protected identity `0cf5128d7edfac3216082ce753e338dd`, control API listening, stopping, stopped; exit 0 |
+| Driver-bridge smoke (fresh release build: `--console --driver-bridge ... --run-seconds 3`) | PASS for missing-device path — logged bridge loop starting, `driver device ROOT\HYPERDRIVEVMD unavailable: Windows IOCTL error 2; will retry`, service stopping, bridge loop stopped, service stopped; exit 0. This only proves the polling loop tolerates an absent driver; it does not exercise the IOCTL protocol. |
+| `hyperdrive-desktop.exe` launch smoke | PASS — process stayed alive for 4 s, `MainWindowTitle = 'HyperDrive X'`, `Responding = True`, closed via `CloseMainWindow` with exit code 0 |
+| PowerShell parser check on `install.ps1`, `installer/*.ps1`, `driver/*.ps1` | PASS (syntax valid under PowerShell 5.1) |
+| Non-admin/preflight runs of install scripts | PASS as guards — exit code 1 with a clear elevation/preflight message; no system changes |
+| Driver C sources compile check | `cl.exe /nologo /c /W4 /WX /D_AMD64_` on `driver/virtual_disk/driver.c`, `scsi.c`, `service.c` against **hand-written stub WDK headers** in a temporary directory: clean. **This is a C syntax/warning check only, not a WDK build and not a link.** |
+| Driver host-side state-machine harness | PASS — the same three `.c` files compiled with MSVC against stub Storport primitives and exercised **327 checks, 0 failures**: DriverEntry flags, version/config/state IOCTL framing, 64-slot FIFO queue and delivery states, concurrent delivery rejection, write payload copy, cancel/abort/reset handling, completion matching and stale acks, and service-IRP completion paths. Host simulation only; Storport concurrency and real hardware/VM behaviour are unverified. |
+
+After the smokes, temporary data directories were removed, no `hyperdrive*`
+process remained running, and `dev-data/` was not touched.
+
+## 5. What this does NOT prove
+
+- **Real Microsoft iSCSI Initiator / Disk Management / NTFS use is
+  user-reported, not reproduced on this host.** Locally, all iSCSI evidence
+  comes from in-house loopback harnesses (crate tests against a mock backend
+  and service tests against a loopback HDP phone harness). The 2026-12-19 user
+  field run supplies `service.log` + diagnostics showing real Windows
+  initiator login/logout cycles (`logins=3`, `logouts=2`), one active session,
+  41,326 SCSI commands, 27,721 reads, 13,222 writes, 2 flushes, ~1.47 GB read
+  and ~1.47 GB written, zero rejected logins, and zero protocol errors; the
+  user reports Disk Management/GPT/NTFS, installing Counter-Strike 1.6 on the
+  disk, and launching it. Raw `iscsicli`/Disk Management/`Get-Disk`/
+  `Get-Volume`/NTFS output, TRIM (`unmaps=0`), read-only export, mid-mount
+  disconnect/reconnect, SCM installation, Wi-Fi/tethering, and benchmarks
+  remain unverified. Windows may exercise additional commands or timing that
+  the tests do not cover.
+- **No iSCSI performance measurements exist.** No throughput, IOPS, latency,
+  or CPU/memory numbers were taken; SCSI commands execute sequentially per
+  connection and every backend operation holds the shared HDP connection mutex
+  while the underlying connection performs one in-flight operation at a time.
+  The user's reported "106+ FPS" in Counter-Strike 1.6 is anecdotal
+  game-runtime behaviour (the game mostly runs from RAM/GPU after loading, and
+  `fps_max`/config affect it), not a storage measurement.
+- **The Storport driver does not have a verified build.** No real WDK headers,
+  no `storport.lib` link, no `.sys`, no DevPortal/attestation signing, no
+  `HyperDriveVmd.cat` from Inf2Cat. A real WDK build may surface missing
+  includes, calling-convention or structure differences, or linker errors. The
+  327-check harness uses stub Storport primitives, not the real driver stack.
+- **The driver has never been installed or run.** No root device creation, no
+  SCSI command handling on a real stack, no Disk Management entry, no MBR/GPT
+  partition, no NTFS format or mount, no I/O, flush, UNMAP, timeout, abort,
+  reset, surprise removal, power transition, Driver Verifier, or HLK result.
+- **The driver bridge has never spoken to the driver.** Only the pure executor
+  tests, host C harness, and a missing-device smoke run exist.
+- **The service has never been installed in the SCM** or run as LocalSystem.
+  DPAPI identity custody was only exercised as the current interactive test user.
+  `install.ps1` / `installer/*.ps1` were never run elevated end-to-end, and the
+  service has not been exercised through SCM start/stop.
+- **The desktop app has unit tests and launch/close smoke only.** There is no
+  automated UI/integration test against a live service and phone; the desktop
+  UI (sidebar, dialogs, Gaming Mode tab, iSCSI Target tab, clipboard export) is
+  covered at the helper logic level plus the process launch smoke.
+- **The latest Android Kotlin UI/APK build was not run on this host.** This
+  host has no Kotlin/Gradle/Android SDK; no device/emulator is attached. The
+  user reports building the latest APK in GitHub Codespaces and running it on
+  a physical phone, and the field-run service log shows a pairing + `ACTIVE`
+  HDP connection through ADB forwarding; raw Gradle/APK output and device
+  screenshots were not supplied. Locally, `android/jni`, `android/transport`,
+  `android/server`, `windows/connection`, `shared/secure-transport`, and the
+  service runtime use loopback/in-process tests, and the iSCSI end-to-end
+  tests use a local loopback HDP server rather than a phone. Earlier Android
+  Gradle/JVM checks and debug APK builds were performed in an earlier Linux
+  environment; see section 6.
+- **No persistent at-rest correctness test on a device.** The v2 format tests
+  simulate corruption/torn writes in the Rust test suite; there is no Android
+  power-cut or filesystem test.
+- **No performance, soak, fault-injection (network drop/power loss), or
+  sustained fuzzing results** exist. Gaming Mode's idle-CPU/yield tradeoff and
+  all iSCSI timings are unmeasured.
+- The hand-written stub-header compile does not test ABI compatibility with a
+  real WDK `storport.h`/`ntddk.h`/`ntddscsi.h`.
+
+### 5.1 User-reported field run (2026-12-19; not reproduced on this host)
+
+The user supplied `service.log` and Desktop diagnostics from a console-mode
+service run (v0.1.0, data dir `C:\Users\kabah\AppData\Local\HyperDriveX-Dev`,
+control API `127.0.0.1:47610`). Evidence in those files:
+
+- Fresh DPAPI-protected identity generated; two `control authentication
+  rejected` warnings at 12:09:07–08 UTC before the desktop connected later
+  (control-API token rejections, not iSCSI logins).
+- Pairing `xmidleg` at `127.0.0.1:41443` (ADB forwarding); connected to
+  `HyperDrive Mobile`, session `12287393318736183931`, 262,144 blocks × 4,096
+  bytes = 1 GiB, state `ACTIVE`, `read_only=false`, `trim_allowed=true`,
+  `max_request_blocks=256`, `max_inflight=16`, `allocated_blocks=0`
+  (connect-time bootstrap snapshot, not refreshed while connected).
+- iSCSI target enabled and listening on `127.0.0.1:3260`, target
+  `iqn.2026-01.local.hyperdrive:disk0`, `iscsi.read_only=false`.
+- Metrics: `active_connections=1`, `active_sessions=1`, `normal_sessions=1`,
+  `commands=57110`, `scsi_commands=41326`, `reads=27721`, `writes=13222`,
+  `flushes=2`, `unmaps=0`, `bytes_read=1472245760`, `bytes_written=1466130432`,
+  `logins=3`, `logouts=2`, `rejected_logins=0`, `protocol_errors=0`.
+- `vault.exists=false`, `gaming_mode=false`, `driver_bridge_configured=false`,
+  `paired_servers=1`.
+
+User-reported outcomes (no raw command output supplied): the APK was built in
+GitHub Codespaces and run on a physical phone; Disk Management/GPT/NTFS worked
+on the 1 GiB disk; Counter-Strike 1.6 was installed on it and launched at
+"106+ FPS". The FPS figure is not a storage benchmark. Bytes written exceed
+the nominal 1 GiB capacity (overwrites/reinstall are expected), and
+`allocated_blocks=0` is the stale snapshot rather than a contradiction. Still
+unverified from this run: raw `iscsicli`/Disk Management/`Get-Disk`/
+`Get-Volume`/NTFS output, TRIM/UNMAP (`unmaps=0`), read-only export,
+disconnect/reconnect, SCM install, Wi-Fi/tethering, and any performance
+metric.
+
+## 6. Historical results from other environments (not reproduced here)
+
+Recorded in `AUDIT_AND_ROADMAP.md` from earlier work; kept for provenance and
+**not re-verified on this host**:
+
+- Linux container (Ubuntu 24.04, Rust 1.100.1, Java 25, Gradle 9.8.2, Android
+  SDK platform 36 / build-tools 36.1.0 / NDK 27.2.12479018, `cargo-ndk 4.1.2`):
+  workspace tests (older count 157 at the time), Kotlin/JVM conformance harness
+  (28 vectors), 7 Android JUnit tests (5 capacity parser + 2 pairing fingerprint
+  formatting), native `.so` cross-builds for `arm64-v8a`/`armeabi-v7a`/`x86_64`,
+  JNI symbol/descriptor check, debug APK build, host-JVM JNI smoke, and short
+  fuzz smoke runs.
+- A real Android device test using `adb forward tcp:38541 tcp:38541`: TLS 1.3
+  pinned pairing + HDP AUTH reached `ACTIVE`, 1 GiB sparse store
+  (`262144 × 4096` blocks), write → read matched 4096 bytes, flush reported
+  committed 1 transaction. That was a manual smoke on another setup and is not
+  reproducible in this environment; treat as historical only.
+
+## 7. Reproducing the checks on Windows
+
+```powershell
+# Rust workspace (run from the repository root)
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --workspace --release
+
+# Service console smoke (creates a throwaway data directory)
+$dir = Join-Path $env:TEMP ("hdx-smoke-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+.\target\release\hyperdrive-service.exe --console --data-dir $dir --bind-addr 127.0.0.1:0 --run-seconds 2
+
+# Service console smoke with the loopback iSCSI target on ephemeral ports
+.\target\release\hyperdrive-service.exe --console --data-dir $dir --bind-addr 127.0.0.1:0 --iscsi --iscsi-bind 127.0.0.1:0 --run-seconds 2
+
+# Service with optional driver bridge (logs missing device when driver absent)
+.\target\release\hyperdrive-service.exe --console --data-dir $dir --bind-addr 127.0.0.1:0 --driver-bridge --run-seconds 3
+
+# Desktop smoke (close the window afterwards)
+.\target\release\hyperdrive-desktop.exe
+```
+
+Focused test subsets:
+
+```powershell
+cargo test -p hyperdrive-iscsi
+cargo test -p hyperdrive-service
+cargo test -p hyperdrive-service --test iscsi
+cargo test -p hyperdrive-control-api
+cargo test -p hyperdrive-windows-abi
+cargo test -p hyperdrive-storage
+cargo test -p hyperdrive-cache
+cargo test -p hyperdrive-encryption
+cargo test -p hyperdrive-dpapi
+cargo test -p hdp
+cargo test -p hyperdrive-desktop
+```
+
+Installer/driver scripts are elevated operations and are **not** run as part of
+routine tests. The iSCSI attach flow from an elevated prompt is described in
+`ISCSI_TARGET.md` §6; it was not executed on this host, while a user reports
+running it in the 2026-12-19 field run (section 5.1). On a disposable Windows
+11 VM, follow `driver/vm-test-plan.md` and `INSTALLATION_GUIDE.md`. Never
+install the unsigned/test-signed driver on a primary machine.
+
+## 8. Next test milestones (not executed here)
+
+1. Complete iSCSI evidence collection around the user-reported field run:
+   capture raw `iscsicli SessionList`/Disk Management/`Get-Disk`/`Get-Volume`,
+   copy+hash timing, `Write-VolumeCache`, run `Optimize-Volume -ReTrim` and
+   confirm `unmaps` increases, test read-only export and phone disconnect/
+   reconnect mid-mount, logout/target-off, Wi-Fi/USB tethering, an SCM-installed
+   service, and `diskspd` benchmarks before claiming performance. The field
+   run already reports GPT/NTFS + Counter-Strike 1.6 over ADB forwarding and
+   shows an active session, 41,326 SCSI commands, reads/writes/flushes, and
+   zero protocol errors in `service.log` + diagnostics.
+2. WDK build + Inf2Cat + signing + VM install of `HyperDriveVmd` 0.3.0; capture
+   `build-driver.ps1`, `sign-driver-test.ps1`, `install-driver.ps1` output.
+3. Disposable-VM storage matrix: Disk Management discovery, MBR/GPT, NTFS
+   format/mount, sequential/random I/O, queue depth up to 64, flush power-loss
+   test, UNMAP, timeout, abort/reset, surprise removal, S3/S4 power transitions,
+   Driver Verifier (standard + low resources), storage traces for MODE SENSE/VPD
+   coverage.
+4. Elevated VM install of `install.ps1` (service + desktop + optional driver
+   bridge), SCM start as LocalSystem, DPAPI behavior under service account,
+   ACL checks, uninstall/residue checks.
+5. Real desktop↔service↔phone session reproduction over Wi-Fi/USB
+   tethering (the 2026-12-19 user field run reported ADB forwarding with
+   pairing + an `ACTIVE` session in the supplied log), reconnect/timeout,
+   certificate pin mismatch, SCM-installed service, and raw Disk
+   Management/NTFS/`iscsicli` output collection.
+6. Android device/emulator tests: compile the updated Kotlin UI and build the
+   APK here or in CI, Keystore, foreground service lifecycle, JNI panic safety,
+   format-v2 wiring, power-cut recovery.
+7. Fault injection (link drop mid-write, process kill, storage full, journal
+   full), sustained fuzzing (HDP sessions/AUTH/PARTIAL, storage metadata,
+   windows-abi, iSCSI PDUs), benchmarks (`diskspd`/`fio`/`iperf3`), Gaming Mode
+   idle-CPU measurement, independent security review.

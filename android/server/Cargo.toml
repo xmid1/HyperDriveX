@@ -1,0 +1,14 @@
+[package]
+name = "hyperdrive-server"
+description = "HyperDrive Mobile HDP server host wired to the block-store service"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hdp = { path = "../../protocol/hdp" }
+hyperdrive-storage = { path = "../storage-engine" }

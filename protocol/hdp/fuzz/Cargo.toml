@@ -1,0 +1,37 @@
+[package]
+name = "hdp-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.hdp]
+path = ".."
+
+[[bin]]
+name = "decode_frame"
+path = "fuzz_targets/decode_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_decoder"
+path = "fuzz_targets/stream_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "payload_decoder"
+path = "fuzz_targets/payload_decoder.rs"
+test = false
+doc = false
+bench = false

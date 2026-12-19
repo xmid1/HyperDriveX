@@ -1,0 +1,340 @@
+# HyperDrive X — Known Limitations
+
+Updated: 2026-12-19
+
+This file is deliberately blunt. A limitation is removed only when test evidence
+exists.
+
+## 1. Product-level
+
+- **HyperDrive X is field-reported as a usable mounted Windows disk via
+  loopback iSCSI, but that run is not reproduced or independently verified
+  here.** All layers have source code (including the Storport miniport, the
+  loopback iSCSI target, and installers), and the Rust workspace plus
+  service/desktop binaries are tested on Windows. Two Windows-facing paths
+  exist: the `HyperDriveVmd` driver has never been built against a real WDK,
+  signed, installed, or VM-tested. The loopback iSCSI target is verified
+  locally only with in-house loopback initiators; a user field run on
+  2026-12-19 (console-mode service, ADB forwarding to `127.0.0.1:41443`)
+  supplied `service.log` + diagnostics showing the real Windows iSCSI
+  Initiator logging in/out (one active 1 GiB session, 41,326 SCSI commands,
+  27,721 reads, 13,222 writes, 2 flushes, zero rejected logins, zero protocol
+  errors), and the user reports Disk Management/GPT/NTFS, installing
+  Counter-Strike 1.6 on the disk, and launching it at "106+ FPS". Raw Disk
+  Management/NTFS output, TRIM/UNMAP (`unmaps=0`), read-only export,
+  disconnect/reconnect, Wi-Fi/tethering, SCM installation, and any benchmark
+  remain unverified. No NTFS volume has been verified by this host on either
+  path.
+- **No end-to-end product run has been reproduced on this host:** SCM service
+  installation/start as LocalSystem, elevated installer execution, real
+  Microsoft iSCSI Initiator login and Disk Management/NTFS use, a real
+  desktop↔service↔phone session, and Android device runtime are all
+  unverified here (the user-reported field run supplies the iSCSI + phone
+  evidence summarized above; see `ISCSI_TARGET.md` §9.1).
+- The HDP AUTH profile and the TLS pairing design have not been independently
+  reviewed.
+- No game, launcher, anti-cheat, or DRM compatibility has been tested by this
+  host. A user reports Counter-Strike 1.6 installed and launched via the
+  iSCSI-mounted disk; that is a single report, not a compatibility guarantee.
+  Some software rejects virtual/remote storage; no bypass is planned.
+- **Gaming Mode is deliberately narrow and honest:** it is a persisted toggle
+  (service `config.json` + control API + desktop tab) that only switches the
+  driver bridge's idle wait from a 5 ms sleep to `thread::yield_now()` when a
+  phone is connected, and adds a UI checklist/guidance. It does **not** change
+  GPU scheduling, network bandwidth, encryption cost, game settings, or
+  anti-cheat behavior, makes no FPS or compatibility claim, and trades one busy
+  CPU core while enabled/connected/idle for lower request wake-up latency. That
+  tradeoff is unmeasured. The user reports Counter-Strike 1.6 installed and
+  launched from the loopback-iSCSI-mounted disk; this is a single user report
+  (not a benchmark or compatibility guarantee), and the kernel-driver disk
+  path remains unverified. The field run had `gaming_mode=false`, so it does
+  not validate Gaming Mode.
+
+## 2. Windows service, desktop, and installer
+
+- Installer ACL design: the data directory grants local `Users` read/execute and
+  `control.token` is readable by `Users` so the desktop app (running as the
+  logged-in user) can connect. Any local user who can read that token can issue
+  control commands to the service, including I/O on an unlocked vault or the
+  active remote connection. There is no per-user authorization, connection cap,
+  or bad-token rate limiting yet; treat the control API as same-machine trusted,
+  not multi-user safe.
+- `HyperDriveXService` has only been run with `--console` as the current
+  non-admin user; SCM installation/start, LocalSystem DPAPI custody, and service
+  ACLs are unverified. Current-user DPAPI data is not portable to another user
+  or machine; a service installed later as LocalSystem cannot decrypt files
+  protected by a regular user and vice versa.
+- Not yet hardened or complete in the service/runtime (from the audit):
+  - Heartbeat is disabled (`heartbeat_interval_ms: 0`, `heartbeat_timeout_ms:
+    0`), so a silently dead connection is detected only when an I/O fails; there
+    is no automatic reconnect using `SESSION_RESET`.
+  - The control server spawns an unbounded thread per accepted loopback
+    connection, has no rate limiting for bad tokens, and `ControlServer::start`
+    relies on config validation rather than re-checking `is_loopback` itself.
+  - The driver bridge has never exchanged an IOCTL with a real driver (only
+    pure tests, the host C harness, and a missing-device smoke). It now exposes
+    live diagnostics through `StatusReport.driver_bridge` /
+    `driver_bridge_active` and completes salvageable truncated packets
+    (first 16 bytes present with a nonzero request ID) with `INVALID_REQUEST`;
+    packets shorter than 16 bytes or with request ID 0 are logged and dropped
+    because no driver queue slot can be resolved.
+  - Vault creation with `password: None` and `use_dpapi: false` needs validation
+    review (falls back to DPAPI mode instead of returning a parameter error);
+    the desktop UI always selects a mode explicitly.
+  - `ready.total_blocks.max(1)` in runtime status handling can mask a zero
+    capacity error.
+- Desktop app (`eframe`/`egui` 0.38, redesigned):
+  - Has 11 unit tests plus launch/close smoke; there is no automated UI
+    integration test against a live service/phone, and the rendered appearance
+    of the new light/dark palette and layout in a real window is not verified
+    beyond launching successfully.
+  - The iSCSI Target tab and the generated `iscsicli` attach commands are
+    unit-tested as text/state helpers only; they have not been executed in an
+    elevated prompt here, and the tab warns that real Windows Initiator/NTFS
+    use is unverified by this build environment.
+  - The Gaming Mode tab's does/does-not list and install/play checklist are
+    guidance only; they cannot make the unverified driver work and are not a
+    performance guarantee.
+  - Secrets are zeroized on clear/drop/token auth, but diagnostic/log clipboard
+    exports intentionally contain service logs and status and should be shared
+    with care.
+- `windows/connection` handles one in-flight operation per connection (no
+  pipelining) and has no `close()`/`reconnect()` helper. The TLS exporter key is
+  not explicitly zeroized after use. `windows/transport` adaptive bearer
+  selection/migration is a tested sans-I/O core but is not wired into the
+  service.
+- The legacy `Service` API and `hyperdrive-bridge` contract crate are kept for
+  compatibility/tests but are not the live service path.
+- Installer scripts (`install.ps1`, `installer/*.ps1`) are only parser- and
+  non-admin-guard-checked. Installer binaries are not code-signed; there is no
+  update mechanism, no production signing, and no rollback story.
+- The root `install.sh` is now a safe POSIX local build/test helper only; it
+  does not install anything on Windows or Linux. The foreign Polygate script
+  that previously occupied that path is quarantined as `.txt` and must not be
+  run (`installer/quarantine/README.md`).
+
+## 3. Loopback iSCSI target (`windows/iscsi` + service/desktop integration)
+
+- **Real-initiator coverage is user-reported, not reproduced here.** Locally
+  all evidence comes from in-house loopback initiator harnesses: 61 crate tests
+  against a mock backend and 5 service integration tests against a loopback HDP
+  phone harness. A user field run on 2026-12-19 supplied `service.log` +
+  diagnostics showing the real Windows iSCSI Initiator logging in/out over ADB
+  forwarding (active 1 GiB session, `logins=3`, `logouts=2`, 41,326 SCSI
+  commands, 27,721 reads, 13,222 writes, 2 flushes, zero rejected logins, zero
+  protocol errors) and reports Disk Management/GPT/NTFS plus installing and
+  launching Counter-Strike 1.6 from the disk. Raw Disk Management/`Get-Disk`/
+  NTFS output, TRIM/UNMAP (`unmaps=0`), read-only export, disconnect/reconnect
+  mid-volume, Wi-Fi/USB tethering, SCM installation, and any storage benchmark
+  remain unverified. The reported "106+ FPS" is anecdotal game-runtime
+  evidence, not a throughput/IOPS/latency measurement. Windows may issue SCSI
+  commands or timing patterns the tests do not cover.
+- **`allocated_blocks` in diagnostics is a connect-time snapshot.**
+  `windows/translator` captures `allocated_blocks` from the HDP bootstrap
+  `Capacity` response into `ReadyInfo`, and the service reports that cached
+  value; it is not refreshed while connected. The field run still showed
+  `allocated_blocks=0` after ~1.46 GB written. Treat it as a connect-time
+  snapshot (reconnect or read phone counters for current allocation), not live
+  usage.
+- **No authentication; loopback-only trust boundary.** Only `AuthMethod=None`
+  is accepted — there is no CHAP. While the target is enabled, any local
+  process/user that can reach `127.0.0.1:3260` can log in and issue SCSI
+  commands (subject to the phone's read-only/TRIM policy and the optional
+  `iscsi_read_only`). CRC-32C header/data digests are integrity checks, not
+  authentication. Keep the target disabled when not in use.
+- **Single-session, sequential model; no performance claims.** Each session
+  negotiates `MaxConnections=1` and the intended use is one Windows loopback
+  session on the service's single paired-phone connection. SCSI commands
+  execute sequentially per connection, and every backend operation holds the
+  shared HDP connection mutex while the underlying `windows/connection` does
+  one in-flight operation. No MPIO/failover, no iSER/RDMA, no iSCSI boot, no
+  persistent reservations, no ERL > 0 recovery, and no write-back cache in the
+  target (reads/writes go straight through; `SYNCHRONIZE CACHE` flushes).
+  Throughput, IOPS, latency, and CPU/memory cost are unmeasured.
+- **Partial-write risk.** Large SCSI writes are split into remote HDP requests
+  at phone/HDP limits; a multi-chunk write that fails part-way can leave
+  earlier chunks persisted even though the SCSI command returns CHECK
+  CONDITION.
+- **CLI overrides are not persisted.** `--iscsi` and `--iscsi-bind` only affect
+  the current console run; persisting `iscsi_enabled` requires the control API
+  (`SetIscsi`) or editing `config.json`. If boot-time listener start fails, the
+  service still starts and reports the error in `iscsi.error` /
+  `IscsiStatus.error`.
+- **Unverified Windows environment behaviour.** Firewall/loopback interaction,
+  `MSiSCSI` service startup policy, SCM-installed service behaviour, Wi-Fi/USB
+  tethering, and behaviour while the phone disconnects mid-mount are unverified
+  outside the field run and in-house NOT READY / unit-attention tests. The
+  field run used a console-mode service over ADB forwarding, not an
+  SCM-installed service or Wi-Fi/tethering. The separate `HyperDriveVmd` driver
+  path remains unverified; the iSCSI path needs no test-signed driver and no
+  Secure Boot change.
+
+## 4. Windows kernel driver (`HyperDriveVmd`)
+
+- **Unverified build:** C sources (`driver.c`, `scsi.c`, `service.c`) were only
+  compiled with MSVC `/c /W4 /WX` against hand-written stub WDK headers. Real
+  WDK headers, `storport.lib` linking, Inf2Cat, and signing have never run.
+- **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
+  IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
+  and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage
+  required by Windows 10/11 is unconfirmed.
+- Design limits of the driver: 64-slot FIFO queue (no shared-memory ring, tagged
+  queuing, or per-CPU queues), 4096-byte logical sectors only (no 512-byte
+  mode), no power-policy queue handling beyond completing flush/power SRBs, and a
+  semantically invalid completion fails the SRB with ABORTED COMMAND while the
+  service only logs the IRP failure. The 64-slot state machine has only been
+  exercised by a host-side stub harness (327 checks); Storport concurrency,
+  cancel/reset races, and Driver Verifier behaviour remain unverified.
+- No Microsoft-signed driver package exists. Test signing is restricted to a
+  disposable VM; users must never disable Secure Boot or driver signature
+  enforcement on a primary machine.
+- `driver/build-driver.ps1`, `install-driver.ps1`, `sign-driver-test.ps1`, and
+  `uninstall-driver.ps1` have never run elevated with a WDK installed.
+
+## 5. Android
+
+- A normal Android app cannot emulate USB mass storage. HyperDrive does not
+  claim otherwise. Supported data paths are IP-based (Wi-Fi/Ethernet, USB
+  tethering, ADB forwarding); Bluetooth remains control-only/planned.
+- This Windows host has no Android SDK/NDK/Gradle or attached device/emulator
+  evidence. The earlier debug APK build, 7 JUnit tests, and host-JVM checks were
+  done on Linux and are not reproduced here. The user reports building the
+  latest APK in GitHub Codespaces and running it on a physical phone; the
+  field-run `service.log` shows pairing and an `ACTIVE` HDP connection via ADB
+  forwarding, but no raw Gradle/APK log or device screenshots were supplied.
+  The latest Kotlin UI edits are therefore still uncompiled on this host.
+- Format-v2 at-rest encryption is implemented and tested in
+  `android/storage-engine`, but is **not wired into** `android/jni`,
+  `android/server`, or the Android app; Android still opens plaintext v1 stores
+  and has no Keystore-wrapped volume key or encryption UI.
+- Known Android gaps from the audit remain unfixed in the source:
+  - **The latest Kotlin UI/service edits are uncompiled on this host** (no
+    Kotlin/Gradle/Android SDK): `MainActivity.kt` (edge-to-edge +
+    `safeDrawingPadding`, custom light/dark palette, read-only forcing TRIM off,
+    `StatusPill` transport errors, worker-thread polling/actions, sensitive
+    clipboard on API 33+, Gaming guidance card), `HyperDriveService.kt`
+    (`effectiveAllowTrim = allowTrim && !readOnly`), and `AndroidManifest.xml`
+    (`adjustResize`). Treat them as written-but-unverified until Gradle builds
+    and device tests pass.
+  - `android/transport` serves handshakes, pairing, and HDP sessions serially on
+    one thread, so a stalled peer can block others for 10–20 s; it listens on
+    IPv4 `0.0.0.0` only, uses `SystemTime` for pairing deadlines, and polls every
+    20 ms when idle.
+  - `android/jni` has no `std::panic::catch_unwind` around `extern "system"`
+    entry points, has a potential start/close race around native server
+    ownership, and does not inherit workspace lints.
+  - `HyperDriveService.kt` still performs some native calls on the main thread
+    (`onStartCommand`/`openHost` path); the start button stays disabled when the
+    capacity field is invalid even if an existing store could be opened;
+    `eraseStore` does not rotate the disk UUID; `PairingStore` drops
+    `paired_at_ms` to 0; `StorageFiles` silently falls back to internal storage
+    when external storage is unavailable (risking a second image with the same
+    disk UUID); there is no `dataExtractionRules`, release build, R8/ProGuard,
+    or signing config.
+  - `IdentityStore` does not validate IV length/AAD binding or handle
+    `KeyPermanentlyInvalidatedException`; the runtime path is untested on
+    devices.
+- No QR/SAS pairing, discovery, per-computer permissions, individual revocation
+  UI, or active-session list. Pairing is a manual copyable `HDX1:` code with a
+  120-second one-time token; the UI can only forget all paired fingerprints or
+  stop the host. There is no free-space reserve enforcement (`StatFs`), SAF
+  picker, or on-device power-cut test; a sparse capacity larger than free space
+  can fail later when physical storage fills.
+- The Android Keystore wraps only the device identity bundle with AES-256-GCM;
+  it is not a non-exportable Keystore TLS key and is not universally
+  hardware-backed.
+
+## 6. Storage, encryption, and data safety
+
+- Block store v1/v2 is tested only in Rust on host filesystems. No Android
+  device power-cut, process-kill, or storage-full test exists.
+- **Format v2 hardened nonce/checkpoint design (audit items #4/#5 fixed and
+  tested in `android/storage-engine` tests):** nonces come from one monotonic
+  store-wide sequence allocator reserved in 65,536-sequence batches and
+  persisted/signed (HMAC-SHA256) in both superblocks before use; checkpoints
+  are AES-256-GCM encrypted and AAD-bound to UUID/epoch/generation/txn/capacity/
+  length/sequence; recovery takes the maximum high-water mark across
+  authenticated superblocks, authenticated checkpoint slots, and decrypted
+  journal payloads (including discarded tails).
+- **Residual format v2 limits:**
+  - Whole-file rollback to an older coherent snapshot (both superblocks,
+    checkpoints, and journal together) is not detectable without an external
+    trusted monotonic state; rolling superblocks back can also replay leftover
+    records from an older generation's journal that is still on disk.
+  - No online rekey/key-rotation or format migration path for existing v2
+    files; all sequences advance under key epoch 1.
+  - Android JNI/server/app still open plaintext v1 stores.
+- `decode_txn` op-count allocation bomb is fixed and tested.
+- `windows/encryption` `KeyHierarchy`/`Vault` lack `ZeroizeOnDrop`; epoch keys
+  are derived with `Sha256(wrapping_key || epoch_le)` instead of standard HKDF;
+  `AuthKey`, `DeviceIdentity::to_bundle()`, and `PairingRequest` (whose `Debug`
+  includes the raw token) also lack zeroization/redaction.
+- Checkpoint slots are fixed size; heavy fragmentation returns `MetadataFull`
+  while preserving journal data. The per-block in-memory map and linear
+  allocation scan are not production-scale for large/full stores. TRIM does not
+  hole-punch freed physical slots. Sparse capacity is not preallocation.
+- `create_internal` does not delete a partial file on failure; superblock A/B
+  writes are not separated by `sync_data()`; server host does not expose or run
+  `flush()`/`checkpoint()` on shutdown/disconnect.
+- Windows service vault defaults: 1 TiB max, 4 MiB journal, 1 MiB checkpoint
+  slots, 1024 blocks per control I/O. The vault meta and `vault.hdx` live in
+  `%ProgramData%\HyperDriveX\vault`; DPAPI-keyed vaults are bound to the
+  protecting Windows account. Losing the key/password makes the vault
+  unrecoverable, and checkpoint tampering limitations above apply.
+
+## 7. Protocol
+
+- Fixed and tested: `BlockWrite + BUSY`/`NOT_READY` no longer advances
+  `highest_request_id` before storage accepts a write, so valid retries with the
+  same request ID are accepted; pinned duplicate-cache entries are bounded by
+  hard count/byte limits with `BUSY` backpressure (audit items #2/#3, covered by
+  new session tests in `protocol/hdp/tests/session.rs`).
+- Fragmented `PARTIAL` reassembly can exceed the negotiated `max_payload`;
+  `SessionReset` is accepted in `Active`; `CachePolicy::Skip` is ignored for
+  `TIMEOUT`/`TRANSPORT_ERROR`; `Disconnect`/`Error` matching precedes the
+  response check; AUTH handshake validation gaps and a shared domain string for
+  exporter label/domain remain from the audit.
+- No recovery execution, no discovery, no mDNS/Bluetooth, no multi-bearer
+  migration; adaptive transport logic is sans-I/O only.
+- Coverage-guided fuzz targets exist but only short smoke runs were done
+  earlier; no sustained campaigns or session-sequence fuzzing. Kotlin/JVM
+  conformance and its 28 vectors were run earlier on Linux, not here.
+- HDP CRC32C is corruption detection only, not authentication.
+
+## 8. Performance
+
+- There are no throughput, IOPS, latency, CPU, RAM, battery, or recovery-time
+  measurements for storage or transport on this build, and none for the
+  loopback iSCSI target. The user's reported "106+ FPS" in Counter-Strike 1.6
+  is anecdotal game-runtime evidence, not a storage benchmark.
+- Wi-Fi/USB tethering/ADB add latency and failure modes; NTFS and applications
+  may behave differently from a local disk. Windows behind the in-box iSCSI
+  Initiator adds its own session layer and SCSI stack whose overhead is
+  unmeasured.
+- Queue depth in the driver is now a 64-slot FIFO (0.3.0), and the iSCSI target
+  accepts multiple connections, but the live service still drains one request
+  at a time and `windows/connection` handles a single in-flight operation with
+  no pipelining; iSCSI backend operations additionally serialize on the shared
+  HDP connection mutex. Performance is expected to be modest; no optimization
+  should be claimed without benchmarks. Cache/queue defaults and the service's
+  reused request buffer / 250 ms idle state poll are unmeasured.
+- Gaming Mode's `thread::yield_now()` idle loop keeps one CPU core busy while
+  enabled, connected, and idle; the latency benefit and CPU/battery cost are
+  unmeasured and must be benchmarked before any performance claim.
+
+## 9. Build and test environment
+
+- No admin rights, WDK kernel headers, or Windows 11 VM on this host; no Android
+  SDK/NDK/Gradle on this host. `cargo fmt`, `clippy`, workspace tests, release
+  build, service/desktop/iSCSI console smoke, driver stub compile and the
+  327-check host harness are the verified local evidence (296 Rust tests,
+  including 61 `windows/iscsi` and 27 service tests). Real Microsoft iSCSI
+  Initiator login and Disk Management/NTFS use require an elevated machine and
+  were not reproduced on this host; a user-reported field run on 2026-12-19
+  supplied `service.log` + diagnostics and reports them working (see
+  `ISCSI_TARGET.md` §9.1). The latest Android Kotlin edits are uncompiled here.
+- PowerShell scripts are only syntax- and guard-checked.
+- No CI pipeline exists; `.git` is absent in this working directory, so there is
+  no commit history or CI artifact trail.
+- No code signing for service/desktop binaries; the driver package is unsigned.
+- No benchmark or fault-injection data exists.

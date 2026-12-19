@@ -1,0 +1,21 @@
+[package]
+name = "hyperdrive-android-transport"
+description = "Pinned TLS 1.3 listener, pairing, and HDP session loop for HyperDrive Mobile"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+getrandom = "0.3"
+hdp = { path = "../../protocol/hdp" }
+hyperdrive-hdp-io = { path = "../../shared/hdp-io" }
+hyperdrive-secure-transport = { path = "../../shared/secure-transport" }
+hyperdrive-server = { path = "../server" }
+subtle = "2.6"
+
+[dev-dependencies]
+hyperdrive-storage = { path = "../storage-engine" }

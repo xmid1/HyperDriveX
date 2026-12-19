@@ -1,0 +1,12 @@
+[package]
+name = "hyperdrive-cache"
+description = "HyperDrive Windows read/write-back cache semantics"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

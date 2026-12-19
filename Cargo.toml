@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "android/jni",
+    "android/server",
+    "android/storage-engine",
+    "android/transport",
+    "protocol/hdp",
+    "windows/translator",
+    "windows/transport",
+    "windows/connection",
+    "windows/bridge",
+    "windows/cache",
+    "windows/dpapi",
+    "windows/encryption",
+    "windows/iscsi",
+    "windows/service",
+    "windows/desktop",
+    "shared/control-api",
+    "shared/secure-transport",
+    "shared/hdp-io",
+    "shared/windows-abi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["HyperDrive X contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"

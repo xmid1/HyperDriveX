@@ -1,0 +1,366 @@
+# HyperDrive X
+
+Cross-platform virtual block storage: an Android phone as the storage authority,
+a Windows computer as the virtual disk host.
+
+> **Status (2026-12-19): all layers implemented and locally tested on
+> Windows; a user field run reports the loopback iSCSI disk working on real
+> Windows (not reproduced here), while the kernel driver path and the
+> remaining field evidence stay unverified.**
+> The repository contains:
+>
+> - the HDP v1 protocol specification, Rust codec, sans-I/O session engines,
+>   golden vectors, Kotlin/JVM conformance harness, and fuzz targets;
+> - a journaled sparse block store with **plaintext format v1** and
+>   **AES-256-GCM encrypted format v2** (data blocks, journal payloads, and
+>   encrypted checkpoints, plus HMAC-SHA256-authenticated superblocks with a
+>   persisted monotonic nonce allocator), HDP adapter, Rust server host, JNI
+>   boundary, Android TLS transport/pairing runtime, and a Compose Android app
+>   scaffold (user reports the latest APK built in GitHub Codespaces and ran on
+>   a physical phone; not compiled or run on a device on this host, and raw
+>   build logs were not supplied);
+> - a production-style Windows service crate (`windows/service`) with a real
+>   `hyperdrive-service.exe` binary: SCM host + `--console` mode, current-user
+>   DPAPI-protected identity, paired-server registry, pinned TLS 1.3 HDP
+>   connection, authenticated loopback control API, encrypted format-v2 local
+>   vault (Argon2id password or DPAPI-wrapped random key), an optional
+>   driver-bridge loop with live diagnostics, a persisted **Gaming Mode**
+>   setting (a low-latency driver-bridge polling hint; no FPS or anti-cheat
+>   claims), and an optional **loopback iSCSI target** (`windows/iscsi` +
+>   service backend) that exports the paired phone's disk to the in-box Windows
+>   iSCSI Initiator without installing a kernel driver or test-signing;
+> - a redesigned Windows desktop app (`windows/desktop`, `eframe`/`egui` 0.38)
+>   with a seven-section sidebar (Dashboard, Pair & Connect, Remote Disk,
+>   Encrypted Vault, Gaming Mode, iSCSI Target, Logs), light/dark palette,
+>   confirmation dialogs for destructive actions, and zeroized secrets;
+> - the versioned Windows IOCTL ABI (`shared/windows-abi`,
+>   `driver/interfaces/hyperdrive_ioctl.h`), the **0.3.0 multi-queue** (64-slot
+>   FIFO) Storport virtual miniport C source (`driver/virtual_disk`), INF/project
+>   files, build/install/uninstall/test-signing scripts, and a disposable-VM test
+>   plan;
+> - PowerShell installers (`install.ps1` + `installer/*.ps1`) for the service,
+>   desktop app, and optional driver package.
+>
+> **What is not verified here:** the kernel driver has never been compiled or
+> linked against a real WDK/`storport.lib`, signed, installed, or VM-tested; the
+> service/driver bridge has never talked to a real `HyperDriveVmd` device; the
+> service has not been installed into the SCM or started as LocalSystem; the
+> installer scripts have only been syntax-checked and non-admin-guard-tested;
+> no Android device/emulator or network session was available on this host. For
+> the iSCSI path, a user-reported field run on 2026-12-19 (console-mode
+> service, ADB forwarding to `127.0.0.1:41443`) supplied `service.log` and
+> diagnostics showing the real Microsoft iSCSI Initiator logging in/out
+> (`logins=3`, `logouts=2`, one active session), 41,326 SCSI commands, reads,
+> writes, 2 flushes, and zero protocol errors; the user reports Disk
+> Management/GPT/NTFS, installing Counter-Strike 1.6 on the disk, and running
+> it at "106+ FPS". Raw Disk Management/NTFS/`iscsicli` output, TRIM/UNMAP
+> (`unmaps=0`), read-only export, disconnect/reconnect, Wi-Fi/USB tethering,
+> SCM installation, and any storage benchmark remain unverified (the FPS
+> figure is not a storage benchmark). See
+> [docs/ISCSI_TARGET.md](docs/ISCSI_TARGET.md),
+> [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md),
+> [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md), and
+> [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
+
+## What exists
+
+- `protocol/hdp`: HDP v1 header, payloads, framing, validation, incremental
+  stream decoder, sans-I/O client/server session engines (handshake, retries,
+  bounded pinned duplicate cache, `BlockWrite + BUSY` retry semantics,
+  cancellation, heartbeat, close/reset, proposed AUTH, bounded PARTIAL
+  reassembly), 28 golden vectors, fuzz targets, and JVM conformance (54 tests).
+- `android/storage-engine`: journaled sparse 4 KiB block store with dual
+  superblocks, alternating checkpoints, WAL recovery, TRIM, exclusive locking,
+  and hardened format v2 authenticated encryption (AES-256-GCM for data slots,
+  journal payloads, and checkpoints; Argon2id password KDF; key verifier;
+  HMAC-SHA256-authenticated superblocks; persistent monotonic nonce allocator
+  reserved in synced 65,536-sequence batches). The v1 and v2 layouts are
+  documented in [docs/BLOCK_STORE_FORMAT.md](docs/BLOCK_STORE_FORMAT.md).
+- `android/server`, `android/transport`, `android/jni`: HDP server host, pinned
+  TLS 1.3 listener with one-time pairing offers and exporter-bound AUTH, and the
+  Rust JNI boundary used by the Android app. Format-v2 encryption is implemented
+  in the storage engine but is **not yet wired into the Android JNI/app/server
+  path**; only the Windows service vault uses it in production code.
+- `android/app`: Compose UI (edge-to-edge with `safeDrawingPadding`, custom
+  light/dark palette, read-only enforces TRIM off in both UI and native call,
+  worker-thread polling/actions, sensitive clipboard flag on API 33+),
+  `connectedDevice` foreground service, pairing card, Gaming Mode guidance
+  card, and Keystore-wrapped identity. A debug APK was built in an earlier Linux
+  environment; the user reports building the latest APK via GitHub Codespaces
+  and running it on a physical phone (raw build log not supplied). The latest
+  Kotlin edits are **not compiled on this host**.
+- `windows/translator`: sans-I/O HDP client/translator (geometry bootstrap,
+  chunking, FUA, ordered flush, TRIM, error mapping).
+- `windows/connection`: blocking TCP + pinned TLS 1.3 + exporter-bound HDP AUTH
+  client runtime driving the translator (one in-flight operation).
+- `windows/transport`: sans-I/O adaptive bearer scoring, chunk sizing, and
+  migration/failover state machine (not yet wired to the service).
+- `windows/bridge`: platform-neutral bridge contract (sans-I/O); the actual
+  Windows driver bridge lives in `windows/service/src/driver_bridge.rs` over
+  `shared/windows-abi`.
+- `windows/cache`: bounded read cache and write-back cache with durable-only
+  eviction (`WriteBackFull` when full of unflushed writes), LBA-range overflow
+  checks, and read-cache invalidation on overlapping writes.
+- `windows/encryption`: AES-256-GCM core (AAD binds disk UUID, LBA, length, key
+  epoch, format version), nonce derivation, Argon2id wrapping, key hierarchy,
+  vault, and toggle/rotation migration controller.
+- `windows/dpapi`: current-user DPAPI protect/unprotect wrapper (no
+  `CRYPTPROTECT_LOCAL_MACHINE`).
+- `shared/control-api`: newline-delimited JSON control protocol, bearer-token
+  handshake, bounded line sizes, secret-redacted `Debug`, and a client that
+  **rejects non-loopback endpoints** before dialing. Includes `set_iscsi`,
+  `IscsiStatus`, and `IscsiMetrics` (default-compatible serde).
+- `windows/iscsi` (`hyperdrive-iscsi`): zero-dependency, `forbid(unsafe_code)`
+  iSCSI target crate (RFC 7143 subset): CRC32C header/data digests, login and
+  operational key negotiation, 128-wide CmdSN window, immediate data and
+  R2T/Data-Out writes, deferred SCSI commands, Text/SendTargets, NOP, TMF,
+  Logout, Reject handling, the SCSI command set needed by Windows (INQUIRY +
+  VPD, READ CAPACITY, READ/WRITE 6/10/16, MODE SENSE/SELECT, REPORT LUNS,
+  SYNCHRONIZE CACHE, UNMAP, WRITE SAME, VERIFY), unit attentions, and metrics.
+  See [docs/ISCSI_TARGET.md](docs/ISCSI_TARGET.md).
+- `shared/windows-abi`: IOCTL envelope, request/completion packet headers,
+  device configuration/state structures, version info, validation with overflow
+  checks (including `HDX_OP_WRITE`), and IOCTL code constants.
+- `shared/secure-transport`, `shared/hdp-io`: shared TLS 1.3 pairing/pinning
+  stack and bounded frame I/O.
+- `windows/service`: both the legacy synthetic `Service` API and the production
+  `Runtime`/`ControlServer`/`VaultManager`/driver bridge, hosted by
+  `hyperdrive-service.exe`. The bridge reuses one request buffer, throttles
+  device-state polls to 250 ms while idle, retries a missing device once per
+  second, reports live driver diagnostics (`driver_bridge` in `StatusReport`),
+  completes salvageable malformed packets with `INVALID_REQUEST`, and switches
+  its idle wait to `thread::yield_now()` while Gaming Mode is on and a phone is
+  connected (lower wake-up latency at the cost of one busy CPU core while idle).
+  It also hosts the optional loopback iSCSI target: `ServiceConfig` fields
+  `iscsi_enabled` (default `false`), `iscsi_bind_addr` (default
+  `127.0.0.1:3260`), `iscsi_target_name` (default
+  `iqn.2026-01.local.hyperdrive:disk0`), and `iscsi_read_only` (default
+  `false`); `Runtime::{iscsi_status, set_iscsi, shutdown_iscsi}`; CLI
+  `--iscsi` / `--iscsi-bind` (in-memory override, never persisted); and
+  `ServiceIscsiBackend`, which splits remote I/O at phone/HDP limits and maps
+  errors to SCSI sense. Disconnected phones make SCSI media commands return
+  NOT READY (`02/04/02`); reconnect queues a medium-changed unit attention
+  (`06/28/00`).
+- `windows/desktop`: `hyperdrive-desktop.exe` redesigned egui app with seven
+  sections (Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming
+  Mode, iSCSI Target, Logs), live iSCSI status/metrics, toggle, and copyable
+  elevated Windows attach commands.
+- `driver/`: `HyperDriveVmd` Storport virtual miniport source, INF, WDK project
+  files, scripts, and VM test plan. See [driver/README.md](driver/README.md).
+- `installer/` and root `install.ps1`: elevated Windows installation scripts.
+  `installer/quarantine/` holds a foreign third-party script that was mistakenly
+  present as the root `install.sh`; it is never executed and is kept as `.txt`
+  only for audit traceability.
+
+## Verified on this Windows host
+
+Host: Windows, PowerShell 5.1, Rust/Cargo 1.97.1, non-administrator account; no
+WDK kernel headers, no admin rights, no Android device/emulator.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --workspace --release
+```
+
+Results on 2026-12-19 (iSCSI pass):
+
+- `cargo fmt --all -- --check`: PASS.
+- `cargo clippy --workspace --all-targets -- -D warnings`: PASS.
+- `cargo test --workspace`: **296 passed, 0 failed, 0 ignored** (all Rust tests
+  in the workspace: HDP 54; shared crates 27; Android Rust crates 51; Windows
+  crates 164 including `windows/iscsi` 61, `windows/service` 27,
+  `windows/desktop` 11, `control-api` 6).
+- `cargo build --workspace --release`: PASS; release binaries
+  `target/release/hyperdrive-service.exe` (2,840,576 bytes) and
+  `target/release/hyperdrive-desktop.exe` (7,499,776 bytes).
+- Service console smoke with iSCSI enabled
+  (`--console --data-dir <temp> --bind-addr 127.0.0.1:0 --iscsi --iscsi-bind
+  127.0.0.1:0 --run-seconds 2`): exited 0, printed `iSCSI target listening on
+  127.0.0.1:<port> (target iqn.2026-01.local.hyperdrive:disk0)`, logged the
+  listener start and stop, and left `config.json` with `iscsi_enabled=false`
+  (CLI override is in-memory only). Default disabled smoke exited 0 with
+  `iscsi_enabled=false`, `iscsi_bind_addr=127.0.0.1:3260`, and the default IQN.
+- Service integration tests (`windows/service/tests/iscsi.rs`, 5 tests):
+  toggle persistence and listener lifecycle, failed-start reporting/retry,
+  end-to-end SCSI I/O over a loopback HDP phone harness (including R2T data
+  layout, Data-In flags, UNMAP, phone-store verification, metrics), NOT READY /
+  reconnect unit attentions, and read-only export (`07/27/00`).
+
+User-reported field run outside this host (2026-12-19; not reproduced here):
+the user supplied `service.log` + Desktop diagnostics from a console-mode
+service (`%LOCALAPPDATA%\HyperDriveX-Dev`, control API `127.0.0.1:47610`) with
+a 1 GiB phone store (`262144 × 4096` blocks) paired over ADB forwarding
+(`127.0.0.1:41443`). The log shows the real Windows iSCSI initiator active on
+`127.0.0.1:3260` (`iqn.2026-01.local.hyperdrive:disk0`): `active_sessions=1`,
+`logins=3`, `logouts=2`, `scsi_commands=41326`, `reads=27721`,
+`writes=13222`, `flushes=2`, `unmaps=0`, `bytes_read=1472245760`,
+`bytes_written=1466130432`, `rejected_logins=0`, `protocol_errors=0`. The user
+reports Disk Management/GPT/NTFS, installing Counter-Strike 1.6 on the disk,
+and launching it at "106+ FPS" (anecdotal game-runtime evidence, not a storage
+benchmark). Still missing/unverified there: raw Disk Management/NTFS/`iscsicli`
+output, TRIM/UNMAP, read-only export, reconnect, Wi-Fi/tethering, SCM install,
+and any throughput/IOPS/latency measurement. `allocated_blocks=0` in the
+diagnostics is the connect-time bootstrap snapshot, not live allocation.
+
+Results on 2026-12-18 (earlier passes, still present):
+
+- `cargo test --workspace`: 222 passed, 0 failed at that point (HDP session
+  regressions, format-v2 nonce/checkpoint hardening, service Gaming Mode/bridge
+  telemetry, control-api wire format, desktop unit tests, windows-abi, DPAPI).
+- Service smoke (`--console --data-dir <temp> --bind-addr 127.0.0.1:0
+  --run-seconds 2`): printed the ready banner, created `vault/`,
+  `config.json`, `control.token`, `identity.dpapi`, `service.log`, exited 0.
+- Driver-bridge smoke (`--driver-bridge --run-seconds 3`, fresh release build):
+  logged the bridge loop start, `driver device ROOT\HYPERDRIVEVMD unavailable:
+  Windows IOCTL error 2; will retry`, clean stop, exited 0. This only proves the
+  loop tolerates an absent driver; it never exchanged an IOCTL with a driver.
+- Desktop launch smoke: process stayed alive, main window title `HyperDrive X`,
+  responsive, closed cleanly with exit code 0.
+- Driver C sources (`driver.c`, `scsi.c`, `service.c`) were compiled with MSVC
+  `cl.exe /c /W4 /WX /D_AMD64_` against hand-written stub WDK headers only, and
+  the same three files passed a host-side state-machine harness with **327
+  checks, 0 failures** (64-slot queue, completions, cancel/abort/reset, IOCTL
+  framing). This is **not** a real WDK build, link, or VM run.
+
+Not reproduced on this host: Android Gradle build/unit tests, Kotlin/JVM
+conformance (the latest Kotlin UI edits are uncompiled here), fuzzing, ARM64
+driver build, local Service Control Manager install, elevated installer run,
+real Microsoft iSCSI Initiator login / Disk Management / NTFS formatting via
+iSCSI (user-reported in the field run summarized above), and any iSCSI
+performance benchmark. The complete breakdown is in
+[docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
+
+## Install on Windows (elevated PowerShell)
+
+Build the release binaries first (requires Rust), then from the repository root:
+
+```powershell
+cargo build --release -p hyperdrive-service -p hyperdrive-desktop
+.\install.ps1                    # installs service + desktop, starts service
+.\install.ps1 -SkipDesktop       # service only
+.\install.ps1 -WithDriver        # also installs artifacts\driver package and enables driver bridge
+```
+
+The driver package must first be built on a WDK-equipped machine; see
+[driver/vm-test-plan.md](driver/vm-test-plan.md). Driver installation is for
+**disposable test VMs only** until a Microsoft-signed package exists. The
+service and desktop app work without the kernel driver (pairing, remote disk
+I/O, encrypted vault, and the optional loopback iSCSI export). Uninstall with
+`.\installer\uninstall-service.ps1` (service) and `driver\uninstall-driver.ps1`
+(driver, elevated).
+
+To try the iSCSI path (elevated, after the service is installed and a phone is
+connected), enable **iSCSI Target** in the desktop app and follow
+[docs/ISCSI_TARGET.md](docs/ISCSI_TARGET.md). The intended elevated commands
+are `iscsicli QAddTargetPortal 127.0.0.1 3260`, `iscsicli QAddTarget
+iqn.2026-01.local.hyperdrive:disk0`, `iscsicli QLoginTarget
+iqn.2026-01.local.hyperdrive:disk0`, then Disk Management (`diskmgmt.msc`) to
+bring the disk online, initialize GPT, and create an NTFS volume. A
+user-reported field run on 2026-12-19 attached the disk this way over ADB
+forwarding (console-mode service) and reports Disk Management/GPT/NTFS plus
+Counter-Strike 1.6 installed and launched from it; this has **not** been
+reproduced on this host, and raw Disk Management/NTFS output, TRIM, reconnect,
+and any benchmark remain unverified. It needs no test-signed driver and no
+Secure Boot changes.
+
+Details: [docs/INSTALLATION_GUIDE.md](docs/INSTALLATION_GUIDE.md).
+Full end-to-end walkthrough (Arabic, Codespaces Android build → phone → Windows → iSCSI/NTFS → reporting results): [HOW_TO_USE.md](HOW_TO_USE.md).
+
+## Architecture in one paragraph
+
+Android owns a sparse, journaled, checksummed 4 KiB block image in
+app-authorized storage and serves only authorized sessions over pinned TLS 1.3
+with HDP AUTH. Windows exposes that image either through the optional loopback
+iSCSI target (user mode only; Windows' in-box iSCSI Initiator attaches it as a
+normal disk) or, once verified, through a small Storport virtual miniport; all
+protocol, transport, cache, encryption, vault, and recovery logic stays in the
+Rust user-mode service. The service talks to the miniport through
+`IOCTL_MINIPORT_PROCESS_SERVICE_IRP` on the root-enumerated adapter device and
+to the desktop UI through a token-authenticated loopback TCP control API.
+Bluetooth remains a control channel, not a storage transport. A normal Android
+app cannot emulate USB mass storage; IP bearers (Wi-Fi/Ethernet, USB tethering,
+ADB forwarding) are the supported data paths.
+
+## Repository layout
+
+```text
+protocol/hdp/            HDP v1 Rust crate, session engines, vectors, fuzz crate
+android/storage-engine/  Block store v1/v2 + HDP adapter
+android/server/          HDP server host
+android/transport/       Pinned TLS 1.3 listener, pairing, exporter AUTH
+android/jni/             Rust JNI boundary (libhyperdrive_android.so)
+android/app/             Compose UI, foreground service, Keystore identity wrapper
+windows/translator/      Sans-I/O HDP client/translator
+windows/connection/      Blocking TCP + pinned TLS + HDP AUTH client
+windows/transport/       Adaptive transport control (sans-I/O)
+windows/bridge/          Platform-neutral bridge contract (sans-I/O)
+windows/cache/           Read/write-back cache
+windows/encryption/      AES-256-GCM core, key hierarchy, vault, migration
+windows/dpapi/           Windows DPAPI wrapper
+windows/iscsi/           Loopback iSCSI target + SCSI backend trait
+windows/service/         HyperDriveXService runtime + hyperdrive-service binary
+windows/desktop/         HyperDrive Desktop egui app
+shared/secure-transport/ TLS 1.3 pinning, identity, pairing offers, exporter
+shared/hdp-io/           Bounded blocking frame I/O
+shared/control-api/      Loopback control protocol and client
+shared/windows-abi/      Versioned IOCTL/driver ABI types and validation
+driver/                  HyperDriveVmd Storport miniport source, INF, scripts
+installer/               Windows install/uninstall scripts and quarantine
+docs/                    Architecture, protocol, format, security, status, tests
+scripts/                 Environment check, test, vector helpers
+```
+
+## Documentation
+
+- [How to use — دليل الاستخدام الكامل خطوة بخطوة (Arabic)](HOW_TO_USE.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [HDP v1 specification](docs/HDP_SPECIFICATION.md)
+- [Block store format (v1 + v2)](docs/BLOCK_STORE_FORMAT.md)
+- [Driver design and implemented ABI](docs/DRIVER_DESIGN.md)
+- [Loopback iSCSI target](docs/ISCSI_TARGET.md)
+- [Driver VM test plan](driver/vm-test-plan.md)
+- [Android storage design](docs/ANDROID_STORAGE.md)
+- [Security model](docs/SECURITY_MODEL.md)
+- [Installation and build guide](docs/INSTALLATION_GUIDE.md)
+- [Test results](docs/TEST_RESULTS.md)
+- [Build status](docs/BUILD_STATUS.md)
+- [Known limitations](docs/KNOWN_LIMITATIONS.md)
+- [Performance results](docs/PERFORMANCE_RESULTS.md)
+- [Audit report and roadmap (Arabic)](docs/AUDIT_AND_ROADMAP.md)
+
+## Non-negotiable constraints
+
+- Exactly two user-facing apps: HyperDrive Mobile and HyperDrive Desktop.
+- Android is authoritative; Windows is the client.
+- No Android root. No Android mass-storage gadget claims.
+- No writes to the user's existing Windows disks during development.
+- No invented cryptography; TLS 1.3 and standard AEAD/KDF primitives only.
+- Data integrity before benchmark numbers.
+- Destructive operations require explicit confirmation.
+- Unimplemented or unverified features are never presented as complete.
+
+## Next
+
+1. Finish collecting evidence from the iSCSI path: the user field run already
+   reports Disk Management/GPT/NTFS and Counter-Strike 1.6 over ADB forwarding
+   (see above). Still capture raw `iscsicli`/Disk Management/`Get-Disk`/
+   `Get-Volume`/NTFS output, verify TRIM/UNMAP (field run had `unmaps=0`),
+   read-only export, phone-disconnect/reconnect mid-volume, logout/target-off,
+   Wi-Fi/USB tethering, SCM-installed service, copy+hash timing / `diskspd`
+   benchmarks, and a repeated reproduction before claiming full or performance
+   verification. No test-signed driver or Secure Boot change is needed for
+   this.
+2. Build, sign, install, and exercise `HyperDriveVmd` 0.3.0 in a disposable
+   Windows 11 VM with WDK + Driver Verifier, following
+   `driver/vm-test-plan.md`; verify the service driver bridge against the real
+   driver (IOCTL exchange) and Disk Management / NTFS behavior.
+3. Reproduce the user-reported Android APK build/phone run (supply Gradle log
+   and device screenshots), wire format-v2 encryption into `android/jni` and
+   the app with Keystore-wrapped volume keys, compile/test the updated Kotlin
+   UI, and test real-device pairing/power-cut behavior.
+4. Close the remaining audit items in `docs/AUDIT_AND_ROADMAP.md`
+   (heartbeat/reconnect, control-server connection/rate limits, HKDF and secret
+   zeroization, JNI panic safety/lifecycle, Android single-threaded transport,
+   Android v2 wiring) and commission an independent security review.

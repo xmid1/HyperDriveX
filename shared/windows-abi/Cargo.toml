@@ -1,0 +1,12 @@
+[package]
+name = "hyperdrive-windows-abi"
+description = "Versioned HyperDrive Windows driver/service IOCTL ABI (v1)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

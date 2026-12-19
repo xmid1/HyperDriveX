@@ -1,0 +1,12 @@
+[package]
+name = "hyperdrive-iscsi"
+description = "In-house iSCSI target for exposing a HyperDrive block backend through the Windows iSCSI Initiator"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

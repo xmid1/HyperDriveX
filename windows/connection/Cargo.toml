@@ -1,0 +1,22 @@
+[package]
+name = "hyperdrive-windows-connection"
+description = "Pinned TLS connection runtime for the HyperDrive Windows virtual-disk client"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+getrandom = "0.3"
+hdp = { path = "../../protocol/hdp" }
+hyperdrive-hdp-io = { path = "../../shared/hdp-io" }
+hyperdrive-secure-transport = { path = "../../shared/secure-transport" }
+hyperdrive-translator = { path = "../translator" }
+
+[dev-dependencies]
+hyperdrive-android-transport = { path = "../../android/transport" }
+hyperdrive-server = { path = "../../android/server" }
+hyperdrive-storage = { path = "../../android/storage-engine" }

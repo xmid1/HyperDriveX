@@ -1,0 +1,19 @@
+[package]
+name = "hyperdrive-storage"
+description = "HyperDrive Mobile journaled sparse block store"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2 = "0.10"
+hdp = { path = "../../protocol/hdp" }
+hyperdrive-encryption = { path = "../../windows/encryption" }
+getrandom = "0.3"
+
+[dev-dependencies]
+sha2 = "0.10"

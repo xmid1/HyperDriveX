@@ -1,0 +1,83 @@
+;
+; HyperDrive X virtual disk Storport miniport - INF package.
+;
+; The adapter is root-enumerated as ROOT\HYPERDRIVEVMD and exposes a single
+; SCSI disk LUN. The driver binary and service name must both be
+; "HyperDriveVmd" to match the service entry below.
+;
+[Version]
+Signature="$WINDOWS NT$"
+Class=SCSIAdapter
+ClassGuid={4D36E97B-E325-11CE-BFC1-08002BE10318}
+Provider=%ProviderName%
+CatalogFile=HyperDriveVmd.cat
+DriverVer=12/18/2026,0.3.0.0
+PnpLockdown=1
+
+[DestinationDirs]
+HyperDriveVmd.CopyFiles=13
+HyperDriveVmd.Legacy.CopyFiles=12
+
+[SourceDisksNames]
+1=%InstallDisk%,,,
+
+[SourceDisksFiles]
+HyperDriveVmd.sys=1
+
+[Manufacturer]
+%ProviderName%=HyperDriveVmd.Models,NTamd64.10.0,NTamd64.10.0...16299,NTarm64.10.0...16299
+
+; Windows 10 before version 1709 cannot run a miniport from the Driver Store.
+[HyperDriveVmd.Models.NTamd64.10.0]
+%HyperDriveVmd.DeviceDesc%=HyperDriveVmd.Legacy.Install,ROOT\HYPERDRIVEVMD
+
+[HyperDriveVmd.Models.NTamd64.10.0...16299]
+%HyperDriveVmd.DeviceDesc%=HyperDriveVmd.Install,ROOT\HYPERDRIVEVMD
+
+[HyperDriveVmd.Models.NTarm64.10.0...16299]
+%HyperDriveVmd.DeviceDesc%=HyperDriveVmd.Install,ROOT\HYPERDRIVEVMD
+
+[HyperDriveVmd.Install.NT]
+CopyFiles=HyperDriveVmd.CopyFiles
+
+[HyperDriveVmd.Legacy.Install.NT]
+CopyFiles=HyperDriveVmd.Legacy.CopyFiles
+
+[HyperDriveVmd.CopyFiles]
+HyperDriveVmd.sys
+
+[HyperDriveVmd.Legacy.CopyFiles]
+HyperDriveVmd.sys
+
+[HyperDriveVmd.Install.NT.Services]
+AddService=HyperDriveVmd,0x00000002,HyperDriveVmd.Service
+
+[HyperDriveVmd.Legacy.Install.NT.Services]
+AddService=HyperDriveVmd,0x00000002,HyperDriveVmd.Legacy.Service
+
+[HyperDriveVmd.Service]
+DisplayName=%HyperDriveVmd.ServiceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\HyperDriveVmd.sys
+LoadOrderGroup=SCSI Miniport
+AddReg=HyperDriveVmd.Service.AddReg
+
+[HyperDriveVmd.Legacy.Service]
+DisplayName=%HyperDriveVmd.ServiceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\HyperDriveVmd.sys
+LoadOrderGroup=SCSI Miniport
+AddReg=HyperDriveVmd.Service.AddReg
+
+[HyperDriveVmd.Service.AddReg]
+HKR,"Parameters\PnpInterface","5",0x00010001,0x00000001
+
+[Strings]
+ProviderName="HyperDrive X Project"
+InstallDisk="HyperDrive X virtual disk miniport installation media"
+HyperDriveVmd.DeviceDesc="HyperDrive X Virtual Disk Adapter"
+HyperDriveVmd.ServiceDesc="HyperDrive X Virtual Disk Miniport"

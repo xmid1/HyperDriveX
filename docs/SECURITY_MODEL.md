@@ -1,0 +1,495 @@
+# HyperDrive X — Security Model
+
+Status: **PARTIAL IMPLEMENTATION**. Implemented pieces: TLS 1.3 (Rustls 0.23 +
+ring) with exact certificate pinning, mutual certificates, one-time `HDX1:`
+pairing offers, TLS-exporter HDP AUTH; Android Keystore AES-256-GCM wrapping of
+the device identity bundle; Windows current-user DPAPI identity custody and
+DPAPI-wrapped vault keys; format-v2 AES-256-GCM at-rest encryption of data
+slots, journal payloads, and checkpoint run lists (Argon2id password KDF or
+raw/DPAPI key, key verifier, domain-separated nonces/AAD) with a persisted,
+HMAC-SHA256-authenticated monotonic nonce allocator and authenticated
+superblocks; loopback-only token-authenticated control API with redacted
+`Debug`; versioned IOCTL ABI with validation; optional loopback-only,
+unauthenticated (`AuthMethod=None`) iSCSI target whose in-house loopback tests
+pass and which a user reports using with the real Windows iSCSI Initiator in a
+2026-12-19 field run over ADB forwarding (`service.log` + diagnostics supplied;
+raw Disk Management/NTFS output, TRIM, reconnect, and benchmarks unverified and
+not reproduced here). Not implemented or unverified:
+independent review of HDP AUTH/TLS pairing, protection against whole-file
+rollback to an older coherent snapshot, rekey/key rotation for format v2,
+non-exportable Keystore/CNG TLS keys, per-computer permissions and individual
+revocation, QR/SAS pairing, discovery, hardening of the driver device ACL and
+control-server resource limits, iSCSI authentication (no CHAP), and the kernel
+driver itself (written but never
+built against the real WDK or run). The HDP CRC fields are not security
+features; iSCSI CRC-32C digests are integrity checks, not authentication.
+
+Date: 2026-12-19
+
+## 1. Security goals
+
+1. Only authorized Windows computers can connect to an Android storage service.
+2. All network/USB-IP traffic is confidential, integrity-protected, and
+   authenticated in transit.
+3. A network attacker cannot read or modify block data, replay old sessions, or
+   impersonate either endpoint.
+4. The Android device remains the policy authority; Windows cannot escalate
+   permissions.
+5. At-rest encryption, when enabled, protects block data and journal contents if
+   storage is copied without the keys.
+6. A disconnected or failed session never causes silent data corruption or false
+   durability reports.
+7. Driver and service input validation treats the peer and its responses as
+   untrusted.
+8. Secrets are not logged and are kept in platform-protected storage.
+
+## 2. Non-goals and honest limitations
+
+- HyperDrive cannot protect data after a fully compromised Android OS with
+  unlocked keys, a compromised Windows kernel, or physical attackers who can
+  extract hardware keys.
+- HDP CRC32C is not authentication; it detects accidental corruption.
+- The project does not invent encryption algorithms, hide encryption details, or
+  claim formal verification.
+- A virtual/remote disk does not defeat anti-cheat, DRM, or launchers that
+  deliberately reject non-local storage.
+- Traffic analysis (connection timing, approximate volume) may still be possible
+  even with TLS.
+- The phone cannot be a USB mass-storage device without root/system privileges.
+
+## 3. Assets
+
+| Asset | Protection today | Gaps / notes |
+| --- | --- | --- |
+| Block data and journal in transit | TLS 1.3 with mutual certificates, client certificate fingerprint allow-list on Android, HDP AUTH over TLS exporter | AUTH profile unreviewed; no device/two-machine verification here |
+| Block data and journal at rest | Format v2 AES-256-GCM for data slots, journal payloads, and checkpoints; HMAC-SHA256-authenticated superblocks with a persisted monotonic nonce allocator (Windows vault uses it; Android engine supports it but Android JNI/app still open v1) | Whole-file rollback to an older coherent snapshot is not detectable without trusted external state; no rekey/key-rotation path; not wired into Android app |
+| Android device identity bundle | AES-256-GCM wrapped by Android Keystore key in app-private preferences | Key is not a non-exportable Keystore TLS key; untested on device; Keystore not always hardware-backed |
+| Android volume key | None | No Keystore-wrapped volume key or encryption UI |
+| Windows service identity | `identity.dpapi` protected with current-user DPAPI (no `CRYPTPROTECT_LOCAL_MACHINE`) | Under LocalSystem, DPAPI is machine/service-account bound; not yet verified in SCM install; not portable between accounts |
+| Windows control token | `control.token` (64 hex), compared in constant time; server validates loopback bind; client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. No per-user auth, rate limiting, or connection cap |
+| Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`) | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; `KeyHierarchy`/`Vault` helpers lack zeroization |
+| Paired records (Android/Wnd) | Android: in app-private preferences; Windows: `paired_servers.json` (fingerprints, endpoints, names, timestamps) | No integrity binding or per-computer permissions |
+| Session state | Memory only; random IDs; expiration on Android session engine | Service heartbeat disabled; no automatic reconnect |
+| HDP traffic | TLS 1.3 confidentiality/integrity | — |
+| Driver control interface | Kernel IOCTL validation in `service.c`; device accessible only through Storport-owned device object | No restrictive custom security descriptor; default device ACL not verified; driver not yet built/run |
+| Loopback iSCSI target (`windows/iscsi`) | Bound to loopback only (config validation + server validation); off by default (`iscsi_enabled=false`); optional forced `iscsi_read_only`; CRC-32C header/data digests; bounded connections/logins/text/deferred bytes/remote payload; malformed PDUs rejected or connection closed; SCSI commands still gated by the phone's negotiated policy over the pinned HDP connection | **No iSCSI authentication (`AuthMethod=None`, no CHAP):** any local process/user that can connect to `127.0.0.1:3260` while enabled can log in and issue SCSI commands within phone/read-only policy. CRC-32C is not authentication. No persistent reservations/MPIO/iSER/boot; real Microsoft iSCSI Initiator behavior is user-reported in one 2026-12-19 field run (not reproduced here; raw Disk Management/NTFS output, TRIM/`unmaps=0`, reconnect, and benchmarks unverified); keep disabled when not in use |
+| Driver bridge diagnostics / Gaming Mode | Read-only bridge diagnostics in `StatusReport.driver_bridge`; Gaming Mode toggle (`set_gaming_mode`) requires the same bearer-token control auth and is persisted in `config.json`; bridge completes salvageable truncated packets with `INVALID_REQUEST` | Diagnostics reflect host-harness/stub behavior only until a real driver exists; Gaming Mode only changes the connected idle wait (`yield_now`), intentionally burning one CPU core while idle with no performance/anti-cheat guarantee |
+| Pairing codes | Single-use 32-byte token, 120-second TTL, exact server certificate pin; Android expiry checked with its own clock; Windows pairing client only decodes framing and does not locally judge expiry | Manual copy only; no QR/SAS; per-IP abuse limiting incomplete |
+
+## 4. Threat model
+
+### 4.1 Adversaries considered
+
+1. **Network attacker** on the same Wi-Fi/LAN: passive capture, ARP/DNS
+   spoofing, TCP injection, replay, downgrade attempts.
+2. **Malicious/compromised Windows client** with valid user access: attempts to
+   read unauthorized blocks, bypass read-only, replay writes, exhaust resources,
+   or exploit the driver/service boundary.
+3. **Malicious Android app** on the same device: tries to read keys, connect to
+   the service, or alter the image outside its sandbox.
+4. **Stolen phone or storage copy** without keys: offline data exposure.
+5. **Malicious peer responses** to the Windows driver/service: malformed
+   lengths, short reads, forged success, request-ID confusion.
+6. **Local unprivileged Windows process** trying to open the driver device or
+   control API, impersonate the service, or connect to the loopback iSCSI
+   target while it is enabled.
+7. **Supply-chain attacker** in dependencies, installers, or update channels.
+8. **Resource-exhaustion attacker** causing journal growth, queue exhaustion, or
+   battery drain.
+
+### 4.2 Out of scope
+
+- A fully compromised Android kernel/OS or Windows kernel.
+- Physical bus attacks on the phone hardware.
+- Coercion and legal threats.
+- Side channels not required by the product (e.g., power analysis).
+- Protecting data after the user intentionally exports it unencrypted.
+
+## 5. Transport and pairing security
+
+### 5.1 Protocol
+
+TLS 1.3 is mandatory for data and control bearers. The shared implementation in
+`shared/secure-transport` uses Rustls 0.23 with the `ring` provider, TLS 1.3
+only, ALPN `hdp/1`, mutual certificates, exact SHA-256 certificate pinning, and
+a pairing server with one-time 32-byte tokens, rate limiting, and a 120-second
+offer TTL. Both Android transport and the Windows connection runtime/service use
+this stack; neither uses Conscrypt/Schannel today. The stack and its
+configuration require independent security review before production claims.
+
+No custom cipher, MAC, or KDF is invented. Nonce derivation for block/journal
+encryption and key-verifier derivation use project-defined domain-separated
+SHA-256 (section 7); this is not a standard KDF/DRBG construction and requires
+review.
+
+### 5.2 Peer authentication
+
+- Each endpoint has a self-signed certificate bound to a random device ID.
+  Fingerprints are pinned exactly.
+- Android stores its identity bundle encrypted with Android Keystore AES-256-GCM
+  in app-private preferences. The Rust identity key is loaded into process
+  memory for TLS; it is not a non-exportable Keystore TLS key, and runtime
+  behavior is untested on a device.
+- The Windows service generates its identity on first start and stores it in
+  `identity.dpapi` using current-user DPAPI (`CryptProtectData`, no
+  `CRYPTPROTECT_LOCAL_MACHINE`). The desktop never handles the TLS private key;
+  pairing and connections happen in the service.
+- Android persists paired client certificate fingerprints and rejects all-zero or
+  partial records at the JNI boundary.
+- Certificate rotation, per-computer key custody, and revocation beyond
+  forgetting all paired fingerprints are not implemented.
+- Known gap (audit): `DeviceIdentity::from_der` does not verify that the private
+  key matches the certificate public key; `to_bundle()` and private key copies are
+  not zeroized.
+
+### 5.3 Pairing
+
+1. On a started Android host the user creates an `HDX1:<base64url>` offer with
+   the advertised endpoint, server certificate fingerprint, one-time random
+   token, and a 120-second expiration. Only one offer is active at a time.
+2. The user copies the code to Windows out of band. The Windows service decodes
+   the `HDX1:` framing and connects with exact pinning to the server
+   fingerprint; it does **not** evaluate the expiry locally — the Android server
+   validates expiry with its own clock and single-use store.
+3. The client sends the pairing request (including its own certificate
+   fingerprint/identity as required by the protocol) over TLS and the service
+   records `paired_servers.json` on success.
+4. The Android transport validates the token, enforces rate limiting, and
+   persists the Windows client fingerprint.
+
+There is no QR code, SAS/PIN flow, per-computer permission dialog, individual
+revocation, or active-session kill UI. Paired fingerprints live in app-private
+preferences on Android without separate integrity binding. Pairing is not
+production-ready until device testing and independent review complete.
+
+### 5.4 HDP-level authentication
+
+Baseline v1 relies on TLS client certificates. A proposed profile is implemented
+in the sans-I/O session engine:
+
+- Method 1: 32-byte pairing key with HMAC-SHA-256.
+- Method 2: 32-byte TLS exporter value with HMAC-SHA-256.
+- The proof binds both nonces, both device names, the negotiated payload limit,
+  both feature sets, the HELLO request ID, and the AUTH request ID.
+- Domain strings: `HDX-HDP-AUTH-PAIRING-HMAC-SHA256-V1` or
+  `HDX-HDP-AUTH-TLS-EXPORTER-V1`; the TLS exporter label is
+  `HDX-HDP-AUTH-TLS-EXPORTER-V1` (the exporter label and HMAC domain for method 2
+  currently share the same literal text — audit item to separate).
+- Proof is `HMAC-SHA-256(K, transcript || challenge)` and compared in
+  constant-time.
+
+The TLS-exporter method is wired into the Android transport and Windows
+connection/service. The pairing-key HMAC method has no transport custody path.
+The transport is untrusted until the profile is independently reviewed and
+tested end-to-end on target devices. Known AUTH validation gaps (request ID
+checks, feature-bit enforcement when `auth = None`, handshake error handling)
+are listed in `AUDIT_AND_ROADMAP.md`.
+
+## 6. Session security
+
+- Session IDs are random, nonzero, and valid for one logical session.
+- Every frame carries a session ID after establishment; the server validates it.
+- Sequence numbers detect gaps; TLS prevents injection and duplicate-write
+  protection prevents replay effects.
+- Idle sessions expire (default 15 minutes on Android).
+- Read-only enforcement is server-side; the Windows UI is advisory.
+- Fixed and covered by regression tests (audit items #2/#3): pinned duplicate
+  cache entries (`BlockWrite`, `SessionClose`, `SessionReset`) are now bounded
+  by hard count/byte limits with `BUSY` backpressure instead of growing without
+  bound during the dedup window; `BlockWrite` rejected with `BUSY`/`NOT_READY`
+  no longer advances `highest_request_id`, so retrying the same request ID is
+  accepted.
+- Remaining open audit gaps: fragmented `PARTIAL` payloads can exceed negotiated
+  `max_payload`; `SessionReset` accepted in `Active`; `CachePolicy::Skip`
+  ignored for some transient errors; `ClientSession` mishandles `HELLO` rejected
+  with `Error`.
+- On Windows, heartbeats are disabled in the live client configuration
+  (`heartbeat_interval_ms = 0`, `heartbeat_timeout_ms = 0`), and the connection
+  runtime has no reconnect helper. A silently dead link is noticed only on I/O.
+
+## 7. At-rest encryption
+
+### 7.1 Format v2 implementation (tested core)
+
+Implemented in `windows/encryption` and `android/storage-engine`
+(`docs/BLOCK_STORE_FORMAT.md` has byte-level details):
+
+- Primitive: AES-256-GCM via `aes-gcm` 0.10 (`ring`-free RustCrypto provider in
+  the engine; Argon2id via `argon2` 0.5; HMAC-SHA256 via `hmac` 0.12 + `sha2`;
+  constant-time compare via `subtle`).
+- Data slots are 4120 bytes: nonzero monotonic `u64` sequence + 4096-byte
+  ciphertext + 16-byte tag. Journal DATA and COMMIT payloads are each encrypted
+  with a fresh monotonic `u64` sequence and flagged `JOURNAL_FLAG_ENCRYPTED`.
+- Checkpoints (version 2) are a 128-byte metadata header followed by the
+  AES-256-GCM ciphertext+tag of the run list; the run list is never written in
+  plaintext. Header identity/metadata fields are bound as GCM AAD.
+- Nonces (12 bytes) are derived with SHA-256 over a domain
+  (`HDX-BLOCK-NONCE-V1`, `HDX-JOURNAL-NONCE-V1`, or `HDX-CHECKPOINT-NONCE-V1`),
+  length-prefixed store prefix/disk UUID, block/record index where applicable,
+  key epoch, and the monotonic sequence, truncated to 12 bytes.
+- AAD binds data identity: `HDX-BLOCK-AAD-V1` || disk UUID || LBA || block length
+  || key epoch || format version (2) || sequence; journal AAD binds
+  `HDX-JOURNAL-AAD-V1` || disk UUID || kind || generation || txn id || key epoch
+  || sequence; checkpoint AAD binds `HDX-CHECKPOINT-AAD-V1` || disk UUID ||
+  key epoch || generation || last txn || capacity || plaintext length ||
+  sequence.
+- One store-wide monotonic sequence allocator is reserved in durable batches of
+  65,536. A reservation is signed into both superblocks with HMAC-SHA256
+  (`HDX-SUPERBLOCK-MAC-V1` over bytes `0..228`, including `nonce_high_water` at
+  offset 220) and synced before any sequence in the range encrypts data. The
+  in-memory allocator fails closed outside the persisted range.
+- Recovery sorts superblock candidates by generation then high-water mark,
+  checks the constant-time key verifier, verifies the keyed superblock MAC
+  (falling back to the other superblock; failure yields
+  `Corrupt("superblock authentication failed")`), and resumes the allocator
+  above the maximum sequence observed in any authenticated superblock, any
+  authenticated checkpoint slot, and any successfully decrypted journal payload
+  (including discarded tails). Create reserves 65,536 before the seed checkpoint
+  (which consumes sequence 1); a write reserves 2 sequences before encrypting
+  DATA/COMMIT; a checkpoint reserves overlay-blocks + 1 and encrypts the
+  checkpoint last so it carries the generation's highest sequence.
+- Password mode derives the AES-256 key directly with Argon2id and a random
+  32-byte per-store salt; raw-key mode takes a caller 32-byte key (the Windows
+  vault wraps a random key with current-user DPAPI and stores it in
+  `vault.key.dpapi`).
+- Key verifier in the v2 superblock: SHA-256 of `"HDX-KEY-VERIFIER-V1" || key ||
+  disk_uuid || salt || key_epoch_le`, compared in constant time; mismatch returns
+  `WrongKey` before journal/data decryption. It detects a wrong key early and is
+  not a substitute for GCM/MAC authentication.
+- Wrong/corrupt ciphertext is rejected, never silently zero-filled. The Windows
+  vault meta file stores display name, key mode, disk UUID, capacity, sizes, and
+  creation time (not the key).
+
+### 7.2 Residual risks in format v2
+
+1. **Whole-file rollback is not detectable.** All metadata pieces are now
+   authenticated (superblock HMAC, encrypted/authenticated checkpoints and
+   records), so a file-level attacker cannot forge a newer superblock, alter
+   mapped runs, or raise the nonce high-water mark. However, there is no trusted
+   external monotonic state: restoring an older coherent copy of the whole
+   image (both superblocks, both checkpoint slots, and journal) rolls the store
+   and its nonce state back to that copy. Similarly, rolling superblocks back to
+   generation `G` while an older generation-`G` journal remains on disk can
+   replay leftover records from that generation. Full protection needs an
+   external anti-rollback anchor (TPM/secure storage or remote monotonic state).
+2. **No rekey/key-rotation or format migration path** for existing v2 files;
+   all sequences advance monotonically under key epoch 1. `KeyHierarchy`/`Vault`
+   in `windows/encryption` are separate helpers, lack `ZeroizeOnDrop`, and derive
+   epoch keys with `Sha256(wrapping_key || epoch_le)` instead of HKDF. The
+   toggle/rotation migration state machine is sans-I/O and not used by the live
+   vault.
+3. **Android integration is incomplete:** `android/jni`, `android/server`, and
+   the app still open v1 plaintext stores; Keystore-wrapped volume keys and an
+   encryption UI do not exist. Format v2 is used in production code only by the
+   Windows service local vault.
+4. **Creation cleanup:** a failed v2/v1 create can leave a partial file, and not
+   every creation write step is individually synced.
+
+### 7.3 Windows service secrets and vault
+
+- The service identity is DPAPI-protected (current user; no machine scope). The
+  service account's DPAPI keys protect it at rest.
+- The local vault is a separate encrypted store under `vault/`. Password mode
+  requires the password on each unlock; DPAPI mode creates a random 32-byte key
+  wrapped with current-user DPAPI in `vault.key.dpapi`. `VaultCreateParams`
+  debug output redacts the password; vault data is zeroized on lock for key
+  buffers where implemented.
+- Installer ACLs: data directory `SYSTEM`/`Administrators` full control, local
+  `Users` read/execute, `control.token` readable by `Users` (and `config.json`
+  read/execute) so the desktop app running as the logged-in user can connect.
+  **Consequence:** the control API authenticates possession of a token that any
+  local user can read. Any local user can issue control commands (including
+  reading/writing an unlocked vault or using paired remote connections through
+  the service). There is no per-user authorization, connection cap, or bad-token
+  rate limit on the control server. Until the IPC is per-user authenticated or
+  the desktop is split per session, the control API must be treated as
+  same-machine-user-trusted, not multi-user safe.
+- Known service audit gaps: `password: None, use_dpapi: false` falls back to
+  DPAPI instead of returning a validation error; `ControlServer::start` does
+  not itself re-check `is_loopback` (config validation does); the control server
+  still spawns unbounded connection threads and has no bad-token rate limit.
+- **Gaming Mode:** a runtime setting persisted in `config.json` and toggled via
+  the token-authenticated `set_gaming_mode` control command (reported as
+  `StatusReport.gaming_mode`). It has no effect on authentication, encryption,
+  authorization, or which I/O is allowed; when enabled, connected, and idle it
+  makes the driver-bridge loop call `thread::yield_now()` instead of sleeping
+  5 ms, trading one busy CPU core for lower wake-up latency. The bridge's
+  diagnostics (`driver_bridge_configured`, `driver_bridge_active`,
+  `driver_bridge`) are exposed read-only in `StatusReport`.
+
+### 7.4 Loopback iSCSI target
+
+- **Trust boundary.** When enabled (`iscsi_enabled=true` via `config.json`, the
+  `set_iscsi` control command, or `--iscsi` for one console run), the service
+  listens on a loopback address only (default `127.0.0.1:3260`; config
+  validation and `IscsiServer` both reject non-loopback binds, and the bind
+  address may not collide with a nonzero control port). The target accepts only
+  `AuthMethod=None`; CHAP and other methods are rejected with login status
+  `0201`. **Any local process or user that can reach the loopback port can log
+  in and issue SCSI commands** subject to the phone's negotiated capacity,
+  read-only, and TRIM policy and the optional `iscsi_read_only` flag. This is
+  comparable to the control-token exposure: same-machine local trust, not
+  multi-user isolation. Leave the target disabled when not in use and enable
+  `iscsi_read_only` for read-only sharing.
+- **Integrity only.** Optional `HeaderDigest`/`DataDigest=CRC32C` catches
+  corruption on loopback TCP; it is not authentication and does not protect
+  against a local process talking to the port.
+- **Authority.** The iSCSI target never adds capacity or loosens policy. Every
+  SCSI read/write/flush/unmap is bridged through the service's pinned TLS 1.3 +
+  HDP AUTH connection to the Android phone, which stays authoritative.
+  `iscsi_read_only=true` can only restrict writes further (and disables TRIM).
+- **Input validation and bounds.** Malformed PDUs, bad header digests
+  (connection closed), bad data digests (Reject `0x02` + recovery R2T), bad
+  sequence numbers, duplicate ITTs, invalid CDBs, and unsupported opcodes are
+  rejected or close the connection and counted in `protocol_errors` /
+  `last_error`. Resource bounds: `max_connections` default 32, at most 32 login
+  requests / 64 KiB login text, 64 KiB accumulated Text input, 16 MiB deferred
+  command queue, 4 MiB maximum remote HDP payload, 64 KiB target
+  `MaxRecvDataSegmentLength`.
+- **No persistent reservations, MPIO, iSER, or iSCSI boot.** The export is
+  intended for one loopback Windows session (`MaxConnections=1`,
+  `ErrorRecoveryLevel=0`) on the service's single paired-phone connection.
+- **Real-initiator behavior is field-reported, not independently verified.**
+  Local tests use in-house loopback initiators only. A 2026-12-19 user field
+  run supplied `service.log` + diagnostics showing the real Windows iSCSI
+  Initiator logging in/out over ADB forwarding (one active 1 GiB session,
+  `logins=3`, `logouts=2`, 41,326 SCSI commands, 27,721 reads, 13,222 writes,
+  2 flushes, zero rejected logins, zero protocol errors) and the user reports
+  Disk Management/GPT/NTFS plus installing and launching Counter-Strike 1.6
+  from the disk. Raw Microsoft `iscsicli` / Disk Management / NTFS output,
+  TRIM/UNMAP (`unmaps=0`), read-only export, disconnect/reconnect mid-mount,
+  Wi-Fi/tethering, SCM installation, and any storage benchmark remain
+  unverified; the target still has no CHAP and remains loopback-only, so the
+  local trust boundary above is unchanged.
+
+## 8. Kernel interface security (design and current state)
+
+The Windows peer and Android device are untrusted from the kernel's point of
+view. In the written driver:
+
+- `HwStartIo` validates path/target/LUN, CDB length/direction, transfer length,
+  LBA range overflow, alignment, read-only state, and configured geometry
+  before queueing. Only 4 KiB blocks and at most 256 blocks per request.
+- The driver never parses HDP or TLS and never trusts a phone-provided capacity
+  beyond the value user mode configures; user-mode configuration is validated
+  for ABI version, sizes, block size, flags, nonzero capacity/serial, and ranges.
+- Completions are validated for envelope/packet framing, request ID claim
+  (stale/mismatched IDs are acknowledged without touching the current SRB),
+  payload length semantics, and READ buffer availability before completing the
+  SRB. Bad semantic payloads fail the SRB with ABORTED COMMAND.
+- Sense data is generated in-kernel per mapped status; error statuses never
+  complete an SRB as success.
+- The driver does not expose a custom control device; only Storport's service
+  IRP path is used.
+
+Not yet done/unverified:
+
+- No real WDK build or Driver Verifier run; memory lifetime, IRQL rules, and
+  hostile-completion behavior are unproven.
+- No custom restrictive security descriptor on the adapter device; the default
+  root-enumerated device ACL and who can send `HDX_IOCTL_ENVELOPE` have not been
+  verified. Assume any local user might be able to open the device until tested
+  and locked down.
+- The service bridge now completes truncated packets that still carry a
+  nonzero request ID (first 16 bytes) with `HDX_STATUS_INVALID_REQUEST` so the
+  driver slot can be resolved; packets shorter than 16 bytes or with request
+  ID 0 cannot be matched to a slot, so they are logged and dropped (reset/abort
+  clears the slot). All of this is covered only by pure tests, the 327-check
+  host harness, and a missing-device smoke — never by a real driver exchange.
+- Test signing is for isolated VMs only; no Microsoft-signed driver exists.
+
+## 9. Logging and privacy
+
+Never log passwords, PINs, pairing tokens, KEKs/DEKs, TLS secrets, block
+contents, file contents, or raw HDP payloads with user data. The service log file
+records events, component names, and error messages; the control API logs
+response is for diagnostics. Control API request/response models redact secrets
+and block data in `Debug` (`RemoteReadResult`, `VaultReadResult`, pair requests,
+vault create params). Logs are local; there is no telemetry. Diagnostic bundles
+and scrubbing do not exist yet.
+
+## 10. Supply chain and updates
+
+- Pin dependency versions and commit the lockfile. There is no `.git` repository
+  in this working directory and no CI pipeline.
+- Service/desktop binaries and installer scripts are not code-signed; no update
+  mechanism or update signing exists.
+- The kernel driver requires Microsoft attestation/HLK signing for distribution;
+  no signed package exists and users must never disable Secure Boot or driver
+  signature enforcement on a primary machine.
+- The previously misplaced root `install.sh` was an unrelated 61,586-byte
+  Polygate Linux installer (SHA-256 `6A970DF5417C0ABFF624380BBA8C1D1E2577028ED7B1FB811278CBC2CB7DF8DA`).
+  It was never executed, is quarantined as `.txt` under `installer/quarantine/`
+  for audit, and the root `install.sh` is now a safe local build/test helper.
+
+## 11. Verification plan
+
+- Threat-model review at each phase; update this document when design changes.
+- Protocol fuzzing and malformed-packet tests (short fuzz smoke runs were done
+  earlier; sustained campaigns and session-sequence fuzzing are pending).
+- TLS configuration tests: version/cipher policy, pin mismatch, expired cert,
+  wrong identity, replayed token, concurrent pairing attempts.
+- Pairing tests: token reuse, expiry, rate limiting, revocation, certificate
+  rotation; QR/SAS once implemented.
+- Storage tests: tampered ciphertext, nonce reuse regression (`windows/encryption`
+  has a distinct-sequence regression test), rollback/forgery of superblocks,
+  checkpoints and journal records (tested in `android/storage-engine`, 32 store
+  tests including nonce reservation, checkpoint tamper, and high-water recovery),
+  journal corruption, key loss, interrupted migration, and Android integration
+  tests for v2 encryption. Whole-file rollback to an older coherent snapshot is
+  a documented residual risk (no external anti-rollback anchor).
+- Windows driver tests under Driver Verifier with hostile user-mode responses,
+  short reads, duplicate completions, stale request IDs, timeout/cancel races,
+  surprise removal, and power transitions — all pending a real WDK build in a
+  disposable VM.
+- Control API tests for non-loopback rejection (done), plus connection limits,
+  token rate limiting, and per-user authorization (pending).
+- iSCSI target tests: in-house loopback tests cover login negotiation/errors,
+  CRC32C header/data digests, Reject reasons, CmdSN window, R2T/Data-Out,
+  deferred commands, SCSI command set, unit attentions, Text/NOP/TMF/Logout,
+  read-only policy, and metrics (61 crate tests + 5 service integration tests).
+  A 2026-12-19 user field run (`service.log` + diagnostics) shows real Windows
+  iSCSI Initiator login/logout, one active session, 41,326 SCSI commands, and
+  zero protocol errors; still pending: raw Disk Management/NTFS/`iscsicli`
+  output, TRIM verification (`unmaps=0`), reconnect/read-only tests, iSCSI PDU
+  fuzzing, and any authentication design if non-loopback or multi-user use is
+  ever considered.
+- Dependency/secret scans in CI; no secrets in repository.
+- Independent review before any production security claim.
+
+## 12. Residual risks
+
+1. Format-v2 whole-file rollback to an older coherent snapshot (or replaying a
+   leftover older-generation journal after a superblock rollback) remains
+   undetectable without a trusted external monotonic anchor; no rekey path yet.
+2. HDP session-layer audit gaps and unreviewed AUTH/pairing design.
+3. Control token readable by local Users by installer design; no per-user control
+   authorization; unbounded control threads / no rate limiting.
+4. Unverified driver and device ACL; unsigned binaries; no production signing.
+5. Android OEM storage/Keystore variability and foreground-service restrictions;
+   v2 not integrated in the Android app; device runtime not reproduced here
+   (the user reports building the latest APK in Codespaces and running it on a
+   phone, and the 2026-12-19 field-run `service.log` shows pairing + an
+   `ACTIVE` HDP session over ADB forwarding; raw Gradle/device logs and
+   screenshots were not supplied).
+6. Windows/Android DPAPI/Keystore custody behavior under actual service/device
+   accounts not yet verified.
+7. Remote block storage exposes NTFS to latency/disconnects; data integrity
+   depends on strict flush and failure semantics that are not end-to-end tested.
+8. Users can misconfigure capacity or choose DPAPI/password modes they cannot
+   recover; the UI must be clear about unrecoverable key loss.
+9. Gaming Mode intentionally increases idle CPU use to reduce driver-bridge
+   wake-up latency; it is opt-in and unmeasured, and must not be marketed as a
+   game-performance or anti-cheat feature.
+10. The loopback iSCSI target is unauthenticated by design (`AuthMethod=None`);
+    while enabled, any local process/user can reach the exported disk within
+    phone policy. It is off by default and bound to loopback only, but it
+    widens the local attack surface (PDU/SCSI parser). Its real Microsoft
+    Initiator behavior is user-reported in one 2026-12-19 field run with
+    supplied `service.log` + diagnostics (not reproduced here; raw Disk
+    Management/NTFS output, TRIM/`unmaps=0`, reconnect, and benchmarks
+    unverified).
+11. Users may mistakenly expect disk-level encryption from the iSCSI target:
+    the target adds no at-rest encryption itself; the phone's v1 plaintext or
+    v2 policy governs the exported image (v2 is not wired into the Android app
+    yet). The Windows vault is separate from the exported phone disk.

@@ -1,0 +1,194 @@
+# HyperDrive Mobile (Android)
+
+Status: **PARTIAL**. The Rust block-store core (including the format-v2 AES-256-GCM at-rest core), HDP adapter, server host, TLS
+transport/pairing runtime, JNI boundary, and a Compose
+app/foreground-service scaffold with Keystore-wrapped identity and pairing UI
+exist. The native library cross-compiles for `arm64-v8a`, `armeabi-v7a`, and
+`x86_64`, and a debug APK builds on Linux (historical run; this Windows host has
+no Android SDK/NDK/Gradle). The user reports building the latest APK in GitHub
+Codespaces and running it on a physical phone (raw Gradle/APK log and device
+screenshots not supplied; not reproduced here). Format-v2 encryption is tested
+in `storage-engine` but is **not wired into** `jni`, `server`, or the Android
+app; the Android app still opens plaintext v1 stores. No Android device or
+emulator run is reproduced on this host, and SAF picker, QR/scanner pairing
+flow, discovery, USB mass-storage emulation, or per-computer permissions UI
+do not exist yet; the proposed HDP AUTH profile awaits independent security
+review.
+
+Implemented modules:
+
+- `storage-engine/`: journaled sparse block-store core and HDP adapter (Rust).
+- `server/`: HDP server host wired to the storage service (Rust).
+- `transport/`: authoritative TLS 1.3 TCP listener, one-time pairing offers,
+  paired-client fingerprints, exporter-bound HDP AUTH, and session cleanup
+  (Rust; 3 loopback tests).
+- `jni/`: `hyperdrive-android-jni` crate producing `libhyperdrive_android.so`;
+  exposes `NativeHost`, identity generation, transport lifecycle/pairing, and
+  `com.hyperdrive.mobile.NativeBridge`.
+- `app/`: Material 3 Compose control screen with custom storage sizing
+  (1 MB–16 TB in MB/GB/TB, 10/30/64/128 GB presets, default 10 GB), dark/light
+  theme, `connectedDevice` foreground service, persistent notification with
+  stop action, confirmed local-store erase, pairing card (advertised address,
+  copyable one-time code/expiry, paired fingerprints, forget-all), Keystore
+  AES-GCM wrapping of the device identity bundle, and native status counters.
+
+Still planned:
+
+- `security/` as a separate Kotlin module; current pairing/Keystore code lives
+  in `app`.
+- Discovery, QR/scanner pairing, USB tethering/ADB-forwarding UX, adaptive
+  transport selection, per-computer permissions/revocation, active-session
+  controls, and a hardware-backed non-exportable Keystore identity key.
+- `ui/`: full product screens (security, computers, diagnostics, recovery).
+- SAF location support and full at-rest store/journal encryption/migration
+  integration in the Android app (format-v2 encryption exists and is tested in
+  `storage-engine`; Keystore-wrapped volume keys, encryption UI, Android JNI
+  wiring, and migration remain planned).
+
+## Build
+
+Prerequisites on Linux:
+
+- Rust and Cargo, plus Rust Android targets:
+  ```bash
+  rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+  ```
+- Android SDK with platform 36, build-tools 36.x, platform-tools, and NDK
+  27.2.12479018 (or a compatible pinned NDK).
+- `cargo-ndk` 4.1.2:
+  ```bash
+  cargo install cargo-ndk --version 4.1.2 --locked
+  ```
+- Java 17+ and Gradle wrapper 9.8.2 (the wrapper is checked in).
+
+Set the SDK path. In the current container the temporary SDK is at
+`/tmp/opencode/android-sdk` with NDK
+`/tmp/opencode/android-sdk/ndk/27.2.12479018`; `/tmp` may be cleared by the
+environment.
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+export ANDROID_NDK_HOME=/path/to/android-sdk/ndk/27.2.12479018
+
+cd android
+./build-native.sh
+./gradlew --no-daemon testDebugUnitTest assembleDebug
+```
+
+The native build writes JNI libraries to `../target/jniLibs` (ignored by Git);
+the app source set packages them from there. Output APK:
+
+```text
+android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Pinned build baseline: AGP 9.5.3, Gradle 9.8.2, Kotlin 2.5.0 built-in Kotlin
+plus Compose compiler plugin, Compose BOM 2025.12.01, activity-compose 1.12.4,
+compileSdk/targetSdk 36, minSdk 26, Java bytecode target 17, NDK 27.2.12479018.
+
+## What the app does
+
+- Stores the block image under app-specific external files storage
+  (`Android/data/com.hyperdrive.mobile/files/storage/hyperdrive.hdx`), falling
+  back to app-internal files if external storage is unavailable.
+- Persists a random nonzero disk UUID in app-private preferences and generates a
+  fresh random server nonce and session ID for each host open.
+- Starts/stops the Rust HDP host inside a foreground service with a
+  `connectedDevice` notification and stop action.
+- Displays native state, capacity, allocated blocks, committed sequence,
+  pending requests, recovery counters, generation, journal bytes, and policy.
+- Lets the user enter any capacity from 1 MB to 16 TB with decimal values and
+  MB/GB/TB units, plus quick 10 GB, 30 GB, 64 GB, and 128 GB presets. New
+  stores default to 10 GB. Capacity is logical/sparse and grows as data is
+  written.
+- Shows existing-store state and offers a confirmation dialog to erase the
+  local store so it can be recreated at a different size. Existing store
+  geometry is otherwise fixed.
+- Starts a pinned TLS 1.3 listener on `0.0.0.0:0` with `require_auth = true`
+  when the local host is started, creates/cancels 120-second one-time pairing
+  codes (`HDX1:<base64url>`), persists paired-client certificate fingerprints,
+  and can forget all paired computers. The listener advertises only the
+  user-entered phone address and port; there is no discovery protocol.
+- Generates the device identity through the Rust secure-transport crate and
+  stores its bundle encrypted with an Android Keystore AES-256-GCM wrapping key
+  in app-private preferences. The Rust identity key is loaded into process
+  memory for TLS; it is not a non-exportable Keystore TLS key.
+- Declares `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `POST_NOTIFICATIONS`, and
+  `CHANGE_NETWORK_STATE`/`CHANGE_WIFI_STATE` (the latter two satisfy the
+  Android 14+ `connectedDevice` runtime prerequisite). It detects a site-local
+  IPv4 address for the pairing offer UI but does not modify network state. It
+  does not request `MANAGE_EXTERNAL_STORAGE`.
+
+## Not implemented yet
+
+- No QR code display/scanner or SAS confirmation; pairing is a copyable manual
+  code. No mDNS/Bluetooth discovery, no USB tethering/ADB-forwarding UI, no
+  adaptive transport selection, and no per-computer permission/revocation
+  controls beyond forgetting all paired fingerprints. Active sessions are
+  counted but not individually listed or revoked from the UI.
+- Format-v2 at-rest encryption is implemented and tested in `storage-engine`
+  (AES-256-GCM data slots and journal payloads, encrypted checkpoints, keyed
+  HMAC-SHA256 superblocks, persisted monotonic nonce sequence batches; Argon2id
+  or raw key), but the
+  Android app/JNI/server still use plaintext v1 stores: no Android
+  Keystore-wrapped volume key, no encryption UI, and no migration flow. The
+  Keystore key wraps only the identity bundle; the disk UUID in preferences is
+  not a secret key.
+- No SAF location picker, backups, multi-store management, or complete product
+  UI.
+- No foreground-service or UI runtime test on a device/emulator is reproduced
+  here, and no screenshots or raw build logs were supplied; a user reports the
+  latest APK running on a physical phone, and the 2026-12-19 field-run
+  `service.log` shows pairing + an `ACTIVE` HDP session over ADB forwarding. No
+  Keystore test or Android power-cut/crash test exists. Transport logic is
+  tested only by Rust loopback tests and a host-JVM JNI smoke.
+- A normal Android app cannot emulate USB mass storage; IP bearers and
+  Bluetooth-as-control-only remain the documented path.
+
+## Validation evidence
+
+Historical Linux run (2026-12-18, earlier environment): workspace validation
+passed 157 Rust tests at the time (before the additional storage-engine
+format-v2, Windows service/control-api/Windows-ABI/DPAPI, desktop, and iSCSI
+tests were added), including 4 Android JNI host tests and 3 Android transport
+loopback tests, with earlier
+`./gradlew --no-daemon testDebugUnitTest` passed 7 Android unit tests (5
+capacity parser + 2 pairing fingerprint formatting); release native builds
+succeeded for three ABIs; all 34 JNI symbol names and Java descriptors matched;
+and `./gradlew --no-daemon assembleDebug` produced a debug APK containing all
+three ABI libraries. A host-JVM smoke test loaded the Linux `.so` and verified
+host open/close, identity generation, transport start/port/auth state, pairing
+offer create/cancel, bad-identity rejection, and transport stop. On this
+Windows host (2026-12-19) no Android SDK/NDK/Gradle or device is available, so
+the historical APK/Gradle/JVM steps above are not reproduced here. The user
+reports building the latest APK in GitHub Codespaces and running it on a
+physical phone; the 2026-12-19 field-run `service.log` shows pairing and an
+`ACTIVE` HDP connection over ADB forwarding, but raw Gradle/APK output and
+device screenshots were not supplied. The Rust workspace passes **296 tests**
+on Windows (`docs/TEST_RESULTS.md`), including **51 Android Rust tests**:
+storage-engine 39 (unit 3 + service 4 + store 32), server host 5, JNI host 4,
+and transport loopback 3. The latest Kotlin UI/service edits (`MainActivity.kt`,
+`HyperDriveService.kt`, `AndroidManifest.xml`: edge-to-edge + `safeDrawingPadding`,
+custom light/dark palette, read-only forcing TRIM off, worker-thread
+polling/actions, sensitive clipboard on API 33+, Gaming guidance card,
+`adjustResize`) are **uncompiled on this host**; user-reported Codespaces build
+is not independently logged here. See
+[../docs/TEST_RESULTS.md](../docs/TEST_RESULTS.md) and
+[../docs/KNOWN_LIMITATIONS.md](../docs/KNOWN_LIMITATIONS.md).
+
+Important platform facts:
+
+- A normal Android app cannot emulate USB mass storage. USB gadget configuration
+  needs root/system privileges. USB data paths will use IP bearers (tethering or
+  ADB forwarding); Bluetooth is control-only.
+- Storage defaults to app-specific external files storage without broad
+  `MANAGE_EXTERNAL_STORAGE`; SAF is optional and performance must be validated.
+- Sharing requires a foreground service and a persistent notification. The
+  foreground service type and duration policies must be tested on target API
+  levels and named devices.
+
+See [../docs/BLOCK_STORE_FORMAT.md](../docs/BLOCK_STORE_FORMAT.md),
+[../docs/ANDROID_STORAGE.md](../docs/ANDROID_STORAGE.md),
+[../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md), and
+[../docs/SECURITY_MODEL.md](../docs/SECURITY_MODEL.md).

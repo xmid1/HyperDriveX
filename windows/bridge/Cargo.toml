@@ -1,0 +1,13 @@
+[package]
+name = "hyperdrive-bridge"
+description = "HyperDrive platform-neutral driver/user-mode bridge contract"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hyperdrive-translator = { path = "../translator" }

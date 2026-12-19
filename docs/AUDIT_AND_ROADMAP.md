@@ -1,0 +1,357 @@
+# HyperDrive X — تقرير الفحص الشامل والمشاكل والثغرات وما ينقص المشروع
+
+> تاريخ التقرير: **2026-12-18**  
+> النطاق: فحص كامل للطبقات الأربع (`protocol/`, `shared/`, `android/`, `windows/`, `driver/`, `scripts/`, `docs/`) + نتيجة التجربة الفعلية الأولى على جهاز أندرويد حقيقي.  
+> **تحديث المتابعة (نفس اليوم، 2026-12-18):** بعد الفحص نُفّذت إصلاحات وتحديثات موثّقة في **القسم 9** في نهاية الملف (إصلاح البنود الحرجة #1 و#6 و#7 و#8، عزل `install.sh` الدخيل، تحديث التوثيق، كتابة مصدر درايفر `HyperDriveVmd` وسكربتات التثبيت، إعادة بناء الخدمة وسطح المكتب، ونجاح 198 اختبار Rust على ويندوز). الأقسام 1–8 أدناه تبقى كسجل أصلي لحظة الفحص.
+> **تحديث المتابعة الثالث (2026-12-19):** أُضيف هدف iSCSI محلي داخلي (`windows/iscsi`) وتكامله مع الخدمة وسطح المكتب وتنقّل التبديل، مع **296 اختبار Rust ناجحاً** على ويندوز (منها 61 لهدف iSCSI و27 للخدمة). التفاصيل الكاملة في **القسم 10** في نهاية الملف.
+> **تحديث المتابعة الرابع (2026-12-19 — تجربة ميدانية):** وصل `service.log` + تشخيصات Desktop من تجربة المستخدم: الخدمة بوضع `--console`، اقتران واتصال `ACTIVE` عبر ADB forward (`127.0.0.1:41443`) بمخزن 1 GiB، هدف iSCSI يعمل على `127.0.0.1:3260`، `active_sessions=1`، `logins=3`، `logouts=2`، `scsi_commands=41326`، `reads=27721`، `writes=13222`، `flushes=2`، `unmaps=0`، `rejected_logins=0`، `protocol_errors=0`. أفاد المستخدم ببناء APK عبر Codespaces وتهيئة GPT/NTFS وتشغيل Counter-Strike 1.6 من القرص. التفاصيل وما بقي غير مُتحقق في **القسم 11** أدناه.
+
+---
+
+## 1. ملخص تنفيذي وحالة المشروع الفعلية (لحظة الفحص)
+
+- **التوثيق الحالي متأخر عن الكود:** `README.md` و`docs/BUILD_STATUS.md` و`docs/KNOWN_LIMITATIONS.md` تذكر أنه لا يوجد `windows/service` ولا `windows/desktop` ولا `dpapi` ولا `IOCTL ABI` ولا تشفير مدمج، وأن عدد الاختبارات `157`.
+- **الواقع في الكود:**
+  - يضم الـ workspace **18 حزمة Rust** (+ `protocol/hdp/fuzz` مستقل) و**194 اختبار `#[test]`** + **7 اختبارات JUnit** + **28 متجه تطابق JVM**.
+  - توجد **خدمة ويندوز فعلية** (`windows/service`) و**واجهة سطح مكتب** (`windows/desktop` مبنية بـ `eframe 0.38`) و`windows/dpapi` و`shared/control-api` و`shared/windows-abi` وترويسة [hyperdrive_ioctl.h](../driver/interfaces/hyperdrive_ioctl.h).
+  - **تشفير المخزن `Format v2`** مدمج بالفعل داخل `android/storage-engine` ومُستخدم فعلياً من `windows/service` (الـ Vault المحلي)، لكنه غير موصول بعد بـ `android/jni` ولا `android/server` ولا تطبيق أندرويد.
+  - **لا يوجد كود درايفر نواة ويندوز** (`.c` / `.cpp` / `.inf` / `.sys`) حتى الآن، لذلك لا يظهر الهاتف كقرص حقيقي (`E:` في Disk Management).
+  - **لا يوجد مجلد `.git`** في جذر المشروع (`NO_GIT_REPO`).
+
+### ما تم إثباته وتحديثه في 2026-12-18
+- [x] **إصلاح مشكلة اللصق (`Ctrl+V`) في تطبيق ويندوز:** تمت إضافة ميزة `"clipboard"` في [windows/desktop/Cargo.toml](../windows/desktop/Cargo.toml) (أُضيف `arboard v3.7.0` و`clipboard-win v5.5.0`) وإعادة بناء `target/release/hyperdrive-desktop.exe`.
+- [x] **بناء APK أندرويد حديث:** تم بناء `libhyperdrive_android.so` (للمعماريات الثلاث) و`app-debug.apk` بنجاح عبر GitHub Codespaces (`cargo-ndk 4.1.2` + `Gradle 9.8.2`).
+- [x] **تجربة عملية ناجحة على هاتف حقيقي:** اقتران واتصال عبر `TLS 1.3` مثبت الشهادة + `HDP AUTH` + `adb forward tcp:38541 tcp:38541` (`Session state: ACTIVE`, `1 GiB` sparse / `262144 × 4096`)، ثم `Write pattern` → `Read` (تطابق 4096 بايت) → `Flush` (`committed 1`, `allocated 4.0kb`, `capacity 1.00gb`).
+
+---
+
+## 2. المشاكل والثغرات الحرجة / العالية (Critical & High)
+
+| # | الخطورة | الموقع | المشكلة | الإصلاح المطلوب |
+| --- | --- | --- | --- | --- |
+| 1 | **حرجة (فقدان بيانات)** | `windows/cache/src/lib.rs` | **✅ أُصلح في تحديث المتابعة (القسم 9).** كان `Cache::insert_write` يحذف أقدم مفتاح عند امتلاء `write_back` حتى لو كان `durable == false`، ولا يُبطل إدخالات `read` المتقاطعة. | أُضيف `WriteBackFull`، الإخلاء للأقدم الدائم فقط، إبطال قراءات `read` المتقاطعة، فحص overflow لـ `lba + block_count`، واختبارات جديدة. |
+| 2 | **عالية (OOM / DoS)** | `protocol/hdp/src/session/server.rs` | **✅ أُصلح في تحديث المتابعة الثاني (القسم 10).** الإدخالات المثبّتة (`pinned = true`: `BlockWrite`, `SessionClose`, `SessionReset`) كانت تتجاوز حدّي `duplicate_capacity` و`duplicate_cache_bytes` خلال نافذة 30 ثانية. | أصبحت الذاكرة المثبّتة محدودة بسقف صلب مع إرجاع `BUSY`/backpressure عند الامتلاء + اختبارات في `session.rs`. |
+| 3 | **عالية (عطل سلامة بروتوكول)** | `protocol/hdp/src/session/server.rs` | **✅ أُصلح في تحديث المتابعة الثاني (القسم 10).** كان `BlockWrite` يرفع `highest_request_id` قبل قبول التخزين، فتُرفض إعادة المحاولة بعد `BUSY`/`NOT_READY`. | لم يعد يُرفع `highest_request_id` إلا بعد قبول الطلب فعلياً + اختبار انحدار. |
+| 4 | **عالية (تشفير AES-GCM)** | `android/storage-engine/src/crypto.rs` | **✅ أُصلح في تحديث المتابعة الثاني (القسم 10).** كان تدفق nonces يعتمد على `u64` عشوائي بدون حالة دائمة (خطر birthday bound). | عدّاد رتيب موحّد لكل المخزن، يُحجز بدفعات 65,536 ويُثبَّت موقّعاً (HMAC-SHA256) في السوبربلوكين قبل الاستخدام؛ الاستعادة تأخذ أعلى high-water من كل السوبربلوكات/الـcheckpoints/سجلات الـjournal المصادَق عليها. (يبقى خطر rollback للملف كاملاً موثّقاً.) |
+| 5 | **عالية (تلاعب صامت)** | `android/storage-engine/src/format.rs` و`store.rs` | **✅ أُصلح في تحديث المتابعة الثاني (القسم 10).** كان `Checkpoint` في v2 بلا تشفير/مصادقة (SHA-256 غير مفتاحي فقط) والـsuperblock بلا MAC. | checkpoint v2 مشفّر ومصادَق بـ AES-256-GCM مع ربط AAD بالهوية/الجيل/المعاملة/السعة/الطول/التسلسل؛ السوبربلوك v2 موقّع بـ HMAC-SHA256 عبر `nonce_high_water` وكل الترويسة؛ اختبارات عبث/تراجع في `store.rs`. |
+| 6 | **عالية (Panic / OOM)** | `android/storage-engine/src/format.rs` | **✅ أُصلح في تحديث المتابعة (القسم 9).** كانت `decode_txn` تستدعي `Vec::with_capacity(op_count)` قبل التحقق من أن `op_count * 20 <= remaining`. | أُضيف فحص `op_count > reader.remaining() / 20` قبل التخصيص + `Reader::remaining()` + اختبار وحدة. |
+| 7 | **عالية (تسريب أسرار)** | `shared/control-api/src/lib.rs` | **✅ أُصلح في تحديث المتابعة (القسم 9).** `connect_loopback` كانت ترتّب loopback أولاً فقط ولا تمنع العناوين الخارجية. | أصبحت تُرشّح النتائج إلى `is_loopback()` فقط وترفض غير المحلي بـ `InvalidAddress` قبل الاتصال + اختبار للعناوين `192.0.2.10` و`[2001:db8::1]` و`8.8.8.8`. |
+| 8 | **عالية (Arithmetic Overflow)** | `shared/windows-abi/src/lib.rs` | **✅ أُصلح في تحديث المتابعة (القسم 9).** كانت `HdxRequestHeader::validate()` تفحص `lba.checked_add(...)` لـ `READ` و`UNMAP` وتنساه لـ `HDX_OP_WRITE`. | أُضيف الفحص لـ `HDX_OP_WRITE` + تأكيدات في اختبار roundtrip (حالة overflow وحالة الحد الصحيح). |
+
+---
+
+## 3. المشاكل والثغرات المتوسطة (Medium)
+
+### أ) البروتوكول والمكتبات المشتركة (`protocol/` و`shared/`)
+- [ ] **`ClientSession` تفشل عند رفض `HELLO` بـ `Error`:** في `protocol/hdp/src/session/client.rs:434-443,1892-1900` لا يُوجَّه `Error` إلى `handle_handshake_error` في حالة `HelloSent`، فتسقط بـ `InvalidState`.
+- [ ] **`observe_sequence` يعمل مبكراً جداً:** في `client.rs:377-380` و`server.rs:390-393` يعمل قبل التحقق من `session_id` والحالة النهائية ولا ينقل الجلسة لـ `Failed` عند `ZeroSequence` أو `SequenceOverflow`.
+- [ ] **فجوات تحقق في مصادقة `AUTH`:**
+  - `client.rs:573-603`: `handle_auth_challenge` لا تتحقق من `request_id == hello_request_id` ولا تمنع إعادة إصدار `SessionOpen` مزدوج في `OpenSent`.
+  - `client.rs:697-705`: `handle_handshake_error` لا تخزّن `auth_request_id` ولا تتحقق منه.
+  - `server.rs:802-860`: لا يتحقق الخادم من أن `self.client_features & auth_feature(auth.method()) != 0`.
+  - `client.rs:557` و`server.rs:351`: لا يمنعان تفعيل بتات `AUTH_FEATURE_MASK` عندما يكون `auth = None`.
+  - `auth.rs:26,29`: `AUTH_TLS_EXPORTER_LABEL` و`AUTH_DOMAIN_TLS_EXPORTER` يستخدمان نفس النص حرفياً `HDX-HDP-AUTH-TLS-EXPORTER-V1`.
+- [ ] **عدم إعادة فحص `max_payload` بعد إعادة تجميع `PARTIAL`:** `server.rs:1025` تسمح بوصول payload مُعاد تجميعه حتى `4 MiB` حتى لو كان الحد المتفاوض عليه أصغر (والقطع الفردية وحدها هي المفحوصة).
+- [ ] **ثغرات طفيفة أخرى في `server.rs`:**
+  - يقبل `SessionReset` في حالة `Active` وليس `Suspended` فقط (`server.rs:664`).
+  - يتجاهل `CachePolicy::Skip` لكل من `TIMEOUT` و`TRANSPORT_ERROR` رغم أن `is_transient_error` يشملهما (`server.rs:613`).
+  - يطابق `Disconnect` و`Error` قبل فحص `is_response()` (`server.rs:647-656`).
+- [ ] **ثغرات نظافة أسرار في `shared/` و`protocol/`:**
+  - `AuthKey` (`protocol/hdp/src/session/auth.rs:32`) لا يطبّق `Zeroize`/`ZeroizeOnDrop`.
+  - `DeviceIdentity::to_bundle()` (`shared/secure-transport/src/identity.rs:148`) تُرجع `Vec<u8>` غير مصفّر؛ و`from_der`/`private_key` تنسخ المفتاح الخاص في `Vec<u8>` عادي.
+  - `PairingRequest` (`shared/secure-transport/src/pairing.rs:238-241`) تطبع قيمة الـ `token` الخام في `Debug` ولا تطبّق `Zeroize`.
+  - `RemoteReadResult` و`VaultReadResult` (`shared/control-api/src/lib.rs:360-399`) تطبعان بيانات الكتل (base64) في `Debug`.
+- [ ] **فجوات `shared/secure-transport`:**
+  - لا يوجد تحقق في `DeviceIdentity::from_der` من مطابقة المفتاح الخاص مع المفتاح العام داخل الشهادة.
+  - لا يوجد تقييد لكل IP ضد تعطيل عرض الاقتران (5 محاولات خاطئة من أي جهاز على الشبكة تُلغي العرض).
+  - الطلبات المشوّهة أو `SelfPairing` لا تزيد `failed_attempts` وتُرجع `NoActiveOffer` المضلّلة.
+  - حقول `PairingOffer` عامة (`pub`) مما يسمح بتجاوز `validate_endpoint` بعد الإنشاء.
+
+### ب) مكونات أندرويد (`android/`)
+- [ ] **خادم `android/transport` أحادي الخيط (DoS / حجب متبادل):** `android/transport/src/lib.rs:323-348` يخدم handshakes والاقتران وجلسة HDP على خيط واحد بالتسلسل. اتصال معلّق يعطّل الجميع 10–20 ثانية، وجلسة نشطة تمنع اقتران جهاز جديد، و`shutdown()` قد يتجمّد 10–20 ثانية.
+- [ ] **خطر ANR في `HyperDriveService.kt`:** العمليات الثقيلة (`openHost`, `refresh` كل 500ms بنحو 22 استدعاء JNI + `commit()`, `stopSharing`, `forgetPairedClients`, `eraseStore`, `onDestroy`) تعمل جميعها على الخيط الرئيسي (Main Thread).
+- [ ] **سباق دورة حياة JNI وغياب `catch_unwind`:**
+  - `android/jni/src/transport.rs:159-174` vs `lib.rs:309-316`: استدعاء `nativeCloseServer` بالتزامن مع `start_transport_inner` قد يترك `TransportServer` يتيماً يقفل ملف التخزين.
+  - غياب `std::panic::catch_unwind` حول جميع دوال `extern "system"` (أي panic عبر JNI يسبّب إغلاقاً فورياً/UB).
+  - `android/jni/Cargo.toml` لا يرث `[lints] workspace = true` وبالتالي لا يفرض `unsafe_code = "forbid"`.
+- [ ] **مشاكل جاهزية Android 15/16 (`targetSdk = 36`):**
+  - `MainActivity.kt` لا تستدعي `enableEdgeToEdge()` ولا تطبّق `systemBarsPadding()` / `imePadding()` (المحتوى قد يتداخل مع شريط الحالة/التنقل).
+  - `AndroidManifest.xml` يحدد `allowBackup="false"` لكن بدون `android:dataExtractionRules` (نقل جهاز-لجهاز على API 31+ قد ينسخ `hyperdrive_secrets` دون مفتاح Keystore).
+  - لا يوجد `release` buildType ولا `R8/ProGuard` (مع keep rules لـ `NativeBridge`) ولا `signingConfigs`.
+- [ ] **أخطاء منطقية وUX في `android/app`:**
+  - واجهة المستخدم تسمح بتفعيل **`Read-only` و`Allow TRIM` معاً** ثم يفشل التشغيل عند Rust (`StorageService::new`).
+  - `StatusPill` تعرض `"Running"` باللون الأخضر حتى لو فشل تشغيل TLS (`transportError != null`).
+  - زر البدء يعطّل فتح مخزن موجود إذا كان حقل السعة غير صالح رغم أن السعة القديمة ثابتة.
+  - نسخ رمز `HDX1:` إلى الحافظة لا يضبط `ClipDescription.EXTRA_IS_SENSITIVE`.
+  - `StorageFiles.kt:50-57`: يرجع بصمت للتخزين الداخلي إذا غاب الخارجي (قد ينشئ صورة ثانية بنفس `disk_uuid`).
+  - `IdentityStore.kt`: لا يتحقق من `ivLength == 12` ولا يربط AAD بإصدار الـ blob ولا يعالج `KeyPermanentlyInvalidatedException`.
+  - `forgetPairedClients()` تمسح البصمات قبل إعادة تشغيل النقل (قد تفشل وتترك الخادم متوقفاً)، وإعادة التشغيل تغيّر المنفذ العشوائي.
+  - `eraseStore()` لا تدوّر `disk_uuid`، و`updateNotificationLocked()` لا تُحدَّث عند الاقتران أو تغيّر الأخطاء لاحقاً.
+  - `PairingStore` تُسقط `paired_at_ms` إلى `0` عند عبور JNI ولا ترفض السجلات الصفرية عند `save()`.
+- [ ] **ثغرات `android/storage-engine` و`android/server`:**
+  - `store.rs`: كتابة Superblock A ثم B بدون `sync_data()` بينهما، و`create_internal` لا يحذف الملف الجزئي عند الفشل، والـ `TRIM` لا ينفذ hole-punching فعلياً لتحرير المساحة.
+  - `store.rs:306,551-574` و`windows/encryption/src/lib.rs:317`: نسخ `[u8; 32]` للمفاتيح على الـ stack غير مصفّرة.
+  - `service.rs:145-220`: لا تفرض `device_info.max_request_blocks` في `read`/`write`/`deallocate`، وتُرجع جميع أخطاء التشفير كـ `INTEGRITY_ERROR`.
+  - `server/host.rs`: لا يكشف دالة `flush()` / `checkpoint()` ولا ينفذها عند الإغلاق أو قطع الاتصال (خلافاً لما تقوله الوثائق).
+  - `jni/src/lib.rs:99-115`: يأخذ `serial` عند إعادة الفتح من إعدادات المتصل لا من `disk_uuid` المخزن على القرص.
+
+### ج) مكونات ويندوز (`windows/`)
+- [ ] **`KeyHierarchy` و`Vault` بدون `ZeroizeOnDrop`:** `windows/encryption/src/lib.rs:222-281` تحتفظ بـ `wrapping_key` و`epoch_keys` في الذاكرة بلا تصفير، و`derive_data_key` تستخدم `Sha256(wrapping_key || epoch_le)` بدلاً من HKDF مع domain separation.
+- [ ] **مخاطر وتناقضات في `windows/service`:**
+  - `control_server.rs:114`: توليد Thread غير محدود لكل اتصال TCP محلي (DoS)، ولا يوجد تقييد لمحاولات Token الخاطئة، ولا يتحقق `ControlServer::start` بنفسه من `addr.ip().is_loopback()`.
+  - `runtime.rs:569-573`: **الـ Heartbeat معطّل بالكامل** (`heartbeat_interval_ms: 0, heartbeat_timeout_ms: 0`)، لذا لا يُكتشف الانقطاع الصامت إلا عند محاولة I/O.
+  - `driver_ioctl.rs:531-549`: إذا أعادت `execute_driver_packet` خطأ (`Truncated`/`ZeroRequestId`)، تُسقط الحزمة دون إكمالها للسائق.
+  - `vault.rs:251-266`: تمرير `password: None, use_dpapi: false` يسقط بصمت إلى وضع `DPAPI` بدلاً من إرجاع خطأ تحقق.
+  - `runtime.rs:76,186`: الحقل `driver_bridge_active` يُحدّث ولا يُقرأ أو يُعرض في `StatusReport` أبداً.
+  - `runtime.rs:244`: `ready.total_blocks.max(1)` قد يخفي سعة صفرية خاطئة.
+  - `main.rs:249-252`: شرط `if !Arc::ptr_eq(&active_stop, &stop)` فارغ (no-op).
+- [ ] **عيوب في `windows/desktop/src/main.rs`:**
+  - **مشكلة التباين البصري (لوحظت في التجربة الفعلية):** تظهر الواجهة بخلفية فاتحة مع نص أخضر/رمادي فاتح ضعيف القراءة رغم استدعاء `cc.egui_ctx.set_visuals(egui::Visuals::dark())` (تحقق من سلوك الثيم في `eframe 0.38` و`system_theme` واضبط ألواناً واضحة للتباين في الوضعين).
+  - **تجمّد دوّار `Connecting...`:** عند فشل إنشاء خيط العامل (`main.rs:1432-1437`) يبقى `self.connecting = true` للأبد.
+  - **غياب تأكيد قبل العمليات المدمّرة:** زرا `Forget` و`Unmap (TRIM)` يُنفّذان فوراً بضغطة واحدة.
+  - `start_connect` لا تمنع إدخال عنوان غير loopback قبل الاتصال.
+  - ثوابت `BLOCK_SIZE = 4096` و`MAX_IO_BLOCKS = 1024` مكتوبة يدوياً ولا تحترم قيم الجلسة الفعلية (`max_request_blocks`).
+  - تناقض التسمية `"DPAPI (current Windows user)"` (`main.rs:1084`) مع الوصف الذي يشير لحساب الخدمة (`LocalSystem`).
+  - التوقيتات (`paired_at_ms`, `last_connected_ms`, `timestamp_ms`) تُعرض كأرقام مللي ثانية خام.
+  - `Allocated blocks` في تبويب `Status` لا يُحدَّث بعد الكتابة لأنه مأخوذ من لقطة بدء الجلسة (`ready_info`) فقط.
+  - `token_override` و`vault_password` و`vault_unlock_password` و`pairing_offer` محفوظة كـ `String` عادي بدون `Zeroize`.
+- [ ] **قيود `windows/connection` و`windows/translator`:**
+  - `PinnedConnection` يعالج عملية واحدة فقط بالتسلسل (`submit_and_wait`) ولا يدعم `pipelining` ولا `close()` ولا `reconnect()` / `SESSION_RESET`.
+  - مفتاح `TLS exporter` (`connection/src/lib.rs:174`) لا يُصفّر يدوياً بعد `ClientAuth::tls_exporter`.
+  - `Translator` ينفذ عملية منطقية واحدة نشطة في كل مرة (التوازي داخل أجزاء نفس العملية فقط).
+
+---
+
+## 4. مشاكل منخفضة الخطورة وديون معمارية وتنظيمية (Low & Debt)
+
+- [x] **ملف دخيل في جذر المشروع (عُولج في تحديث المتابعة):** [install.sh](../install.sh) (61.5 KB، 1030 سطراً) كان سكربت تثبيت **Polygate Linux installer** (`B3hnamR/Polygate`) ولا يمت لـ HyperDrive X بصلة. لم يُنفَّذ إطلاقاً؛ نُقل إلى `installer/quarantine/foreign-polygate-install.sh.txt` مع `README.md` (SHA-256 `6A970DF5…7DF8DA`) واستُبدل `install.sh` بسكربت POSIX محلي آمن لـ fmt/clippy/test/build فقط.
+- [x] **توثيق متقادم ومتضارب (حُدّث في تحديث المتابعة):**
+  - `README.md`, `docs/BUILD_STATUS.md`, `docs/KNOWN_LIMITATIONS.md`, `docs/ARCHITECTURE.md`, `docs/SECURITY_MODEL.md`, `docs/TEST_RESULTS.md`, `docs/INSTALLATION_GUIDE.md`, `docs/DRIVER_DESIGN.md`, `docs/BLOCK_STORE_FORMAT.md`, `windows/README.md`, `shared/README.md`, `driver/README.md`, و`android/README.md`/`docs/ANDROID_STORAGE.md`/`docs/PERFORMANCE_RESULTS.md`/`docs/HDP_SPECIFICATION.md` حُدّثت لتعكس `windows/service`, `windows/desktop`, `windows/dpapi`, `shared/control-api`, `shared/windows-abi`, `storage-engine v2`, الدرايفر والسكربتات، وعدد الاختبارات الحقيقي (`198` على ويندوز).
+  - بقي `protocol/specification/README.md` و`protocol/schemas/hdp_v1_messages.json` متأخرين (لم يُعدّلا بعد).
+- [ ] **تداخل تبعيات معكوس بين أندرويد وويندوز:**
+  - `android/storage-engine` تعتمد على `../../windows/encryption` (حتى بناء أندرويد يحتاج مجلد `windows/`!).
+  - `windows/service` تعتمد على `../../android/storage-engine`.
+  - **الحل:** نقل `encryption` و`storage-engine` إلى `shared/`.
+- [ ] **تكرار/كود غير مستخدم:**
+  - `windows/bridge` (contract عام) منفصل وغير مستخدم من `windows/service` التي تستخدم `driver_bridge.rs` فوق `shared/windows-abi`.
+  - `windows/service::Service` (القديم الاصطناعي) منفصل عن `Runtime`.
+  - 4 دوال JNI غير مستدعاة من Kotlin (`nativeFeed`, `nativePoll`, `nativeTransportLost`, `nativeDisconnect`).
+  - دالة ميتة `_assert_typed_reader` في `control_server.rs:266`، وفرع `if` فارغ في `shared/windows-abi/src/lib.rs:771`.
+- [ ] **عدم اتساق الإعدادات الافتراضية والأداء:**
+  - حجم الـ journal/checkpoint: `64 MiB` في `storage-engine` مقابل `4 MiB / 4 MiB` في `HyperDriveService.kt` و`4 MiB / 1 MiB` في `vault.rs`.
+  - الفتحة المشفّرة في v2 بحجم `4120` بايت (غير محاذية لصفحات `4096`).
+  - خريطة التخصيص `BTreeMap<u64, u64>` لكل كتلة 4 KiB ومسح خطي في `allocate_physical` غير عمليين لسعات كبيرة/ممتلئة.
+  - `android/transport` يستمع على IPv4 فقط (`0.0.0.0:0`)، ويستخدم `SystemTime` بدلاً من monotonic clock لمهلة الاقتران، ويستيقظ كل `20ms` في وضع الخمول.
+  - `windows/dpapi` و`windows/service` تغيّران `unsafe_code` من `forbid` إلى `deny` (مقبول ومبرَّر للـ Win32 FFI، ويفضّل إبقاء كل كتل `unsafe` موثقة ومحصورة في وحدتين فقط كما هو الآن).
+- [ ] **فجوات المتجهات والتوافق (`protocol/`):**
+  - `hdp_v1_vectors.json` لا يتضمن الطلبات الفارغة الثلاثة ولا أعلام `PARTIAL`/`RETRANSMIT`/`URGENT`، وقيمة `auth_response.proof` وهمية (`[0x44; 32]`).
+  - `protocol/jvm-conformance` يستخدم `Kotlin 2.4.10` (مقابل `2.5.0` في أندرويد)، ولا يفك تشفير الـ typed payloads، و`Json.kt` تفشل مع `u64 > i64::MAX`.
+- [ ] **انعدام نظام التحكم بالإصدارات:** لا يوجد مستودع `.git` في الجذر.
+- [ ] **بناء أندرويد على ويندوز:** [android/build-native.sh](../android/build-native.sh) بصيغة `bash` فقط بدون مكافئ PowerShell، ولا يتحقق من وجود مجلد `ndk` أو إصدار `27.2.12479018`.
+
+---
+
+## 5. ما هو ناقص بالكامل ليصبح المنتج جاهزاً للاستخدام الفعلي
+
+### 1. قرص حقيقي في ويندوز (`E:` / Disk Management / NTFS)
+- [ ] **تعريف النواة `Storport Virtual Miniport` (`HyperDriveVmd`) — كُتب المصدر في تحديث المتابعة لكنه غير مُتحقق منه:** أُضيف `driver/virtual_disk/{driver.c,scsi.c,service.c,hyperdrive_vmd.h}` و`driver/interfaces/hyperdrive_ioctl.h` و`driver/HyperDriveVmd.inf` و`.vcxproj`/`.sln` وسكربتات build/sign/install/uninstall و`driver/vm-test-plan.md`. لم يُبنَ بعد بـ WDK حقيقي ولا رُكّب ولا اختُبر في VM معزولة مع `testsigning` و`Driver Verifier`؛ يبقى توقيع Microsoft للإنتاج غير موجود. (تم فحص C syntactically فقط بـ MSVC مع stub headers.)
+- [x] *(اختياري ومؤقت للمختبر فقط)* **هدف `iSCSI` محلي** (`127.0.0.1:3260`) للتركيب عبر iSCSI Initiator المدمج بدون درايفر غير موقّع وبدون تعطيل Secure Boot. — **نُفّذ لاحقاً في القسم 10 كهدف داخلي مستقل `windows/iscsi` (لا فوق `control-api`) ومختبر فقط بـ initiator داخلي على loopback؛ لم يُختبر بـ Microsoft Initiator الحقيقي ولا NTFS.**
+- [ ] واجهة إدارة أقراص حقيقية في `windows/desktop` (تركيب/فصل القرص، حالة الدرايفر الفعلية `driver_bridge_active`، إحصاءات النقل والأداء) بدل تبويبات اختبار الـ Hexdump الحالية. — **ملاحظة:** سطح المكتب الآن مبني فعلاً (Status / Pair & Connect / Remote Disk / Encrypted Vault / Logs) لكنه ما زال بلا إدارة أقراص/NTFS حقيقية أو عرض لحالة الدرايفر، وفيه فجوات التباين/التأكيد المذكورة أعلاه.
+
+### 2. تطبيق أندرويد متكامل وآمن
+- [ ] ربط **تشفير المخزن `v2`** داخل `android/jni` و`android/server` و`android/app`، مع تغليف مفتاح الحجم بـ `Android Keystore` وتكامل `migration.rs`.
+- [ ] تنفيذ `flush()`/`checkpoint()` تلقائياً عند الإغلاق الآمن والانقطاع.
+- [ ] فحص **المساحة الحرة الفعلية (`StatFs`)** واحتياطي أمان (5% مثلاً) لمنع امتلاء الهاتف.
+- [ ] دعم **SAF picker** (اختيار مكان تخزين مخصص) مع اختبار الأداء.
+- [ ] اقتران متقدم: **QR Code / ماسح كاميرا + SAS**، واكتشاف تلقائي (**mDNS / Discovery**).
+- [ ] إدارة أجهزة وصلاحيات حقيقية: **اسم وصلاحيات وتاريخ لكل كمبيوتر**، إلغاء جهاز واحد (بدون نسيان الكل وبدون تغيير المنفذ)، قائمة **الجلسات النشطة مع زر فصل**، و**سجل وصول**.
+- [ ] واجهة مساعدة لتوصيل **USB Tethering / ADB forwarding** وتثبيت/تتبع موارد الخادم (`foreground service` على أجهزة OEM مختلفة وبطارية/wake-lock).
+- [ ] إعدادات **Release build** و**R8/ProGuard** و**أيقونة تكيفية** (`mipmap-anydpi-v26`) ونقل النصوص إلى `strings.xml`.
+
+### 3. الشبكة والأداء والاستمرارية في ويندوز
+- [ ] تفعيل **Heartbeat** واكتشاف الانقطاع وإعادة الاتصال التلقائي باستخدام **`SESSION_RESET`**.
+- [ ] دعم **توازي الطلبات (Pipelining)** داخل `windows/connection` و`windows/translator` (حالياً عملية واحدة بالمرة).
+- [ ] دمج **`windows/transport`** (اختيار الحامل التكيفي والهجرة التلقائية والـ chunk sizing) مع `windows/service`.
+- [ ] دمج **`windows/cache`** (بعد إصلاح ثغرة فقدان البيانات!) في مسار الخدمة الفعلي مع سياسة إبطال واضحة.
+- [ ] حماية واجهة الدرايفر وواجهة التحكم بوصف أمان (**ACL / Security Descriptor**) صارم بحيث لا يصل لها إلا المستخدم/الخدمة المصرّح لها.
+- [ ] مثبّتات (Installers)، توقيع رقمي للثنائيات، وخط تحديث آمن. — **جزئياً:** كُتبت `install.ps1` و`installer/*.ps1` (خدمة + سطح مكتب + درايفر اختياري) لكنها لم تُنفّذ elevated بعد؛ لا يوجد توقيع رقمي للثنائيات ولا تحديث آمن.
+
+### 4. الأمان والمراجعة المستقلة والاختبارات والـ CI
+- [ ] **مراجعة أمنية مستقلة** للبروتوكول المقترح `HDP AUTH` وتصميم الاقتران/الـ TLS وتوليد nonces وتكامل التشفير.
+- [ ] التحول من `Sha256(wrapping_key || epoch)` إلى **HKDF** القياسي، واستكشاف مفاتيح TLS غير قابلة للتصدير في Keystore/CNG.
+- [ ] اختبارات ناقصة:
+  - [ ] اختبارات `Java_*` حقيقية لـ `android/jni` (وليس `NativeHost` فقط).
+  - [ ] اختبارات جهاز/محاكي `androidTest/` (Keystore، Foreground Service، Compose، صلاحيات، انقطاع طاقة حقيقي).
+  - [ ] اختبارات `ControlClient` و`windows/desktop`.
+  - [ ] اختبارات انحدار للثغرات الحرجة (`BlockWrite + BUSY`، تجاوز حد pinned cache، `op_count` الخبيث، `HDX_OP_WRITE` overflow، `connect_loopback`، منع إخلاء الكتابات غير الـ durable).
+  - [ ] **Fuzzing مطوّل** يشمل تسلسل الجلسات و`AUTH` و`PARTIAL` و`storage-engine` metadata و`windows-abi`.
+  - [ ] اختبارات حقن أعطال (فصل كابل/Wi-Fi أثناء الكتابة، قتل العملية، امتلاء القرص/السجل) و**قياسات أداء فعلية** (`diskspd` / `fio` / `iperf3`).
+- [ ] **CI/CD (GitHub Actions):** فحص `fmt`, `clippy`, `test`, `jvm-conformance`, وبناء APK تلقائياً مع حفظ الـ Artifacts.
+
+---
+
+## 6. ملخص الاختبارات الحالية (مقابل التوثيق)
+
+> **محدّث في تحديث المتابعة:** العدد الفعلي الآن **198 اختبار Rust ناجح على ويندوز** بعد إضافة 4 اختبارات (`connect_loopback`، `decode_txn`، واختبارَي cache) وتأكيدات إضافية في اختبار `windows-abi`. الجدول أدناه يوضح التوزيع الجديد.
+
+| الطبقة | العدد الفعلي (بعد الإصلاحات) | ما ينقصه |
+| --- | ---: | --- |
+| `protocol/hdp` | 51 | اختبار `BlockWrite + BUSY` وfuzzing للجلسات |
+| `shared/*` (control-api 4، windows-abi 8، secure-transport 11، hdp-io 2) | 25 | اختبارات `ControlClient` الإضافية (اتصال/مصادقة)؛ اختبار `HDX_OP_WRITE` overflow أُضيف |
+| `android/*` (Rust: storage 31، server 5، jni 4، transport 3) | 43 | اختبارات `Java_*` JNI و`transport.rs` المتزامن وتدقيق v2 أعمق |
+| `android/app` (JUnit) | 7 (تاريخي على Linux) | لا توجد `androidTest/` على الجهاز |
+| `windows/*` (translator 8، transport 11، connection 2، bridge 19، cache 7، dpapi 2، encryption 16، service 14، desktop 0) | 79 | لا توجد اختبارات لـ `windows/desktop`؛ اختبارا `dpapi` يعملان على Windows فقط |
+| `protocol/jvm-conformance` | 28 vector (تاريخي على Linux) | فحص payloads وأعلام `PARTIAL`/`RETRANSMIT`/`URGENT` |
+| **الإجمالي** | **198 Rust على Windows + 7 JUnit + 28 JVM vector تاريخياً على Linux** | *(الرقم القديم في التوثيق السابق كان 157)* |
+
+*(تم تشغيل `cargo test --workspace` فعلياً في تحديث المتابعة: 198 passed / 0 failed، مع fmt وclippy وبناء release وsmoke للخدمة وسطح المكتب؛ التفاصيل في `docs/TEST_RESULTS.md`.)*
+
+---
+
+## 7. خطة الإصلاح المقترحة على مراحل
+
+1. **المرحلة A — إصلاحات السلامة الحرجة (فوراً قبل أي بيانات حقيقية):**
+   - البنود `#1` إلى `#8` في القسم 2، مع كتابة اختبارات انحدار لكل بند.
+   - **الحالة بعد تحديث المتابعة الثاني:** أُصلحت البنود `#1` إلى `#8` كلها مع اختبارات. يبقى ما دونها من بنود القسم 3 (المتوسطة) وما بعدها.
+2. **المرحلة B — التنظيف والثبات والتجربة اليومية:**
+   - حذف/عزل `install.sh` الدخيل وتحديث ملفات التوثيق وإنشاء مستودع `.git` نظيف.
+     - **نُفّذ:** عزل `install.sh` واستبداله + تحديث التوثيق الرئيسي. **لم يُنفّذ:** إنشاء `.git`.
+   - إصلاح تباين ألوان `hyperdrive-desktop` وتجمّد `Connecting...` ونوافذ التأكيد. — **لم يُنفّذ بعد.**
+   - تفعيل Heartbeat وحدود الاتصالات في `windows/service` وفرض `is_loopback` في `control-api`. — **نُفّذ فرض `is_loopback` في `control-api` فقط؛ Heartbeat/حدود الاتصالات لم تُنفّذ.**
+   - إصلاح `Read-only + Allow TRIM` و`StatusPill` و`enableEdgeToEdge` و`dataExtractionRules` وتشغيل عمليات `HyperDriveService.kt` خارج Main Thread. — **لم يُنفّذ بعد.**
+3. **المرحلة C — فك التداخل المعماري وتقوية التشفير:**
+   - نقل `encryption` و`storage-engine` إلى `shared/`. — **لم يُنفّذ.**
+   - إضافة `ZeroizeOnDrop` لـ `KeyHierarchy`/`Vault`/`to_bundle()`/`AuthKey`/`PairingRequest`. — **لم يُنفّذ.**
+   - ربط تشفير `v2` (بعد إصلاح الـ nonce والـ Checkpoint) داخل تطبيق أندرويد. — **لم يُنفّذ** (v2 موجود ومختبر في `storage-engine` ويُستخدم في خزنة خدمة ويندوز فقط).
+4. **المرحلة D — تحويل الهاتف إلى قرص حقيقي (`E:` / NTFS):**
+   - خيار سريع وآمن للاختبار: هدف **iSCSI Target** محلي مع `iscsicpl.exe`/iSCSI Initiator المدمج. — **نُفّذ لاحقاً كهدف داخلي `windows/iscsi` في القسم 10 ومختبر محلياً فقط؛ اختبار Microsoft Initiator الحقيقي وNTFS ما زال غير مُتحقق.**
+   - المسار النهائي: كتابة وبناء واختبار **`Storport Virtual Miniport`** في Windows 11 VM معزولة مع `Driver Verifier`، ثم خطة التوقيع الإنتاجي من Microsoft. — **كُتب المصدر والـ INF ومشروع WDK والسكربتات و`driver/vm-test-plan.md`**؛ لم يُبنَ بـ WDK حقيقي ولم يُثبَّت ولم يُختبر في VM بعد.
+5. **المرحلة E — الأداء، الأمان المستقل، والـ CI:**
+   - Pipelining في `connection`/`translator`، دمج `windows/transport`، اكتشاف تلقائي وQR، مراجعة أمنية مستقلة، واختبارات أعطال وقياسات أداء حقيقية. — **لم يُنفّذ بعد.**
+
+---
+
+## 8. ملاحظة إضافية ظهرت أثناء تحديث التوثيق (ثغرة جديدة محتملة)
+
+- **صلاحية `control.token` لكل مستخدمي الجهاز:** سكربت التثبيت `installer/install-service.ps1` يضبط ACL لمجلد البيانات بحيث يملك `SYSTEM` و`Administrators` صلاحية كاملة و`Users` صلاحية قراءة/تنفيذ، ويمنح `control.token` صلاحية قراءة لـ `Users` (لكي يستطيع تطبيق سطح المكتب الاتصال بالخدمة). النتيجة أن **أي مستخدم محلي** يستطيع قراءة التوكن وإرسال أوامر للخدمة (بما فيها القراءة/الكتابة من الخزنة المفتوحة أو استخدام الاتصال البعيد النشط). هذا مقبول تقريبياً لجهاز مستخدم واحد لكنه ليس آمناً متعدد المستخدمين. الحل المطلوب: مصادقة لكل مستخدم/قناة IPC مقيّدة بجلسة المستخدم أو تشغيل سطح المكتب تحت نفس حساب الخدمة، مع تقييد معدل المحاولات وحد أعلى للاتصالات. وُثّقت هذه النقطة في `docs/SECURITY_MODEL.md` و`docs/KNOWN_LIMITATIONS.md`. لم يُعدَّل كود التثبيت في هذه الجولة.
+
+---
+
+## 9. تحديث المتابعة بعد الفحص (2026-12-18 — نفس اليوم)
+
+نُفّذت الأعمال التالية بعد كتابة التقرير أعلاه، وبقيت البنود غير المنفذة مفتوحة صراحةً:
+
+### 9.1 ما أُنجز
+- **إصلاح البنود الحرجة `#1` و`#6` و`#7` و`#8` مع اختبارات:**
+  - `#1` `windows/cache`: إخلاء الإدخالات الدائمة فقط، `CacheError::WriteBackFull` عند الامتلاء بكتابات غير مفرّغة، إبطال قراءات `read` المتقاطعة عند الكتابة، فحص overflow لـ `lba + block_count`، واختباران جديدان (المجموع 7).
+  - `#6` `android/storage-engine/src/format.rs`: فحص `op_count` مقابل `remaining / 20` قبل `Vec::with_capacity` + `Reader::remaining()` + اختبار `decode_txn_rejects_impossible_op_counts_before_allocation`.
+  - `#7` `shared/control-api`: `connect_loopback` تُرشّح إلى `is_loopback()` فقط وترفض غير المحلي قبل الاتصال + اختبار `connect_rejects_non_loopback_endpoints_before_dialing`.
+  - `#8` `shared/windows-abi`: فحص `lba.checked_add` لـ `HDX_OP_WRITE` + تأكيدات في اختبار roundtrip.
+- **عزل `install.sh` الدخيل:** نُقل إلى `installer/quarantine/foreign-polygate-install.sh.txt` (61,586 بايت، 974 سطراً، SHA-256 `6A970DF5417C0ABFF624380BBA8C1D1E2577028ED7B1FB811278CBC2CB7DF8DA`) مع `installer/quarantine/README.md`؛ لم يُنفَّذ ولا يجب تشغيله. استُبدل الجذر بـ `install.sh` آمن (fmt/clippy/test/build release + طباعة تعليمات ويندوز فقط، بدون تنزيلات أو تعديل نظام). أُضيف `/artifacts/` و`*.sys` إلى `.gitignore`.
+- **كتابة طبقة الدرايفر (غير مُتحقق منها):**
+  - `driver/interfaces/hyperdrive_ioctl.h` (ABI v1: IOCTL `0x0004D038`، envelope 16 بايت، request/completion header 64 بايت، device config 112، state 64، version 40، أوامر 1..5).
+  - `driver/virtual_disk/hyperdrive_vmd.h`, `driver.c`, `scsi.c`, `service.c`: Storport VMiniport بـ LUN واحد وطابور عمق 1، قطاعات 4096 بايت فقط، أوامر SCSI متزامنة (TUR، REQUEST SENSE، INQUIRY + VPD، READ CAPACITY 10/16، MODE SENSE 6/10، START STOP، REPORT LUNS، VERIFY 6/10/12/16) وغير متزامنة (READ/WRITE 6/10/12/16، SYNCHRONIZE CACHE 10/16، UNMAP)، تحقق كامل من حزم الإكمال وتحويل الحالات إلى sense، وعدّادات completions/failures.
+  - `driver/HyperDriveVmd.inf` (SCSIAdapter، `ROOT\HYPERDRIVEVMD`، خدمة `HyperDriveVmd`، NTamd64/NTarm64)، `HyperDriveVmd.vcxproj`/`.Common.props`/`.sln`، وسكربتات `build-driver.ps1` و`sign-driver-test.ps1` (لـ VM مؤقتة فقط) و`install-driver.ps1` و`uninstall-driver.ps1`، و`driver/vm-test-plan.md`.
+  - **حدود التحقق:** فحص C نحوي/تحذيري فقط عبر MSVC `cl.exe /c /W4 /WX /D_AMD64_` مع stub headers مكتوبة يدوياً؛ لا يوجد بناء WDK حقيقي، لا link مع `storport.lib`، لا Inf2Cat، لا توقيع، لا تثبيت، ولا اختبار VM. حد الطابور 1، دعم 4096 فقط، ولا shared ring.
+- **الخدمة وسطح المكتب (مبنية ومُختبرة جزئياً):**
+  - `hyperdrive-service.exe` (2,629,120 بايت) و`hyperdrive-desktop.exe` (7,261,184 بايت) بُنيَا release في 2026-12-18 21:17:55.
+  - `windows/service`: CLI كامل (`--console`، `--data-dir`، `--bind-addr`، `--driver-bridge`، `--run-seconds`)، خدمة SCM باسم `HyperDriveXService`، هوية DPAPI، سجل أجهزة مقترنة، اتصال TLS 1.3 + HDP AUTH، API تحكم loopback بتوكن، خزنة v2 محلية، وجسر الدرايفر (`driver_bridge.rs` + `driver_ioctl.rs`).
+  - `windows/desktop`: تطبيق `eframe`/`egui 0.38` بتبويبات Status / Pair & Connect / Remote Disk / Encrypted Vault / Logs.
+  - **Smoke:** الخدمة `--console` أنشأت `vault/` و`config.json` و`control.token` و`identity.dpapi` و`service.log` وخرجت 0؛ جسر الدرايفر مع جهاز غير موجود سجّل خطأ Windows 2 وخرج 0 (على بناء سابق، الكود لم يتغير)؛ سطح المكتب فتح نافذة `HyperDrive X` واستجاب وأُغلق بنظافة. سكربتات PowerShell تجتاز parser وحارس غير المسؤول (exit 1) ولم تُنفّذ elevated.
+- **سكربتات المثبّت:** `installer/install-service.ps1`, `uninstall-service.ps1`, `deploy-desktop.ps1`, و`install.ps1` الجذري (تثبيت الخدمة + سطح المكتب + خيار `-WithDriver` الذي يفعّل جسر الدرايفر). لم تُنفّذ فعلياً.
+- **تحديث التوثيق بالكامل:** `README.md`، `windows/README.md`، `shared/README.md`، `driver/README.md`، `docs/BLOCK_STORE_FORMAT.md` (v1 + v2)، `docs/DRIVER_DESIGN.md`، `docs/BUILD_STATUS.md`، `docs/TEST_RESULTS.md`، `docs/KNOWN_LIMITATIONS.md`، `docs/ARCHITECTURE.md`، `docs/SECURITY_MODEL.md`، `docs/INSTALLATION_GUIDE.md`، وتصحيح أرقام/حالات قديمة في `android/README.md` و`docs/ANDROID_STORAGE.md` و`docs/PERFORMANCE_RESULTS.md` و`docs/HDP_SPECIFICATION.md`.
+- **التحقق الفعلي على ويندوز (2026-12-18):**
+  - `cargo fmt --all -- --check`: ناجح.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: ناجح.
+  - `cargo test --workspace`: **198 ناجح، 0 فاشل** (السجل الكامل في `docs/TEST_RESULTS.md`).
+  - `cargo build --release -p hyperdrive-service -p hyperdrive-desktop`: ناجح.
+
+### 9.2 ما بقي مفتوحاً (لم يُصلح)
+- ~~البنود الحرجة/العالية `#2` و`#3` و`#4` و`#5`~~ — **أُنجزت في تحديث المتابعة الثاني (القسم 10)**؛ البنود `#1`–`#8` كلها مغلقة باختبارات.
+- كل بنود القسم 3 المتوسطة (بروتوكول/AUTH/PARTIAL، خادم أندرويد أحادي الخيط، JNI/ANR/UX أندرويد، `KeyHierarchy`/`Vault` بلا zeroize وبـ SHA-256 بدل HKDF، heartbeat معطّل، حدود اتصالات/توكن في control server، جسر الدرايفر يُسقط الحزم الفاشلة بدل إكمالها بخطأ، `password: None, use_dpapi:false` يسقط إلى DPAPI، `driver_bridge_active` غير معروض في `StatusReport`، مشاكل تباين/تأكيد/تجمّد واجهة سطح المكتب، `PinnedConnection` بعملية واحدة بلا reconnect، إلخ).
+- معظم بنود القسم 4 المنخفضة (نقل الحزم إلى `shared/`، `.git` غير موجود، `protocol/schemas/hdp_v1_messages.json` ما زال وصفيًا/بحاجة لمراجعة، إلخ) ما عدا عزل `install.sh` وتحديث التوثيق (وحُدّث سطر حالة `protocol/specification/README.md`).
+- ربط تشفير v2 في `android/jni`/`android/server`/التطبيق، وكل اختبارات جهاز أندرويد الحقيقية.
+- أي بناء/تثبيت/اختبار فعلي للدرايفر أو الخدمة عبر SCM أو المثبّتات، وأي اختبار شبكة حقيقي بين جهازين، وقياسات الأداء والـ fuzzing المطوّل والمراجعة الأمنية المستقلة.
+
+---
+
+## 10. تحديث المتابعة الثالث (2026-12-19): هدف iSCSI المحلي وتكامل الخدمة وسطح المكتب
+
+> هذا القسم هو «القسم 10» المشار إليه في 9.2. يضيف هدف iSCSI الجديد ويوثّق حالة الاختبارات الفعلية في 2026-12-19، مع الإبقاء على الفصل بين المُتحقق محلياً وغير المُتحقق.
+
+### 10.1 البنود الحرجة/العالية #2–#5 (المشار إليها في 9.2)
+- **#2 و#3 (بروتوكول HDP):** أُغلقت باختبارات في `protocol/hdp/tests/session.rs`: كاش التكرار المثبّت محدود بعدّ/بايتات مع ضغط `BUSY`، و`BlockWrite + BUSY/NOT_READY` لا يرفع `highest_request_id` فتُقبل إعادة المحاولة بنفس معرف الطلب (`busy_write_response_retry_is_accepted_not_rejected_as_expired`, `pinned_duplicate_cache_enforces_count_limit_and_backpressures_writes` واختبارات مرافقة).
+- **#4 و#5 (تخزين v2):** أُغلقت باختبارات في `android/storage-engine/tests/store.rs`: MAC بمفتاح للـ superblocks مع fallback للنسخة الاحتياطية، checkpoints مشفّرة ومرتبطة بـ AAD، تخصيص nonce أحادي التزايد على مستوى المتجر بدفعات 65,536 تسلسلاً، واسترجاع الحد الأعلى من superblocks/checkpoints/سجلات journal. تبقى المخاطر المتبقية موثّقة (rollback للملف كامل، لا rekey، وعدم ربط v2 بتطبيق أندرويد). التفاصيل في `docs/TEST_RESULTS.md` و`docs/KNOWN_LIMITATIONS.md`.
+
+### 10.2 هدف iSCSI الجديد (لماذا وكيف)
+- **الهدف:** إظهار قرص الهاتف المقترن لويندوز كقرص SCSI عادي عبر **iSCSI Initiator المدمج في ويندوز**، دون تثبيت درايفر نواة غير موقّع، ودون test-signing، ودون تعطيل Secure Boot أو فرض التوقيع. مسار الدرايفر `HyperDriveVmd` يبقى منفصلاً وغير مُتحقق، ولا يُثبَّت درايفر اختباري على جهاز رئيسي.
+- **حزمة `windows/iscsi` (`hyperdrive-iscsi`):** مكتوبة داخلياً بصفر اعتماديات خارجية و`forbid(unsafe_code)`:
+  - إطار PDUs (BHS 48 بايت + AHS + data) مع digest اختياري `HeaderDigest`/`DataDigest` = `None` أو `CRC32C` (منعكس، يُرسل little-endian)؛ Login لا يُغلَّف أبداً؛ عدم تطابق header يغلق TCP، وعدم تطابق data يرسل Reject `0x02` ويعيد R2T للـ Data-Out النشط.
+  - Login Phase: جلسة Normal/Discovery، انتقالات المراحل `0→1→3` و`0→3` و`1→3`، `AuthMethod=None` فقط (لا CHAP)، `MaxRecvDataSegmentLength=65536`، `MaxConnections=1`، `ErrorRecoveryLevel=0`، تفاوض `MaxBurstLength` (حتى 262144) و`FirstBurstLength` (حتى 65536) و`ImmediateData` (نعم ما لم يعرض Initiator «No») و`InitialR2T=Yes` و`MaxOutstandingR2T=1`، وأخطاء فئة 2 (`0200`..`020b`).
+  - نافذة CmdSN بعرض 128 (`MaxCmdSN = ExpCmdSN + 127`)؛ أول أمر FFP غير فوري يعيد استخدام CmdSN الخاص بـ Login؛ الأوامر الفورية لا تستهلك النافذة؛ Reject/SNACK/Login-in-FFP لا تقدّم CmdSN.
+  - الكتابة: بيانات فورية عند السماح + تدفق R2T/Data-Out مع TTT جديد لكل R2T وتحقق كامل من ITT/LUN/TTT/DataSN/offset/length/حدود؛ تأجيل أوامر SCSI الواردة أثناء انتظار بيانات R2T (حتى 16 MiB) وإعادة تشغيلها بالترتيب؛ ITT مكرر → Reject `0x07`.
+  - SCSI: TUR، INQUIRY (vendor `HYPERDRV`، product `X Mobile Disk   `) مع VPD `0x00/0x80/0x83`، REQUEST SENSE، REPORT LUNS، READ CAPACITY(10/16)، READ/WRITE(6/10/16) مع FUA، SYNCHRONIZE CACHE(10/16)، MODE SENSE/SELECT(6/10) (بت WP عند read-only)، START STOP UNIT/PREVENT ALLOW، UNMAP (رأس 8 بايت + واصفات 16 بايت، تقسيم ≤1024 بلوك)، WRITE SAME(10/16) (UNMAP/NDOB/كتابة نمط)، VERIFY(10/16) (BYTCHK 0/1). Unit attentions: `06/29/00` عند أول Login، `06/28/00` عند الاتصال/إعادة الاتصال، `06/2A/09` عند تغيّر السعة أثناء الاتصال؛ لا UA عند الانفصال؛ INQUIRY/REPORT LUNS/REQUEST SENSE مستثناة.
+  - Text/SendTargets للـ Discovery والـ Normal، وتجزئة الردود حسب MRDSL، NOP-Out/NOP-In، TMF (Abort Task/Task Set, Clear ACA/Task Set, LUN Reset, Warm/Cold Reset؛ Task Reassign/غير المدعوم → Response 5)، Logout (0/1 يغلق TCP بعد flush، 2 مع ERL=0 → Response 2، سبب غير صالح → 3)، وReject بأسباب RFC 7143 (`0x02`..`0x09`).
+  - عدّادات `MetricsSnapshot` (اتصالات/جلسات، أوامر، قراءات/كتابات/bytes، flush/unmap، login/logout، أخطاء بروتوكول، آخر خطأ ووقته).
+- **الخدمة (`windows/service`):**
+  - حقول `ServiceConfig`: `iscsi_enabled=false`، `iscsi_bind_addr="127.0.0.1:3260"`، `iscsi_target_name="iqn.2026-01.local.hyperdrive:disk0"`، `iscsi_read_only=false`؛ تحقق من أن العنوان loopback، ولا يتعارض مع عنوان control API عندما يكون منفذه ≠ 0، وأن الـ IQN بصيغة ASCII تبدأ بـ `iqn.` وطوله 5..=223.
+  - `Runtime`: بدء تلقائي عند الإقلاع إن كان مفعّلاً؛ الفشل يُسجَّل ويُعرض في `iscsi.error` ولا يُفشل إقلاع الخدمة؛ `set_iscsi(bool)` يبدأ المستمع ثم يحفظ `iscsi_enabled` (ويوقفه إن فشل الحفظ)، ويعيد المحاولة بعد فشل سابق، وidempotent عند التشغيل؛ `shutdown_iscsi()` عند الإغلاق. الخطأ يعود بـ `iSCSI target failed to start: ...`.
+  - `ServiceIscsiBackend` يشارك قفل اتصال HDP مع بقية الخدمة، يقسّم الطلبات إلى `min(1024 بلوك, max_request_blocks للهاتف, 4 MiB / block_size)`, ويشتق read_only/trim_allowed من سياسة الهاتف وسياسة الخدمة، ويحوّل أخطاء الاتصال/HDP إلى `BackendError` ثم sense. كتابة متعددة القطع قد تُبقي قطعاً سابقة محفوظة إن فشلت لاحقاً (موثّق).
+  - CLI: `--iscsi` و`--iscsi-bind <ADDR>` يؤثران في الذاكرة لهذه الجولة فقط ولا يُكتبان إلى `config.json`؛ الـ banner يطبع عنوان الاستماع أو الخطأ؛ الإغلاق يوقف المستمع.
+  - بدون هاتف متصل: أوامر الوسائط ترجع CHECK CONDITION `02/04/02` (NOT READY)؛ عند اتصال الهاتف تُضاف UA `06/28/00`.
+- **Control API (`shared/control-api`):** `ControlCommand::SetIscsi { enabled }` → `{"command":"set_iscsi","enabled":...}` والنتيجة `IscsiToggleResult { enabled }`؛ `StatusReport.iscsi: IscsiStatus { enabled, running, bind_addr, listen_addr, target_name, read_only, metrics, error }`؛ `IscsiMetrics` متوافقة مع `#[serde(default)]`.
+- **سطح المكتب (`windows/desktop`):**
+  - الشريط الجانبي أصبح **7 أقسام**: Dashboard، Pair & Connect، Remote Disk، Encrypted Vault، Gaming Mode، **iSCSI Target**، Logs.
+  - تبويب iSCSI Target يعرض الحالة (LISTENING / NOT RUNNING / DISABLED)، زر تشغيل/إيقاف (معطّل عند انقطاع الاتصال بالخدمة أو الانشغال)، تفاصيل الهدف، العدّادات، خطوات الربط في ويندوز بصلاحيات مرتفعة، زر نسخ أوامر `iscsicli` المبنية على عنوان الاستماع وIQN الفعليين، وتحذيراً صريحاً أن Microsoft Initiator وNTFS غير مُتحققين.
+  - Dashboard يعرض بطاقة iSCSI وسطور تشخيص iSCSI (ومنها في `build_diagnostics`).
+- **التوثيق:** أُنشئ `docs/ISCSI_TARGET.md` (النطاق البروتوكولي، أوامر SCSI، التكامل، خطوات ويندوز، الأمان، القيود، المُتحقق وغير المُتحقق) وحُدِّثت الوثائق المرتبطة وأرقام الاختبارات.
+
+### 10.3 التحقق الفعلي على ويندوز (2026-12-19)
+- `cargo fmt --all -- --check`: ناجح.
+- `cargo clippy --workspace --all-targets -- -D warnings`: ناجح.
+- `cargo test --workspace`: **296 ناجحاً، 0 فاشل، 0 متجاهل** (السجل الكامل في `docs/TEST_RESULTS.md`):
+  - `hyperdrive-iscsi`: **61** (45 وحدة + 16 loopback).
+  - `hyperdrive-service`: **27** (14 وحدة منها 4 لـ backend iSCSI، و5 في `tests/iscsi.rs`، و7 في `tests/runtime.rs`، و1 في `tests/service.rs` غير المعدّل).
+  - `hyperdrive-control-api`: **6** (منها wire format لـ `set_iscsi` وتوافق `IscsiStatus`/`IscsiMetrics`).
+  - `hyperdrive-desktop`: **11**.
+  - بقية الحزم: `hdp` 54، `storage` 39، `server` 5، `jni` 4، `transport` أندرويد 3، `secure-transport` 11، `hdp-io` 2، `windows-abi` 8، `translator` 8، `transport` ويندوز 11، `connection` 2، `bridge` 19، `cache` 7، `dpapi` 2، `encryption` 16.
+- `cargo build --workspace --release`: ناجح؛ `hyperdrive-service.exe` (2,840,576 بايت) و`hyperdrive-desktop.exe` (7,499,776 بايت).
+- Smoke للخدمة مع iSCSI (`--console --data-dir <temp> --bind-addr 127.0.0.1:0 --iscsi --iscsi-bind 127.0.0.1:0 --run-seconds 2`): خرج 0، طبع `iSCSI target listening on 127.0.0.1:<port> (target iqn.2026-01.local.hyperdrive:disk0)`، سجّل بدء المستمع وإيقافه، وبقي `iscsi_enabled=False` في `config.json` (تجاوز CLI غير محفوظ). Smoke افتراضي معطّل: خرج 0 دون سطر iSCSI وبقيت القيم الافتراضية.
+- اختبارات تكامل الخدمة `tests/iscsi.rs` (5): حفظ التبديل ودورة حياة المستمع؛ فشل البدء يُبلَّغ ولا يُحفظ ثم ينجح بعد تحرير المنفذ؛ I/O كامل عبر backend الخدمة مع هاتف HDP وهمي على loopback (CRC32C، MRDSL=4096، MaxBurst=8192، FirstBurst=4096، كتابة 6 بلوكات FUA بتخطيط R2T `(4096,8192), (12288,8192), (20480,4096)`، ستة Data-In مع F كل PDU ثانية وS في الأخيرة فقط، SYNC CACHE، UNMAP 24 بايت، تحقق من مخزن الهاتف، والعدّادات)؛ NOT READY ثم UA عند الاتصال وإعادة الاتصال؛ التصدير للقراءة فقط (WP في MODE SENSE و`07/27/00` للكتابة/UNMAP). لم تُمس `dev-data/` ولا بقيت عمليات `hyperdrive*` تعمل بعد الاختبارات.
+
+### 10.4 ما بقي غير مُتحقق أو مفتوحاً
+- **غير مُتحقق (يحتاج جهازاً بصلاحيات مسؤول):** تسجيل الدخول من **Microsoft iSCSI Initiator الحقيقي** عبر `iscsicli QAddTargetPortal 127.0.0.1 3260` ثم `iscsicli QAddTarget iqn.2026-01.local.hyperdrive:disk0` ثم `iscsicli QLoginTarget ...`؛ إدارة الأقراص (`diskmgmt.msc`) وإحضار القرص Online وتهيئته GPT وإنشاء حجم NTFS وتعيين حرف محرك؛ I/O الملفات الحقيقي؛ الفصل/إعادة الاتصال أثناء تركيب NTFS؛ تسجيل الخروج (`iscsicli SessionList` ثم `iscsicli LogoutTarget <SessionId>`). لا توجد أي قياسات أداء iSCSI ولا يُقدَّم أي ادعاء سرعة.
+- **قيود iSCSI المعروفة:** لا CHAP (أي عملية/مستخدم محلي يستطيع الوصول إلى `127.0.0.1:3260` أثناء التفعيل يمكنه تسجيل الدخول؛ الثقة محلية والمستمع loopback فقط، ويمكن استخدام `iscsi_read_only`)؛ تنفيذ SCSI تسلسلي لكل اتصال مع قفل اتصال HDP المشترك؛ جلسة واحدة مقصودة (`MaxConnections=1`) وبلا MPIO أو iSER أو persistent reservations أو iSCSI boot؛ لا write-back cache في الهدف؛ لا ERL>0؛ كتابة متعددة القطع قد تترك قطعاً سابقة محفوظة عند الفشل؛ Windows Initiator لم يُختبر ولا NTFS.
+- **مسار الدرايفر:** ما زال `HyperDriveVmd` 0.3.0 بلا بناء WDK حقيقي/توقيع/تثبيت/VM؛ لا تُثبَّت حزمة اختبارية على جهاز رئيسي ولا يُعطَّل Secure Boot. هدف iSCSI لا يحتاج هذا المسار إطلاقاً.
+- **بنود متوسطة/منخفضة ما زالت مفتوحة** (من 9.2 والقسم 3): فجوات HDP المتوسطة (`ClientSession` مع `HELLO` خطأ، `observe_sequence`، تحقق AUTH، `PARTIAL` يتجاوز `max_payload`، `SessionReset` في Active، `CachePolicy::Skip`، تشابه domain/exporter)، خادم التحكم بلا حد اتصالات/حد معدل للتوكن وبلا إعادة فحص `is_loopback` داخلياً، heartbeat معطّل وبلا إعادة اتصال تلقائية، `KeyHierarchy`/`Vault` بلا zeroize وبـ SHA-256 بدل HKDF، `crate windows/transport` و`windows/cache` غير موصولين بمسار الخدمة الحيّ، fallback الخزنة `password: None, use_dpapi: false`، `windows/connection` بعملية واحدة بلا pipelining، `debug` لبيانات block في control-api، أندرويد: transport أحادي الخيط/IPv4/`SystemTime`/استطلاع 20ms، JNI بلا `catch_unwind`/سباق/بلا lints، مشاكل `HyperDriveService.kt` (استدعاءات على الخيط الرئيسي، زر البدء، تدوير UUID عند المسح، `paired_at_ms`، fallback `StorageFiles`، IV/AAD في `IdentityStore`)، غياب `dataExtractionRules`/إصدار release/R8/توقيع، v2 غير موصول بأندرويد، لا اختبارات جهاز/قياسات أداء/حقن أخطاء/fuzzing مطوّل/مراجعة أمنية مستقلة.
+- **أندرويد:** لا يوجد Gradle/Kotlin/Android SDK على هذا المضيف؛ تعديلات Kotlin الأخيرة غير مترجمة هنا ولا يوجد اختبار جهاز مُعاد إنتاجه هنا (المستخدم أفاد ببناء APK في Codespaces وتشغيله على هاتف حقيقي؛ لم تصل سجلات Gradle الخام).
+
+---
+
+## 11. تحديث المتابعة الرابع (2026-12-19): التجربة الميدانية الأولى عبر iSCSI
+
+> هذا القسم يوثّق الأدلة التي أرسلها المستخدم (سجل الخدمة + تشخيصات Desktop) ويفصل ما تثبته الأدلة عمّا هو تقرير مستخدم وما بقي غير مُتحقق. لا يُعاد إنتاج التجربة على مضيف التطوير.
+
+### 11.1 الأدلة الواردة
+
+- `service.log` (الخدمة v0.1.0، وضع `--console`، مجلد البيانات `C:\Users\kabah\AppData\Local\HyperDriveX-Dev`):
+  - بدء الخدمة وتوليد هوية جديدة محمية بـ DPAPI، control API على `127.0.0.1:47610`.
+  - تحذيران `control authentication rejected` في 12:09:07–08 UTC قبل نجاح اتصال Desktop (رفض رمز control API وليس تسجيل دخول iSCSI).
+  - اقتران `xmidleg` عبر `127.0.0.1:41443` (ADB forward)، ثم `connected to HyperDrive Mobile` بجلسة `12287393318736183931` و262,144 بلوك × 4,096 بايت = 1 GiB.
+  - `iSCSI target enabled and listening on 127.0.0.1:3260 (target iqn.2026-01.local.hyperdrive:disk0)`.
+- تشخيصات Desktop: `state=ACTIVE`، `read_only=false`، `trim_allowed=true`، `allocated_blocks=0` (لقطة وقت الاتصال)، `iscsi.running=true`، و`iscsi.metrics`: `active_connections=1`، `active_sessions=1`، `normal_sessions=1`، `commands=57110`، `scsi_commands=41326`، `reads=27721`، `writes=13222`، `flushes=2`، `unmaps=0`، `bytes_read=1472245760`، `bytes_written=1466130432`، `logins=3`، `logouts=2`، `rejected_logins=0`، `protocol_errors=0`؛ `vault.exists=false`، `gaming_mode=false`، `driver_bridge_configured=false`، `paired_servers=1`.
+
+### 11.2 ما تثبته الأدلة وما أفاد به المستخدم
+
+- **تدعمه الأدلة مباشرة:** تسجيل دخول حقيقي من Microsoft iSCSI Initiator (دورات دخول/خروج، جلسة نشطة واحدة)، 41,326 أمر SCSI، 27,721 قراءة و13,222 كتابة، عمليتا flush، ~1.47 GB قراءة و~1.47 GB كتابة، دون أي تسجيل دخول مرفوض أو خطأ بروتوكول، عبر ADB forward وبوضع console.
+- **تقرير المستخدم (بلا نواتج خام مرفقة):** بناء APK عبر GitHub Codespaces وتشغيله على هاتف حقيقي؛ Disk Management/GPT/NTFS؛ تثبيت Counter-Strike 1.6 على القرص وتشغيله بترديد "106+ FPS".
+- **تفسيرات:** `bytes_written` يتجاوز 1 GiB الاسمية (متوافق مع الفورمات/الكتابة فوق البيانات/إعادة التثبيت)؛ `allocated_blocks=0` قيمة bootstrap وقت الاتصال ولا تُحدَّث أثناء الاتصال؛ "106+ FPS" سلوك لعبة وليس مقياس أداء تخزين (اللعبة تعمل غالباً من RAM/GPU بعد التحميل و`fps_max` يؤثر فيه)؛ `unmaps=0` يعني أن TRIM/UNMAP لم يُثبت.
+
+### 11.3 ما بقي غير مُتحقق
+
+- نواتج `iscsicli SessionList` وDisk Management و`Get-Disk` و`Get-Volume` واختبار النسخ/البصمة و`Write-VolumeCache` الخام.
+- TRIM/UNMAP (`Optimize-Volume -ReTrim` مع مراقبة زيادة `unmaps`)، التصدير للقراءة فقط (`iscsi_read_only`)، الفصل/`LogoutTarget` وإطفاء الهدف.
+- إعادة الاتصال أثناء التركيب، Wi-Fi/USB tethering (التجربة استخدمت ADB forward فقط)، تثبيت SCM/LocalSystem، الخزنة وGaming Mode وdriver bridge (كلها `false` في التجربة)، وأي قياس throughput/IOPS/latency.
+- مسار الدرايفر `HyperDriveVmd` يبقى غير مُتحقق ولا يحتاجه iSCSI.
+
+التفاصيل المحدَّثة: [ISCSI_TARGET.md](ISCSI_TARGET.md) §9.1، [TEST_RESULTS.md](TEST_RESULTS.md) §5.1، [HOW_TO_USE.md](../HOW_TO_USE.md) أعلى الملف والقسم 10.

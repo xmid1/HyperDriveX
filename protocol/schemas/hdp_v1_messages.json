@@ -1,0 +1,147 @@
+{
+  "format": "HDP",
+  "spec_version": 1,
+  "specification": "../../docs/HDP_SPECIFICATION.md",
+  "byte_order": "little-endian",
+  "magic_ascii": "HDPX",
+  "magic_hex": "48445058",
+  "header": {
+    "size": 64,
+    "fields": [
+      { "name": "magic", "offset": 0, "size": 4, "type": "bytes", "constant": "HDPX" },
+      { "name": "protocol_version", "offset": 4, "size": 1, "type": "u8", "constant": 1 },
+      { "name": "message_type", "offset": 5, "size": 1, "type": "u8" },
+      { "name": "flags", "offset": 6, "size": 2, "type": "u16" },
+      { "name": "header_len", "offset": 8, "size": 2, "type": "u16", "constant": 64 },
+      { "name": "reserved0", "offset": 10, "size": 2, "type": "u16", "constant": 0 },
+      { "name": "payload_len", "offset": 12, "size": 4, "type": "u32", "maximum": 4194304 },
+      { "name": "request_id", "offset": 16, "size": 8, "type": "u64" },
+      { "name": "session_id", "offset": 24, "size": 8, "type": "u64" },
+      { "name": "sequence", "offset": 32, "size": 8, "type": "u64" },
+      { "name": "payload_crc32c", "offset": 40, "size": 4, "type": "u32" },
+      { "name": "header_crc32c", "offset": 44, "size": 4, "type": "u32" },
+      { "name": "reserved1", "offset": 48, "size": 16, "type": "bytes", "constant": "zero" }
+    ],
+    "header_crc": {
+      "algorithm": "CRC-32C",
+      "polynomial_reflected": "0x82F63B78",
+      "init": "0xFFFFFFFF",
+      "xorout": "0xFFFFFFFF",
+      "coverage": "bytes 0..64 with bytes 44..48 zeroed",
+      "scope": "corruption detection only; not authentication"
+    },
+    "payload_crc": {
+      "algorithm": "CRC-32C",
+      "coverage": "exactly payload_len payload bytes"
+    }
+  },
+  "limits": {
+    "max_payload_len": 4194304,
+    "max_frame_len": 4194368,
+    "min_negotiated_payload": 512,
+    "max_name_len": 256,
+    "max_device_string_len": 128,
+    "max_error_message_len": 512,
+    "min_block_size": 512,
+    "max_block_size": 65536,
+    "default_block_size": 4096,
+    "max_request_blocks": 8192
+  },
+  "flags": {
+    "REQUEST": "0x0001",
+    "RESPONSE": "0x0002",
+    "RETRANSMIT": "0x0004",
+    "URGENT": "0x0008",
+    "PARTIAL": "0x0010"
+  },
+  "messages": [
+    { "value": "0x01", "name": "HELLO", "direction": "request", "payload": "Hello", "payload_min_size": 46 },
+    { "value": "0x02", "name": "HELLO_ACK", "direction": "response", "payload": "HelloAck", "payload_min_size": 46 },
+    { "value": "0x03", "name": "AUTH_CHALLENGE", "direction": "response", "payload": "AuthChallenge", "payload_size": 33 },
+    { "value": "0x04", "name": "AUTH_RESPONSE", "direction": "request", "payload": "AuthResponse", "payload_size": 33 },
+    { "value": "0x05", "name": "SESSION_OPEN", "direction": "request", "payload": "SessionOpen", "payload_min_size": 16 },
+    { "value": "0x06", "name": "SESSION_OPEN_ACK", "direction": "response", "payload": "SessionOpenAck", "payload_size": 32 },
+    { "value": "0x10", "name": "DEVICE_INFO", "direction": "request", "payload": "Empty", "payload_size": 0 },
+    { "value": "0x11", "name": "DEVICE_INFO_RESPONSE", "direction": "response", "payload": "DeviceInfoResponse", "payload_min_size": 40 },
+    { "value": "0x12", "name": "GET_CAPACITY", "direction": "request", "payload": "Empty", "payload_size": 0 },
+    { "value": "0x13", "name": "CAPACITY", "direction": "response", "payload": "Capacity", "payload_size": 32 },
+    { "value": "0x20", "name": "BLOCK_READ", "direction": "request", "payload": "BlockRead", "payload_size": 16 },
+    { "value": "0x21", "name": "BLOCK_READ_RESPONSE", "direction": "response", "payload": "BlockReadResponse", "payload_min_size": 28 },
+    { "value": "0x22", "name": "BLOCK_WRITE", "direction": "request", "payload": "BlockWrite", "payload_min_size": 24 },
+    { "value": "0x23", "name": "BLOCK_WRITE_RESPONSE", "direction": "response", "payload": "BlockWriteResponse", "payload_size": 24 },
+    { "value": "0x24", "name": "BLOCK_DEALLOCATE", "direction": "request", "payload": "BlockDeallocate", "payload_size": 24 },
+    { "value": "0x25", "name": "BLOCK_DEALLOCATE_RESPONSE", "direction": "response", "payload": "BlockDeallocateResponse", "payload_size": 24 },
+    { "value": "0x30", "name": "FLUSH", "direction": "request", "payload": "Flush", "payload_size": 16 },
+    { "value": "0x31", "name": "FLUSH_RESPONSE", "direction": "response", "payload": "FlushResponse", "payload_size": 24 },
+    { "value": "0x40", "name": "HEARTBEAT", "direction": "request", "payload": "Heartbeat", "payload_size": 16 },
+    { "value": "0x41", "name": "HEARTBEAT_ACK", "direction": "response", "payload": "HeartbeatAck", "payload_size": 24 },
+    { "value": "0x50", "name": "ERROR", "direction": "either", "payload": "ErrorPayload", "payload_min_size": 20 },
+    { "value": "0x52", "name": "CANCEL", "direction": "request", "payload": "Cancel", "payload_size": 16 },
+    { "value": "0x53", "name": "CANCEL_ACK", "direction": "response", "payload": "CancelAck", "payload_size": 16 },
+    { "value": "0x60", "name": "SESSION_CLOSE", "direction": "request", "payload": "SessionClose", "payload_size": 8 },
+    { "value": "0x61", "name": "SESSION_CLOSE_ACK", "direction": "response", "payload": "SessionCloseAck", "payload_size": 8 },
+    { "value": "0x62", "name": "SESSION_RESET", "direction": "request", "payload": "SessionReset", "payload_size": 16 },
+    { "value": "0x63", "name": "SESSION_RESET_ACK", "direction": "response", "payload": "SessionResetAck", "payload_size": 16 },
+    { "value": "0x70", "name": "RECOVERY_QUERY", "direction": "request", "payload": "Empty", "payload_size": 0 },
+    { "value": "0x71", "name": "RECOVERY_STATUS", "direction": "response", "payload": "RecoveryStatus", "payload_size": 32 },
+    { "value": "0x72", "name": "RECOVERY_COMPLETE", "direction": "response", "payload": "RecoveryComplete", "payload_size": 16 },
+    { "value": "0x7f", "name": "DISCONNECT", "direction": "either", "payload": "Disconnect", "payload_size": 8 }
+  ],
+  "session_flags": {
+    "READ_ONLY": "0x0001",
+    "ALLOW_TRIM": "0x0002",
+    "RECOVERY": "0x0004"
+  },
+  "capabilities": {
+    "TRIM": "0x0001",
+    "FLUSH": "0x0002",
+    "READ_ONLY": "0x0004",
+    "ENCRYPTED_AT_REST": "0x0008",
+    "JOURNALING": "0x0010"
+  },
+  "read_flags": {
+    "SEQUENTIAL": "0x0001",
+    "URGENT": "0x0002"
+  },
+  "write_flags": {
+    "FUA": "0x0001",
+    "SEQUENTIAL": "0x0002",
+    "URGENT": "0x0004"
+  },
+  "health_flags": {
+    "DEGRADED": "0x0001",
+    "RECOVERY": "0x0002",
+    "READ_ONLY": "0x0004",
+    "JOURNAL_PRESSURE": "0x0008"
+  },
+  "recovery_states": {
+    "CLEAN": 0,
+    "REQUIRED": 1,
+    "RUNNING": 2,
+    "COMPLETE": 3
+  },
+  "error_codes": [
+    { "code": 100, "name": "INVALID_REQUEST", "transient": false },
+    { "code": 101, "name": "UNSUPPORTED_VERSION", "transient": false },
+    { "code": 102, "name": "UNSUPPORTED_MESSAGE", "transient": false },
+    { "code": 103, "name": "MALFORMED_PAYLOAD", "transient": false },
+    { "code": 104, "name": "INVALID_LBA", "transient": false },
+    { "code": 105, "name": "OUT_OF_RANGE", "transient": false },
+    { "code": 106, "name": "READ_ONLY", "transient": false },
+    { "code": 120, "name": "UNAUTHENTICATED", "transient": false },
+    { "code": 121, "name": "FORBIDDEN", "transient": false },
+    { "code": 122, "name": "SESSION_EXPIRED", "transient": false },
+    { "code": 140, "name": "NOT_READY", "transient": true },
+    { "code": 141, "name": "BUSY", "transient": true },
+    { "code": 142, "name": "CANCELLED", "transient": false },
+    { "code": 143, "name": "TIMEOUT", "transient": true },
+    { "code": 160, "name": "IO_ERROR", "transient": false },
+    { "code": 161, "name": "INTEGRITY_ERROR", "transient": false },
+    { "code": 162, "name": "JOURNAL_FULL", "transient": false },
+    { "code": 163, "name": "CAPACITY_EXCEEDED", "transient": false },
+    { "code": 164, "name": "TRANSPORT_ERROR", "transient": true },
+    { "code": 180, "name": "INTERNAL", "transient": false }
+  ],
+  "vectors": "../test_vectors/hdp_v1_vectors.json",
+  "note": "This registry is descriptive. Unknown fields, flags, versions, and reserved bits are rejected in v1. CRC32C is corruption detection, not authentication."
+}
