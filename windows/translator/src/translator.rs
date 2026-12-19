@@ -621,6 +621,7 @@ impl Translator {
             | ClientEvent::Disconnected { .. }
             | ClientEvent::HandshakeFailed { .. }
             | ClientEvent::HandshakeTimedOut
+            | ClientEvent::HandshakeRejected { .. }
             | ClientEvent::OpenRejected { .. }
             | ClientEvent::ResetRejected { .. } => {
                 self.fail_all(TranslatorError::SessionUnavailable, output);

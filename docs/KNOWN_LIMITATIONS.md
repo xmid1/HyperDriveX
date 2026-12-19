@@ -289,13 +289,21 @@ exists.
   same request ID are accepted; pinned duplicate-cache entries are bounded by
   hard count/byte limits with `BUSY` backpressure (audit items #2/#3, covered by
   new session tests in `protocol/hdp/tests/session.rs`).
-- Fragmented `PARTIAL` reassembly can exceed the negotiated `max_payload`;
-  `SessionReset` is accepted in `Active`; `CachePolicy::Skip` is ignored for
-  `TIMEOUT`/`TRANSPORT_ERROR`; `Disconnect`/`Error` matching precedes the
-  response check; AUTH handshake validation gaps and a shared domain string for
-  exporter label/domain remain from the audit.
-- No recovery execution, no discovery, no mDNS/Bluetooth, no multi-bearer
-  migration; adaptive transport logic is sans-I/O only.
+- Fixed in the 2026-12-19 HDP hardening pass (`protocol/hdp` 71 tests, 48
+  session): handshake `ERROR` handling (`HandshakeRejected`, `AuthFailed`,
+  `OpenRejected`, request-ID checks), AUTH challenge request-ID/replay checks,
+  AUTH feature-bit config rejection and server HELLO/AUTH_RESPONSE checks,
+  distinct exporter label vs transcript domain, `session_id`/zero/overflow
+  sequence checks and terminal-state rejection, negotiated `max_payload`
+  enforcement on reassembled `PARTIAL` logical payloads in both directions,
+  `SESSION_RESET` accepted only in `SUSPENDED`, transient errors not cached
+  (write retries re-execute under duplicate detection), and response-flagged
+  `DISCONNECT`/client `ERROR` rejection.
+- Residual protocol limits: the proposed AUTH transcript/design still awaits
+  independent security review; no recovery execution, no discovery, no
+  mDNS/Bluetooth, no multi-bearer migration; adaptive transport logic is sans-I/O
+  only; heartbeats are disabled in the live Windows client and the connection
+  runtime has no automatic reconnect helper.
 - Coverage-guided fuzz targets exist but only short smoke runs were done
   earlier; no sustained campaigns or session-sequence fuzzing. Kotlin/JVM
   conformance and its 28 vectors were run earlier on Linux, not here.
@@ -327,8 +335,8 @@ exists.
 - No admin rights, WDK kernel headers, or Windows 11 VM on this host; no Android
   SDK/NDK/Gradle on this host. `cargo fmt`, `clippy`, workspace tests, release
   build, service/desktop/iSCSI console smoke, driver stub compile and the
-  327-check host harness are the verified local evidence (296 Rust tests,
-  including 61 `windows/iscsi` and 27 service tests). Real Microsoft iSCSI
+  327-check host harness are the verified local evidence (313 Rust tests,
+  including 71 `hdp`, 61 `windows/iscsi`, and 27 service tests). Real Microsoft iSCSI
   Initiator login and Disk Management/NTFS use require an elevated machine and
   were not reproduced on this host; a user-reported field run on 2026-12-19
   supplied `service.log` + diagnostics and reports them working (see

@@ -574,6 +574,11 @@ Field-run notes (2026-12-19 user run, from the supplied log/diagnostics):
 
 Verified on this Windows host (2026-12-19):
 
+> Note: this section records the iSCSI-pass verification with its build. The
+> later HDP-hardening pass raised the workspace total to **313 tests** (`hdp`
+> 71) and rebuilt the service binary to 2,845,184 bytes; iSCSI-specific results
+> below are unchanged.
+
 - `cargo fmt --all -- --check`: clean (rerun after the last code edit; docs-only
   changes after that do not affect Rust formatting).
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean (rerun after

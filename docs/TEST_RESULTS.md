@@ -43,24 +43,29 @@ cargo build --workspace --release
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS (exit 0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) |
-| `cargo test --workspace` | PASS — **296 passed, 0 failed, 0 ignored** across 31 test binaries with tests (43 harness invocations including empty unit targets) and 18 doc-test suites (0 doc tests) |
+| `cargo test --workspace` | PASS — **313 passed, 0 failed, 0 ignored** across 31 test binaries with tests (43 harness invocations including empty unit targets) and 18 doc-test suites (0 doc tests) |
 | `cargo build --workspace --release` | PASS (exit 0) |
 
 Logs from the run are kept in the session temp directory as
 `cargo-test-workspace.log` and `cargo-build-release.log`.
 
-Release artifacts (`target/release/`, built 2026-12-19 13:30 local):
+Release artifacts (`target/release/`, 2026-12-19; service rebuilt 16:20 local
+after the HDP pass, desktop binary 13:30 unchanged):
 
 | Binary | Size (bytes) |
 | --- | ---: |
-| `hyperdrive-service.exe` | 2,840,576 |
+| `hyperdrive-service.exe` | 2,845,184 |
 | `hyperdrive-desktop.exe` | 7,499,776 |
 
-## 3. Rust test breakdown (296 passed)
+These local binaries are unsigned and have not been published; the assets on
+release `v0.1.0-test.1` (id `489124813`, prerelease, tag `e5734c9`) predate the
+HDP hardening commit.
+
+## 3. Rust test breakdown (313 passed)
 
 | Crate | Test target(s) | Tests |
 | --- | --- | ---: |
-| `protocol/hdp` | unit 5, `malformed` 8, `protocol` 7, `session` 33, `vectors` 1 | 54 |
+| `protocol/hdp` | unit 7, `malformed` 8, `protocol` 7, `session` 48, `vectors` 1 | 71 |
 | `android/jni` | `host` | 4 |
 | `android/storage-engine` | unit 3, `service` 4, `store` 32 | 39 |
 | `android/transport` | `transport` (loopback) | 3 |
@@ -79,7 +84,7 @@ Release artifacts (`target/release/`, built 2026-12-19 13:30 local):
 | `shared/secure-transport` | `transport` | 11 |
 | `shared/hdp-io` | `io` | 2 |
 | `shared/windows-abi` | unit | 8 |
-| **Total** | | **296** |
+| **Total** | | **313** |
 
 ### 3.1 Coverage added in the 2026-12-19 loopback iSCSI pass
 
@@ -166,6 +171,22 @@ Release artifacts (`target/release/`, built 2026-12-19 13:30 local):
 The `windows/service` legacy `Service` API and `windows/service/tests/service.rs`
 were intentionally left unchanged; all previous tests still pass.
 
+### 3.3 Coverage added in the 2026-12-19 HDP hardening pass
+
+- **`hdp` session tests (48; +15):** handshake `ERROR` in `HELLO_SENT` emits
+  `HandshakeRejected`; wrong handshake error request ID fails; SESSION_OPEN
+  error emits `OpenRejected`; AUTH challenge wrong request ID fails; AUTH
+  feature bits rejected in configuration; zero/overflow sequences fail and
+  clear pending; wrong session ID rejected before sequence; terminal sessions
+  reject frames; reassembled request/response above negotiated max rejected;
+  `SESSION_RESET` in `ACTIVE` rejected; transient `TIMEOUT`/`TRANSPORT_ERROR`
+  errors are not cached and read/write retries execute again; response-flagged
+  `DISCONNECT`/`ERROR` rejected by server and client.
+- **`hdp` unit tests (7; +2):** TLS exporter label vs transcript domain
+  separation test plus unit coverage in `server.rs`.
+- **Translator:** `HandshakeRejected` is mapped to `SessionUnavailable` (existing
+  8 translator tests pass).
+
 ## 4. Smoke tests and script checks on this host
 
 | Check | Result |
@@ -181,7 +202,11 @@ were intentionally left unchanged; all previous tests still pass.
 | Driver host-side state-machine harness | PASS — the same three `.c` files compiled with MSVC against stub Storport primitives and exercised **327 checks, 0 failures**: DriverEntry flags, version/config/state IOCTL framing, 64-slot FIFO queue and delivery states, concurrent delivery rejection, write payload copy, cancel/abort/reset handling, completion matching and stale acks, and service-IRP completion paths. Host simulation only; Storport concurrency and real hardware/VM behaviour are unverified. |
 
 After the smokes, temporary data directories were removed, no `hyperdrive*`
-process remained running, and `dev-data/` was not touched.
+process remained running, and `dev-data/` was not touched. The service/desktop
+smoke rows above used the earlier 2,840,576-byte service build; the HDP
+hardening rebuild (2,845,184 bytes) passed fmt/clippy/workspace tests and
+`cargo build --release`, but the console/launch smokes were not repeated on the
+rebuilt binary.
 
 ## 5. What this does NOT prove
 

@@ -26,7 +26,7 @@ pub const AUTH_FEATURE_MASK: u32 = FEATURE_AUTH_PAIRING_HMAC_SHA256 | FEATURE_AU
 pub const AUTH_TLS_EXPORTER_LABEL: &[u8] = b"HDX-HDP-AUTH-TLS-EXPORTER-V1";
 
 const AUTH_DOMAIN_PAIRING_HMAC_SHA256: &[u8] = b"HDX-HDP-AUTH-PAIRING-HMAC-SHA256-V1";
-const AUTH_DOMAIN_TLS_EXPORTER: &[u8] = b"HDX-HDP-AUTH-TLS-EXPORTER-V1";
+const AUTH_DOMAIN_TLS_EXPORTER: &[u8] = b"HDX-HDP-AUTH-TLS-EXPORTER-TRANSCRIPT-V1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AuthKey([u8; 32]);
@@ -239,4 +239,16 @@ pub(crate) fn client_auth_key(auth: &ClientAuth) -> &[u8; 32] {
 
 pub(crate) fn server_auth_key(auth: &ServerAuth) -> &[u8; 32] {
     auth.key().as_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tls_exporter_domain_is_separated_from_exporter_label() {
+        assert_ne!(AUTH_DOMAIN_TLS_EXPORTER, AUTH_TLS_EXPORTER_LABEL);
+        assert_ne!(AUTH_DOMAIN_TLS_EXPORTER, AUTH_DOMAIN_PAIRING_HMAC_SHA256);
+        assert_ne!(AUTH_DOMAIN_PAIRING_HMAC_SHA256, AUTH_TLS_EXPORTER_LABEL);
+    }
 }

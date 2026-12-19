@@ -9,7 +9,7 @@ use crate::payload::{
     SESSION_FLAG_ALLOW_TRIM, SESSION_FLAG_READ_ONLY, SESSION_FLAG_RECOVERY, STATUS_OK,
 };
 use crate::session::auth::{
-    auth_feature, auth_transcript, server_auth_key, verify_proof, AuthTranscript,
+    auth_feature, auth_transcript, server_auth_key, verify_proof, AuthTranscript, AUTH_FEATURE_MASK,
 };
 use crate::session::fragment::{FragmentOutcome, FragmentReassembler};
 use crate::session::{
@@ -111,6 +111,11 @@ impl ServerConfig {
         if self.allow_trim && self.force_read_only {
             return Err(SessionError::InvalidConfiguration(
                 "a read-only session cannot allow TRIM",
+            ));
+        }
+        if self.server_features & AUTH_FEATURE_MASK != 0 {
+            return Err(SessionError::InvalidConfiguration(
+                "server_features must not set AUTH bits; enable AUTH with with_auth",
             ));
         }
         self.timeouts.validate()?;
@@ -411,10 +416,6 @@ impl ServerSession {
     /// Frame decoding/CRC validation happens before this call.
     pub fn on_frame(&mut self, frame: Frame, now_ms: u64) -> Result<ServerOutput, SessionError> {
         let mut output = ServerOutput::default();
-        if let Some(anomaly) = observe_sequence(&mut self.expected_sequence, frame.header.sequence)?
-        {
-            output.push_event(ServerEvent::SequenceAnomaly(anomaly));
-        }
         if self.state.is_terminal() {
             if self.state == SessionState::Closed
                 && self.try_replay_closed(&frame, now_ms, &mut output)?
@@ -427,6 +428,18 @@ impl ServerSession {
             self.fail();
             return Err(error);
         }
+        if let Err(error) = self.require_frame_session_id(&frame) {
+            self.fail();
+            return Err(error);
+        }
+        match observe_sequence(&mut self.expected_sequence, frame.header.sequence) {
+            Ok(Some(anomaly)) => output.push_event(ServerEvent::SequenceAnomaly(anomaly)),
+            Ok(None) => {}
+            Err(error) => {
+                self.fail();
+                return Err(error);
+            }
+        }
         for request_id in self.fragments.take_expired(now_ms) {
             output.push_event(ServerEvent::FragmentTimedOut { request_id });
         }
@@ -438,7 +451,9 @@ impl ServerSession {
                 return Err(error);
             }
         };
-        let result = self.dispatch(frame, reassembled, now_ms, &mut output);
+        let result = self
+            .validate_logical_payload(&frame, reassembled)
+            .and_then(|()| self.dispatch(frame, now_ms, &mut output));
         if result.is_err() {
             self.fail();
         }
@@ -634,7 +649,7 @@ impl ServerSession {
             fingerprint: pending.fingerprint,
         };
         self.pending.remove(&request_id);
-        let policy = if matches!(code, codes::BUSY | codes::NOT_READY) {
+        let policy = if crate::payload::is_transient_error(code) {
             CachePolicy::Skip
         } else if pending.request.message_type() == MessageType::BlockWrite {
             CachePolicy::Store
@@ -651,15 +666,43 @@ impl ServerSession {
         Ok(output)
     }
 
-    fn validate_frame_payload(&self, frame: &Frame) -> Result<(), SessionError> {
+    fn effective_max_payload(&self) -> u32 {
         if let Some(limits) = self.limits {
-            if frame.payload.len() > limits.max_payload as usize {
-                return Err(SessionError::LimitExceeded {
-                    field: "frame payload",
-                    value: frame.payload.len() as u64,
-                    max: u64::from(limits.max_payload),
-                });
-            }
+            limits.max_payload
+        } else if self.negotiated_max_payload != 0 {
+            self.negotiated_max_payload
+        } else {
+            self.config.offered_max_payload
+        }
+    }
+
+    fn validate_frame_payload(&self, frame: &Frame) -> Result<(), SessionError> {
+        let max = self.effective_max_payload();
+        if frame.payload.len() > max as usize {
+            return Err(SessionError::LimitExceeded {
+                field: "frame payload",
+                value: frame.payload.len() as u64,
+                max: u64::from(max),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_logical_payload(
+        &self,
+        frame: &Frame,
+        reassembled: bool,
+    ) -> Result<(), SessionError> {
+        if !reassembled {
+            return Ok(());
+        }
+        let max = self.effective_max_payload();
+        if frame.payload.len() > max as usize {
+            return Err(SessionError::LimitExceeded {
+                field: "logical payload",
+                value: frame.payload.len() as u64,
+                max: u64::from(max),
+            });
         }
         Ok(())
     }
@@ -667,7 +710,6 @@ impl ServerSession {
     fn dispatch(
         &mut self,
         frame: Frame,
-        reassembled: bool,
         now_ms: u64,
         output: &mut ServerOutput,
     ) -> Result<(), SessionError> {
@@ -676,23 +718,26 @@ impl ServerSession {
             MessageType::Hello => self.handle_hello(frame, now_ms, output),
             MessageType::AuthResponse => self.handle_auth_response(frame, now_ms, output),
             MessageType::SessionOpen => self.handle_session_open(frame, now_ms, output),
-            MessageType::Disconnect => self.handle_disconnect(frame, output),
-            MessageType::Error => self.handle_client_error(frame, output),
             _ if frame.header.flags.is_response() => Err(SessionError::UnexpectedMessage {
                 expected: MessageType::Heartbeat,
                 actual: message,
             }),
+            MessageType::Disconnect => self.handle_disconnect(frame, output),
+            MessageType::Error => self.handle_client_error(frame, output),
             _ if self.state == SessionState::Suspended => {
                 if message != MessageType::SessionReset {
                     return Err(self.invalid_state("accept a request"));
                 }
                 self.require_frame_session_id(&frame)?;
-                self.handle_request(frame, reassembled, now_ms, output)
+                self.handle_request(frame, now_ms, output)
             }
             _ => {
                 self.require_active("accept a request")?;
                 self.require_frame_session_id(&frame)?;
-                self.handle_request(frame, reassembled, now_ms, output)
+                if message == MessageType::SessionReset {
+                    return Err(self.invalid_state("accept SESSION_RESET outside SUSPENDED"));
+                }
+                self.handle_request(frame, now_ms, output)
             }
         }
     }
@@ -751,6 +796,25 @@ impl ServerSession {
             features: hello.features,
             offered_max_payload: hello.max_payload,
         });
+        if let Some(auth) = self.auth {
+            if self.client_features & auth_feature(auth.method()) == 0 {
+                let error = error_payload(
+                    codes::UNAUTHENTICATED,
+                    0,
+                    0,
+                    "client did not advertise the configured AUTH method",
+                );
+                let payload = error.encode()?;
+                let frame =
+                    self.next_frame(MessageType::Error, Flags::RESPONSE, request_id, 0, payload)?;
+                output.frames.push(frame);
+                self.fail();
+                output.push_event(ServerEvent::AuthFailed {
+                    reason: "client did not advertise the configured AUTH method",
+                });
+                return Ok(());
+            }
+        }
 
         let status = if hello.max_version < 1 || hello.min_version > 1 {
             HELLO_STATUS_UNSUPPORTED_VERSION
@@ -850,6 +914,13 @@ impl ServerSession {
             return Err(self.invalid_state("accept AUTH_RESPONSE"));
         };
         let response = AuthResponse::decode(&frame.payload)?;
+        if self.client_features & auth_feature(auth.method()) == 0 {
+            return self.reject_auth(
+                request_id,
+                "client did not advertise the configured AUTH method",
+                output,
+            );
+        }
         if response.method != auth.method() {
             return self.reject_auth(request_id, "AUTH method mismatch", output);
         }
@@ -920,7 +991,12 @@ impl ServerSession {
         }
         let fingerprint = payload_fingerprint(MessageType::SessionOpen, &frame.payload);
         if self.state == SessionState::AuthSent {
-            self.send_auth_challenge(request_id, output)?;
+            let hello_request_id = self
+                .hello_record
+                .as_ref()
+                .map(|record| record.request_id)
+                .ok_or_else(|| self.invalid_state("accept SESSION_OPEN"))?;
+            self.send_auth_challenge(hello_request_id, output)?;
             self.last_activity_ms = Some(now_ms);
             return Ok(());
         }
@@ -1039,7 +1115,6 @@ impl ServerSession {
     fn handle_request(
         &mut self,
         frame: Frame,
-        reassembled: bool,
         now_ms: u64,
         output: &mut ServerOutput,
     ) -> Result<(), SessionError> {
@@ -1050,13 +1125,6 @@ impl ServerSession {
         let limits = self
             .limits
             .ok_or_else(|| self.invalid_state("accept a request"))?;
-        if !reassembled && frame.payload.len() > limits.max_payload as usize {
-            return Err(SessionError::LimitExceeded {
-                field: "request payload",
-                value: frame.payload.len() as u64,
-                max: u64::from(limits.max_payload),
-            });
-        }
         self.last_activity_ms = Some(now_ms);
         let request_type = frame.header.message_type;
         let fingerprint = payload_fingerprint(request_type, &frame.payload);
@@ -1449,6 +1517,9 @@ impl ServerSession {
         now_ms: u64,
         output: &mut ServerOutput,
     ) -> Result<(), SessionError> {
+        if self.state != SessionState::Suspended {
+            return Err(self.invalid_state("accept SESSION_RESET outside SUSPENDED"));
+        }
         let reset = SessionReset::decode(&frame.payload)?;
         if !self.pending.is_empty() {
             self.abandon_pending(output);
@@ -2003,44 +2074,20 @@ impl ServerSession {
         payload: Vec<u8>,
         max_payload: u32,
     ) -> Result<Vec<Frame>, SessionError> {
-        if payload.len() > MAX_PAYLOAD_LEN as usize {
+        if payload.len() > max_payload as usize {
             return Err(SessionError::LimitExceeded {
                 field: "logical payload",
                 value: payload.len() as u64,
-                max: u64::from(MAX_PAYLOAD_LEN),
+                max: u64::from(max_payload),
             });
         }
-        let chunk_size = max_payload as usize;
-        if payload.is_empty() || payload.len() <= chunk_size {
-            return Ok(vec![self.next_frame(
-                message_type,
-                flags,
-                request_id,
-                session_id,
-                payload,
-            )?]);
-        }
-        let total = payload.len();
-        let mut frames = Vec::new();
-        let mut offset = 0_usize;
-        while offset < total {
-            let end = offset.saturating_add(chunk_size).min(total);
-            let is_last = end == total;
-            let fragment_flags = if is_last {
-                flags
-            } else {
-                flags | Flags::PARTIAL
-            };
-            frames.push(self.next_frame(
-                message_type,
-                fragment_flags,
-                request_id,
-                session_id,
-                payload[offset..end].to_vec(),
-            )?);
-            offset = end;
-        }
-        Ok(frames)
+        Ok(vec![self.next_frame(
+            message_type,
+            flags,
+            request_id,
+            session_id,
+            payload,
+        )?])
     }
 
     fn next_frame(
@@ -2152,5 +2199,40 @@ fn decode_server_request(
             expected: MessageType::BlockRead,
             actual: message_type,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_response_without_advertised_auth_feature_is_rejected() {
+        let mut session = ServerSession::new(ServerConfig::default(), [0x22; 16], 0x1234)
+            .expect("server config")
+            .with_auth(ServerAuth::pairing_hmac([0x33; 32], [0x44; 32]));
+        // Defense in depth: even if a session reached AUTH_SENT without the
+        // client advertising the configured method, AUTH_RESPONSE is rejected.
+        session.state = SessionState::AuthSent;
+        session.client_features = 0;
+        let payload = AuthResponse {
+            method: crate::payload::AUTH_METHOD_PAIRING_HMAC_SHA256,
+            proof: [0x55; 32],
+        }
+        .encode()
+        .expect("auth response payload");
+        let frame =
+            Frame::new(MessageType::AuthResponse, Flags::REQUEST, 2, 0, 1, payload).expect("frame");
+        let output = session.on_frame(frame, 0).expect("rejected auth");
+        assert!(output.frames.iter().any(|frame| {
+            frame.header.message_type == MessageType::Error
+                && ErrorPayload::decode(&frame.payload)
+                    .is_ok_and(|error| error.code == codes::UNAUTHENTICATED)
+        }));
+        assert!(output
+            .events
+            .iter()
+            .any(|event| matches!(event, ServerEvent::AuthFailed { .. })));
+        assert_eq!(session.state(), SessionState::Failed);
     }
 }

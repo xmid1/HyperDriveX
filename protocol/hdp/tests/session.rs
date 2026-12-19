@@ -1,13 +1,17 @@
 use hdp::payload::{
-    codes, BlockReadResponse, BlockWriteResponse, Capacity, DeviceInfoResponse,
+    codes, severity, BlockReadResponse, BlockWriteResponse, Capacity, DeviceInfoResponse,
     SESSION_FLAG_ALLOW_TRIM,
 };
 use hdp::session::{
     ClientAuth, ClientConfig, ClientEvent, ClientSession, ResponsePayload, ServerAuth,
-    ServerConfig, ServerEvent, ServerRequest, ServerSession, SessionState, SuspendReason, Timeouts,
-    FEATURE_AUTH_PAIRING_HMAC_SHA256, FEATURE_AUTH_TLS_EXPORTER, FRAGMENT_TIMEOUT_MS,
+    ServerConfig, ServerEvent, ServerRequest, ServerSession, SessionError, SessionState,
+    SuspendReason, Timeouts, FEATURE_AUTH_PAIRING_HMAC_SHA256, FEATURE_AUTH_TLS_EXPORTER,
+    FRAGMENT_TIMEOUT_MS,
 };
-use hdp::{Flags, Frame, MessageType, MAX_PAYLOAD_LEN};
+use hdp::{
+    Disconnect, ErrorPayload, Flags, Frame, MessageType, ProtocolError, SessionReset,
+    MAX_PAYLOAD_LEN,
+};
 
 const SESSION_ID: u64 = 0x1234_5678_9abc_def0;
 
@@ -911,7 +915,7 @@ fn fragmented_response_is_reassembled_by_client() {
     assert_eq!(parsed, ServerRequest::DeviceInfo);
 
     let long = "x".repeat(128);
-    let response = server
+    let oversized = server
         .respond(
             request_id,
             ResponsePayload::DeviceInfo(DeviceInfoResponse {
@@ -928,26 +932,58 @@ fn fragmented_response_is_reassembled_by_client() {
             }),
             1101,
         )
-        .expect("respond");
-    assert_eq!(response.frames.len(), 2);
-    assert_eq!(
-        response.frames[0].header.flags,
-        Flags::RESPONSE | Flags::PARTIAL
-    );
-    assert_eq!(response.frames[0].payload.len(), 540);
-    assert_eq!(response.frames[1].header.flags, Flags::RESPONSE);
-    assert!(response.frames[1].payload.len() < 540);
-    for frame in &response.frames {
-        assert_eq!(frame.header.request_id, request_id);
-        assert_eq!(frame.header.session_id, client.session_id());
+        .expect_err("server must not fragment oversized responses");
+    assert!(matches!(
+        oversized,
+        hdp::session::SessionError::LimitExceeded {
+            field: "logical payload",
+            max: 540,
+            ..
+        }
+    ));
+    assert_eq!(server.pending_len(), 1);
+
+    let encoded = DeviceInfoResponse {
+        info_version: 1,
+        block_size: 512,
+        total_blocks: 1024,
+        max_request_blocks: 1,
+        capabilities: 0,
+        read_only: false,
+        vendor: "HyperDrive".to_owned(),
+        model: "Test".to_owned(),
+        serial: "0001".to_owned(),
+        firmware: "1.0".to_owned(),
     }
+    .encode()
+    .expect("device info payload");
+    assert!(encoded.len() <= 540);
+    let split = encoded.len() / 2;
+    let first_fragment = Frame::new(
+        MessageType::DeviceInfoResponse,
+        Flags::RESPONSE | Flags::PARTIAL,
+        request_id,
+        SESSION_ID,
+        3,
+        encoded[..split].to_vec(),
+    )
+    .expect("first fragment");
+    let final_fragment = Frame::new(
+        MessageType::DeviceInfoResponse,
+        Flags::RESPONSE,
+        request_id,
+        SESSION_ID,
+        4,
+        encoded[split..].to_vec(),
+    )
+    .expect("final fragment");
 
     let first = client
-        .on_frame(response.frames[0].clone(), 1102)
+        .on_frame(first_fragment, 1102)
         .expect("first fragment");
     assert!(first.events.is_empty());
     let second = client
-        .on_frame(response.frames[1].clone(), 1103)
+        .on_frame(final_fragment, 1103)
         .expect("final fragment");
     assert!(second.events.iter().any(|event| matches!(
         event,
@@ -1009,10 +1045,10 @@ fn mismatched_fragment_metadata_fails_the_session() {
     assert!(server.on_frame(first, 1201).is_ok());
 
     let mismatched = Frame::new(
-        MessageType::BlockWrite,
+        MessageType::BlockRead,
         Flags::REQUEST,
         request.request_id,
-        client.session_id() + 1,
+        client.session_id(),
         first_sequence + 1,
         payload[100..].to_vec(),
     )
@@ -1137,14 +1173,25 @@ fn auth_required_by_server_fails_client_without_auth() {
         .with_auth(ServerAuth::pairing_hmac([0x33; 32], [0x44; 32]));
     let hello = client.start([0x11; 16], 0).expect("start");
     let hello_out = server.on_frame(hello.frames[0].clone(), 0).expect("hello");
-    assert_eq!(hello_out.frames.len(), 2);
-    let client_out = client
-        .on_frame(hello_out.frames[0].clone(), 0)
-        .expect("hello ack");
-    assert!(client_out
+    assert_eq!(hello_out.frames.len(), 1);
+    assert_eq!(hello_out.frames[0].header.message_type, MessageType::Error);
+    assert_eq!(hello_out.frames[0].header.session_id, 0);
+    assert!(hello_out
         .events
         .iter()
-        .any(|event| matches!(event, ClientEvent::AuthFailed { .. })));
+        .any(|event| matches!(event, ServerEvent::HelloReceived { .. })));
+    assert!(hello_out
+        .events
+        .iter()
+        .any(|event| matches!(event, ServerEvent::AuthFailed { .. })));
+    assert_eq!(server.state(), SessionState::Failed);
+    let client_out = client
+        .on_frame(hello_out.frames[0].clone(), 0)
+        .expect("hello error");
+    assert!(client_out.events.iter().any(|event| matches!(
+        event,
+        ClientEvent::HandshakeRejected { error } if error.code == codes::UNAUTHENTICATED
+    )));
     assert_eq!(client.state(), SessionState::Failed);
     assert!(client_out.frames.is_empty());
 }
@@ -1159,13 +1206,20 @@ fn auth_method_mismatch_is_rejected() {
         .with_auth(ServerAuth::tls_exporter([0x33; 32], [0x44; 32]));
     let hello = client.start([0x11; 16], 0).expect("start");
     let hello_out = server.on_frame(hello.frames[0].clone(), 0).expect("hello");
-    let client_out = client
-        .on_frame(hello_out.frames[0].clone(), 0)
-        .expect("hello ack");
-    assert!(client_out
+    assert_eq!(hello_out.frames.len(), 1);
+    assert_eq!(hello_out.frames[0].header.message_type, MessageType::Error);
+    assert!(hello_out
         .events
         .iter()
-        .any(|event| matches!(event, ClientEvent::AuthFailed { .. })));
+        .any(|event| matches!(event, ServerEvent::AuthFailed { .. })));
+    assert_eq!(server.state(), SessionState::Failed);
+    let client_out = client
+        .on_frame(hello_out.frames[0].clone(), 0)
+        .expect("hello error");
+    assert!(client_out.events.iter().any(|event| matches!(
+        event,
+        ClientEvent::HandshakeRejected { error } if error.code == codes::UNAUTHENTICATED
+    )));
     assert_eq!(client.state(), SessionState::Failed);
 }
 
@@ -1187,6 +1241,10 @@ fn auth_challenge_replay_resends_proof_and_session_open() {
         .on_frame(challenge.clone(), 0)
         .expect("first challenge");
     assert_eq!(first.frames.len(), 2);
+    assert_eq!(first.frames[0].header.flags, Flags::REQUEST);
+    assert_eq!(first.frames[1].header.flags, Flags::REQUEST);
+    let auth_request_id = first.frames[0].header.request_id;
+    let open_request_id = first.frames[1].header.request_id;
     let replay = client.on_frame(challenge, 0).expect("replayed challenge");
     assert_eq!(replay.frames.len(), 2);
     assert_eq!(
@@ -1197,6 +1255,19 @@ fn auth_challenge_replay_resends_proof_and_session_open() {
         replay.frames[1].header.message_type,
         MessageType::SessionOpen
     );
+    assert_eq!(replay.frames[0].header.request_id, auth_request_id);
+    assert_eq!(replay.frames[1].header.request_id, open_request_id);
+    assert_eq!(
+        replay.frames[0].header.flags,
+        Flags::REQUEST | Flags::RETRANSMIT
+    );
+    assert_eq!(
+        replay.frames[1].header.flags,
+        Flags::REQUEST | Flags::RETRANSMIT
+    );
+    assert_eq!(replay.frames[0].payload, first.frames[0].payload);
+    assert_eq!(replay.frames[1].payload, first.frames[1].payload);
+    assert!(replay.frames[0].header.sequence > first.frames[1].header.sequence);
     let auth_out = server
         .on_frame(replay.frames[0].clone(), 0)
         .expect("replayed auth response");
@@ -1497,4 +1568,681 @@ fn auth_response_timeout_closes_server() {
         timed_out.frames[0].header.message_type,
         MessageType::Disconnect
     );
+}
+
+fn error_payload_for_test(code: u32) -> ErrorPayload {
+    ErrorPayload {
+        code,
+        severity: severity::RECOVERABLE,
+        retry_after_ms: 0,
+        detail: 0,
+        message: "handshake failed".to_owned(),
+    }
+}
+
+#[test]
+fn handshake_error_in_hello_sent_emits_handshake_rejected() {
+    let mut client = ClientSession::new(client_config()).expect("client config");
+    let hello = client.start([0x11; 16], 0).expect("start");
+    let hello_request_id = hello.frames[0].header.request_id;
+    let error = error_payload_for_test(codes::INVALID_REQUEST);
+    let frame = Frame::new(
+        MessageType::Error,
+        Flags::RESPONSE,
+        hello_request_id,
+        0,
+        1,
+        error.encode().expect("error payload"),
+    )
+    .expect("error frame");
+    let output = client.on_frame(frame, 1).expect("handshake error");
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        ClientEvent::HandshakeRejected { error } if error.code == codes::INVALID_REQUEST
+    )));
+    assert!(output.frames.is_empty());
+    assert_eq!(client.state(), SessionState::Failed);
+}
+
+#[test]
+fn handshake_error_with_wrong_request_id_fails_client() {
+    let mut client = ClientSession::new(client_config()).expect("client config");
+    let hello = client.start([0x11; 16], 0).expect("start");
+    let hello_request_id = hello.frames[0].header.request_id;
+    let error = error_payload_for_test(codes::INVALID_REQUEST);
+    let frame = Frame::new(
+        MessageType::Error,
+        Flags::RESPONSE,
+        hello_request_id + 1,
+        0,
+        1,
+        error.encode().expect("error payload"),
+    )
+    .expect("error frame");
+    let err = client
+        .on_frame(frame, 1)
+        .expect_err("mismatched handshake error request ID");
+    assert!(matches!(
+        err,
+        SessionError::UnexpectedRequestId { expected, actual }
+            if expected == hello_request_id && actual == hello_request_id + 1
+    ));
+    assert_eq!(client.state(), SessionState::Failed);
+}
+
+#[test]
+fn session_open_error_emits_open_rejected() {
+    let mut client = ClientSession::new(client_config()).expect("client config");
+    let hello = client.start([0x11; 16], 0).expect("start");
+    let mut server =
+        ServerSession::new(ServerConfig::default(), [0x22; 16], SESSION_ID).expect("server config");
+    let hello_out = server.on_frame(hello.frames[0].clone(), 0).expect("hello");
+    let open = client
+        .on_frame(hello_out.frames[0].clone(), 0)
+        .expect("hello ack");
+    let open_request_id = open.frames[0].header.request_id;
+    let error = error_payload_for_test(codes::INVALID_REQUEST);
+    let rejected = Frame::new(
+        MessageType::Error,
+        Flags::RESPONSE,
+        open_request_id,
+        0,
+        2,
+        error.encode().expect("error payload"),
+    )
+    .expect("open error frame");
+    let output = client.on_frame(rejected, 1).expect("open rejected");
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        ClientEvent::OpenRejected { status } if *status == codes::INVALID_REQUEST
+    )));
+    assert_eq!(client.state(), SessionState::Failed);
+}
+
+#[test]
+fn auth_challenge_with_wrong_request_id_fails_client() {
+    let mut client = ClientSession::new(client_config())
+        .expect("client config")
+        .with_auth(ClientAuth::pairing_hmac([0x33; 32]));
+    let mut server = ServerSession::new(ServerConfig::default(), [0x22; 16], SESSION_ID)
+        .expect("server config")
+        .with_auth(ServerAuth::pairing_hmac([0x33; 32], [0x44; 32]));
+    let hello = client.start([0x11; 16], 0).expect("start");
+    let hello_out = server.on_frame(hello.frames[0].clone(), 0).expect("hello");
+    let _ = client
+        .on_frame(hello_out.frames[0].clone(), 0)
+        .expect("hello ack");
+    assert_eq!(client.state(), SessionState::AuthPending);
+    let challenge = hello_out.frames[1].clone();
+    let expected_request_id = challenge.header.request_id;
+    let wrong_request_id = expected_request_id + 1;
+    let wrong = Frame::new(
+        MessageType::AuthChallenge,
+        Flags::RESPONSE,
+        wrong_request_id,
+        0,
+        challenge.header.sequence,
+        challenge.payload,
+    )
+    .expect("wrong challenge frame");
+    let err = client
+        .on_frame(wrong, 0)
+        .expect_err("mismatched challenge request ID");
+    assert!(matches!(
+        err,
+        SessionError::UnexpectedRequestId { expected, actual }
+            if expected == expected_request_id && actual == wrong_request_id
+    ));
+    assert_eq!(client.state(), SessionState::Failed);
+}
+
+#[test]
+fn config_rejects_auth_feature_bits() {
+    for bits in [
+        FEATURE_AUTH_PAIRING_HMAC_SHA256,
+        FEATURE_AUTH_TLS_EXPORTER,
+        FEATURE_AUTH_PAIRING_HMAC_SHA256 | FEATURE_AUTH_TLS_EXPORTER,
+    ] {
+        let err = ClientSession::new(ClientConfig {
+            features: bits,
+            ..client_config()
+        })
+        .expect_err("client AUTH bits must be rejected");
+        assert!(matches!(err, SessionError::InvalidConfiguration(_)));
+
+        let err = ServerSession::new(
+            ServerConfig {
+                server_features: bits,
+                ..ServerConfig::default()
+            },
+            [0x22; 16],
+            SESSION_ID,
+        )
+        .expect_err("server AUTH bits must be rejected");
+        assert!(matches!(err, SessionError::InvalidConfiguration(_)));
+    }
+
+    // Unrelated feature bits remain configurable and AUTH still works via
+    // with_auth without setting them in the configuration.
+    let client = ClientSession::new(ClientConfig {
+        features: 0x8000_0000,
+        ..client_config()
+    })
+    .expect("non-AUTH client feature bits accepted");
+    let server = ServerSession::new(
+        ServerConfig {
+            server_features: 0x8000_0000,
+            ..ServerConfig::default()
+        },
+        [0x22; 16],
+        SESSION_ID,
+    )
+    .expect("non-AUTH server feature bits accepted");
+    assert_eq!(client.state(), SessionState::New);
+    assert_eq!(server.state(), SessionState::New);
+}
+
+#[test]
+fn zero_and_overflow_sequences_fail_sessions_and_clear_pending() {
+    let (mut client, _server) = default_pair();
+    let _pending = client
+        .begin_write(0, 1, 0, vec![0x11; 4096], 100)
+        .expect("write");
+    assert_eq!(client.pending_len(), 1);
+    let zero = Frame::new(
+        MessageType::Heartbeat,
+        Flags::REQUEST,
+        1,
+        SESSION_ID,
+        0,
+        Vec::new(),
+    )
+    .expect("zero sequence frame");
+    let err = client.on_frame(zero, 100).expect_err("zero sequence");
+    assert!(matches!(err, SessionError::ZeroSequence));
+    assert_eq!(client.state(), SessionState::Failed);
+    assert_eq!(client.pending_len(), 0);
+
+    let (mut client, _server) = default_pair();
+    let _pending = client
+        .begin_write(0, 1, 0, vec![0x22; 4096], 100)
+        .expect("write");
+    let overflow = Frame::new(
+        MessageType::Heartbeat,
+        Flags::REQUEST,
+        1,
+        SESSION_ID,
+        u64::MAX,
+        Vec::new(),
+    )
+    .expect("overflow sequence frame");
+    let err = client
+        .on_frame(overflow, 100)
+        .expect_err("sequence overflow");
+    assert!(matches!(err, SessionError::SequenceOverflow));
+    assert_eq!(client.state(), SessionState::Failed);
+    assert_eq!(client.pending_len(), 0);
+
+    let (mut client, mut server) = default_pair();
+    let read = client.begin_read(0, 1, 0, 100).expect("read");
+    server
+        .on_frame(read.frame, 100)
+        .expect("server read accepted");
+    assert_eq!(server.pending_len(), 1);
+    let zero = Frame::new(
+        MessageType::Heartbeat,
+        Flags::REQUEST,
+        9,
+        SESSION_ID,
+        0,
+        Vec::new(),
+    )
+    .expect("zero sequence frame");
+    let err = server
+        .on_frame(zero, 101)
+        .expect_err("server zero sequence");
+    assert!(matches!(err, SessionError::ZeroSequence));
+    assert_eq!(server.state(), SessionState::Failed);
+    assert_eq!(server.pending_len(), 0);
+
+    let (mut client, mut server) = default_pair();
+    let read = client.begin_read(0, 1, 0, 100).expect("read");
+    server
+        .on_frame(read.frame, 100)
+        .expect("server read accepted");
+    let overflow = Frame::new(
+        MessageType::Heartbeat,
+        Flags::REQUEST,
+        9,
+        SESSION_ID,
+        u64::MAX,
+        Vec::new(),
+    )
+    .expect("overflow sequence frame");
+    let err = server
+        .on_frame(overflow, 101)
+        .expect_err("server sequence overflow");
+    assert!(matches!(err, SessionError::SequenceOverflow));
+    assert_eq!(server.state(), SessionState::Failed);
+    assert_eq!(server.pending_len(), 0);
+}
+
+#[test]
+fn wrong_session_id_is_rejected_before_sequence_check() {
+    let (mut client, _server) = default_pair();
+    let request = client.begin_read(0, 1, 0, 100).expect("read");
+    let request_id = request.request_id;
+    let forged = Frame::new(
+        MessageType::BlockReadResponse,
+        Flags::RESPONSE,
+        request_id,
+        SESSION_ID + 1,
+        0,
+        Vec::new(),
+    )
+    .expect("forged response frame");
+    let err = client
+        .on_frame(forged, 100)
+        .expect_err("wrong response session ID");
+    assert!(matches!(
+        err,
+        SessionError::UnexpectedSessionId { expected, actual }
+            if expected == SESSION_ID && actual == SESSION_ID + 1
+    ));
+    assert_eq!(client.state(), SessionState::Failed);
+    assert_eq!(client.pending_len(), 0);
+
+    let (_client, mut server) = default_pair();
+    let forged = Frame::new(
+        MessageType::Heartbeat,
+        Flags::REQUEST,
+        9,
+        SESSION_ID + 1,
+        0,
+        Vec::new(),
+    )
+    .expect("forged request frame");
+    let err = server
+        .on_frame(forged, 100)
+        .expect_err("wrong request session ID");
+    assert!(matches!(
+        err,
+        SessionError::UnexpectedSessionId { expected, actual }
+            if expected == SESSION_ID && actual == SESSION_ID + 1
+    ));
+    assert_eq!(server.state(), SessionState::Failed);
+}
+
+#[test]
+fn terminal_sessions_reject_frames_with_invalid_state() {
+    let (mut client, _server) = default_pair();
+    client.disconnect(0, 100).expect("disconnect");
+    assert_eq!(client.state(), SessionState::Closed);
+    let frame = Frame::new(
+        MessageType::Heartbeat,
+        Flags::REQUEST,
+        1,
+        SESSION_ID,
+        3,
+        Vec::new(),
+    )
+    .expect("heartbeat frame");
+    let err = client.on_frame(frame, 101).expect_err("frame after close");
+    assert!(matches!(
+        err,
+        SessionError::InvalidState {
+            state: SessionState::Closed,
+            ..
+        }
+    ));
+
+    let (_client, mut server) = default_pair();
+    let forged = Frame::new(
+        MessageType::Heartbeat,
+        Flags::REQUEST,
+        9,
+        SESSION_ID + 1,
+        3,
+        Vec::new(),
+    )
+    .expect("forged request frame");
+    let _ = server
+        .on_frame(forged, 100)
+        .expect_err("wrong session ID fails server");
+    assert_eq!(server.state(), SessionState::Failed);
+    let frame = Frame::new(
+        MessageType::Heartbeat,
+        Flags::REQUEST,
+        1,
+        SESSION_ID,
+        3,
+        Vec::new(),
+    )
+    .expect("heartbeat frame");
+    let err = server
+        .on_frame(frame, 101)
+        .expect_err("frame after failure");
+    assert!(matches!(
+        err,
+        SessionError::InvalidState {
+            state: SessionState::Failed,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn reassembled_request_above_negotiated_max_is_rejected_by_server() {
+    let client_config = ClientConfig {
+        offered_max_payload: 540,
+        ..client_config()
+    };
+    let server_config = ServerConfig {
+        block_size: 512,
+        offered_max_payload: 540,
+        total_blocks: 1024,
+        max_request_blocks: 1,
+        ..ServerConfig::default()
+    };
+    let (_client, mut server) = open_pair(client_config, server_config);
+    let payload = vec![0x7a; 600];
+    let first = Frame::new(
+        MessageType::BlockWrite,
+        Flags::REQUEST | Flags::PARTIAL,
+        42,
+        SESSION_ID,
+        3,
+        payload[..300].to_vec(),
+    )
+    .expect("first fragment");
+    let final_fragment = Frame::new(
+        MessageType::BlockWrite,
+        Flags::REQUEST,
+        42,
+        SESSION_ID,
+        4,
+        payload[300..].to_vec(),
+    )
+    .expect("final fragment");
+    let out = server
+        .on_frame(first, 100)
+        .expect("first fragment accepted");
+    assert!(out.events.is_empty());
+    assert!(out.frames.is_empty());
+    let err = server
+        .on_frame(final_fragment, 101)
+        .expect_err("oversized reassembled request");
+    assert!(matches!(
+        err,
+        SessionError::LimitExceeded {
+            field: "logical payload",
+            value: 600,
+            max: 540
+        }
+    ));
+    assert_eq!(server.state(), SessionState::Failed);
+    assert_eq!(server.pending_len(), 0);
+}
+
+#[test]
+fn reassembled_response_above_negotiated_max_is_rejected_by_client() {
+    let client_config = ClientConfig {
+        offered_max_payload: 540,
+        ..client_config()
+    };
+    let server_config = ServerConfig {
+        block_size: 512,
+        offered_max_payload: 540,
+        total_blocks: 1024,
+        max_request_blocks: 1,
+        ..ServerConfig::default()
+    };
+    let (mut client, _server) = open_pair(client_config, server_config);
+    // The same 600-byte logical payload must not be reassembled just because
+    // it was split into valid-sized PARTIAL response fragments.
+    let payload = vec![0x5c; 600];
+    let first = Frame::new(
+        MessageType::DeviceInfoResponse,
+        Flags::RESPONSE | Flags::PARTIAL,
+        7,
+        SESSION_ID,
+        3,
+        payload[..300].to_vec(),
+    )
+    .expect("first fragment");
+    let final_fragment = Frame::new(
+        MessageType::DeviceInfoResponse,
+        Flags::RESPONSE,
+        7,
+        SESSION_ID,
+        4,
+        payload[300..].to_vec(),
+    )
+    .expect("final fragment");
+    let out = client
+        .on_frame(first, 100)
+        .expect("first fragment accepted");
+    assert!(out.events.is_empty());
+    assert!(out.frames.is_empty());
+    let err = client
+        .on_frame(final_fragment, 101)
+        .expect_err("oversized reassembled response");
+    assert!(matches!(
+        err,
+        SessionError::LimitExceeded {
+            field: "logical payload",
+            value: 600,
+            max: 540
+        }
+    ));
+    assert_eq!(client.state(), SessionState::Failed);
+}
+
+#[test]
+fn session_reset_in_active_state_is_rejected() {
+    let (_client, mut server) = default_pair();
+    let payload = SessionReset {
+        last_committed_sequence: 0,
+    }
+    .encode()
+    .expect("reset payload");
+    let frame = Frame::new(
+        MessageType::SessionReset,
+        Flags::REQUEST,
+        9,
+        SESSION_ID,
+        3,
+        payload,
+    )
+    .expect("reset frame");
+    let err = server
+        .on_frame(frame, 100)
+        .expect_err("SESSION_RESET must not be accepted in ACTIVE");
+    assert!(matches!(
+        err,
+        SessionError::InvalidState {
+            state: SessionState::Active,
+            action
+        } if action.contains("SESSION_RESET")
+    ));
+    assert_eq!(server.state(), SessionState::Failed);
+}
+
+#[test]
+fn transient_errors_are_not_cached_and_read_retries_execute_again() {
+    for code in [codes::TIMEOUT, codes::TRANSPORT_ERROR] {
+        let (mut client, mut server) = default_pair();
+        let read = client.begin_read(0, 1, 0, 100).expect("read");
+        let read_id = read.request_id;
+        let accepted = server
+            .on_frame(read.frame, 100)
+            .expect("server read accepted");
+        assert!(accepted.events.iter().any(|event| matches!(
+            event,
+            ServerEvent::Request { request_id, .. } if *request_id == read_id
+        )));
+        let error = server
+            .respond_error(read_id, code, 50, 0, "transient", 101)
+            .expect("transient error response");
+        assert_eq!(error.frames.len(), 1);
+        assert_eq!(server.dedup_cache_len(), 0);
+        assert_eq!(server.dedup_cache_bytes(), 0);
+
+        let client_out = client
+            .on_frame(error.frames[0].clone(), 101)
+            .expect("client error");
+        assert!(client_out.events.iter().any(|event| matches!(
+            event,
+            ClientEvent::Retrying { request_id, .. } if *request_id == read_id
+        )));
+        assert_eq!(client.pending_len(), 1);
+
+        let retry = client.poll(151).expect("retry poll");
+        assert_eq!(retry.frames.len(), 1);
+        let retried = server
+            .on_frame(retry.frames[0].clone(), 151)
+            .expect("retried read");
+        assert!(retried.events.iter().any(|event| matches!(
+            event,
+            ServerEvent::Request { request_id, .. } if *request_id == read_id
+        )));
+        assert!(!retried.events.iter().any(|event| matches!(
+            event,
+            ServerEvent::RequestRejected { request_id, .. } if *request_id == read_id
+        )));
+    }
+}
+
+#[test]
+fn transient_write_error_is_not_cached_and_retry_executes_again() {
+    let (mut client, mut server) = default_pair();
+    let write = client
+        .begin_write(0, 1, 0, vec![0x5a; 4096], 100)
+        .expect("write");
+    let write_id = write.request_id;
+    let accepted = server
+        .on_frame(write.frame, 100)
+        .expect("server write accepted");
+    assert!(accepted.events.iter().any(|event| matches!(
+        event,
+        ServerEvent::Request { request_id, .. } if *request_id == write_id
+    )));
+    let timeout = server
+        .respond_error(write_id, codes::TIMEOUT, 50, 0, "timeout", 101)
+        .expect("timeout response");
+    assert_eq!(server.dedup_cache_len(), 0);
+    let client_out = client
+        .on_frame(timeout.frames[0].clone(), 101)
+        .expect("client timeout");
+    assert!(client_out.events.iter().any(|event| matches!(
+        event,
+        ClientEvent::Retrying { request_id, .. } if *request_id == write_id
+    )));
+
+    let retry = client.poll(151).expect("retry poll");
+    assert_eq!(retry.frames.len(), 1);
+    let retried = server
+        .on_frame(retry.frames[0].clone(), 151)
+        .expect("retried write");
+    assert!(retried.events.iter().any(|event| matches!(
+        event,
+        ServerEvent::Request {
+            request_id,
+            request: ServerRequest::BlockWrite(_)
+        } if *request_id == write_id
+    )));
+    assert!(!retried.events.iter().any(|event| matches!(
+        event,
+        ServerEvent::RequestRejected { request_id, .. } if *request_id == write_id
+    )));
+
+    server
+        .respond(
+            write_id,
+            ResponsePayload::BlockWrite(BlockWriteResponse {
+                lba: 0,
+                block_count: 1,
+                status: 0,
+                journal_sequence: 1,
+            }),
+            152,
+        )
+        .expect("write completion");
+    assert_eq!(server.dedup_cache_len(), 1);
+}
+
+#[test]
+fn response_flagged_disconnect_and_error_are_rejected_by_server() {
+    let (_client, mut server) = default_pair();
+    let disconnect = Disconnect { reason: 0 }
+        .encode()
+        .expect("disconnect payload");
+    let frame = Frame::new(
+        MessageType::Disconnect,
+        Flags::RESPONSE,
+        9,
+        SESSION_ID,
+        3,
+        disconnect,
+    )
+    .expect("response-flagged disconnect");
+    let err = server
+        .on_frame(frame, 100)
+        .expect_err("response-flagged DISCONNECT");
+    assert!(matches!(
+        err,
+        SessionError::UnexpectedMessage {
+            expected: MessageType::Heartbeat,
+            actual: MessageType::Disconnect
+        }
+    ));
+    assert_eq!(server.state(), SessionState::Failed);
+
+    let (_client, mut server) = default_pair();
+    let error = error_payload_for_test(codes::INVALID_REQUEST);
+    let frame = Frame::new(
+        MessageType::Error,
+        Flags::RESPONSE,
+        9,
+        SESSION_ID,
+        3,
+        error.encode().expect("error payload"),
+    )
+    .expect("response-flagged error");
+    let err = server
+        .on_frame(frame, 100)
+        .expect_err("response-flagged client ERROR");
+    assert!(matches!(
+        err,
+        SessionError::UnexpectedMessage {
+            expected: MessageType::Heartbeat,
+            actual: MessageType::Error
+        }
+    ));
+    assert_eq!(server.state(), SessionState::Failed);
+}
+
+#[test]
+fn response_flagged_disconnect_is_rejected_by_client() {
+    let (mut client, _server) = default_pair();
+    let disconnect = Disconnect { reason: 0 }
+        .encode()
+        .expect("disconnect payload");
+    let frame = Frame::new(
+        MessageType::Disconnect,
+        Flags::RESPONSE,
+        9,
+        SESSION_ID,
+        3,
+        disconnect,
+    )
+    .expect("response-flagged disconnect");
+    let err = client
+        .on_frame(frame, 100)
+        .expect_err("response-flagged DISCONNECT at client");
+    assert!(matches!(
+        err,
+        SessionError::Protocol(ProtocolError::InvalidFlags(_))
+    ));
+    assert_eq!(client.state(), SessionState::Failed);
 }

@@ -1,10 +1,12 @@
 # HyperDrive Desktop (Windows)
 
 Status: **IMPLEMENTED on Windows; partially verified.** The Rust workspace
-builds on Windows and all 296 workspace tests pass on the Windows host (see
-`../docs/TEST_RESULTS.md`), including 61 tests for the in-house loopback iSCSI
-target and 27 for the service. Release binaries `hyperdrive-service.exe` and
-`hyperdrive-desktop.exe` were built and smoke-tested. The kernel driver package
+builds on Windows and all 313 workspace tests pass on the Windows host (see
+`../docs/TEST_RESULTS.md`), including 71 `hdp` tests, 61 tests for the in-house
+loopback iSCSI target and 27 for the service. Release binaries
+`hyperdrive-service.exe` and `hyperdrive-desktop.exe` were built and smoke-tested
+(the latest HDP-hardening rebuild of the service passed tests/release build;
+the console/iSCSI smokes were run on the earlier build). The kernel driver package
 and installer/SCM path remain unverified. The loopback iSCSI target is verified
 locally only with in-house loopback initiators; in a user field run on
 2026-12-19 (console-mode service, ADB forwarding to `127.0.0.1:41443`), the
@@ -175,10 +177,13 @@ core with the in-memory `Vault` and is kept for API/test compatibility
 ## Verified on this host
 
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
-  warnings`, `cargo test --workspace`: PASS (296 tests, including 61
+  warnings`, `cargo test --workspace`: PASS (313 tests, including 71 `hdp`, 61
   `hyperdrive-iscsi`, 27 service, 6 control-api, 11 desktop).
 - Release build of service and desktop: PASS (`hyperdrive-service.exe`
-  2,840,576 bytes; `hyperdrive-desktop.exe` 7,499,776 bytes).
+  2,845,184 bytes; `hyperdrive-desktop.exe` 7,499,776 bytes). The console/iSCSI
+  smoke rows below were run on the earlier 2,840,576-byte service build; the
+  HDP-hardening rebuild passed fmt/clippy/313 tests/release build and its smokes
+  were not repeated.
 - Service `--version`, `--help`, foreground `--console` smoke (ready banner,
   files created, clean stop), iSCSI console smoke (`--iscsi --iscsi-bind
   127.0.0.1:0`: listening banner printed, listener start/stop logged, exit 0,

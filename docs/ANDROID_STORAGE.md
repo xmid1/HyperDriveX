@@ -366,12 +366,13 @@ manifest declares:
   API levels.
 
 Current evidence: on the Windows host (2026-12-19) the Rust workspace passes
-**296 tests** (0 failed), including **51 Android Rust tests**: 39
+**313 tests** (0 failed), including **51 Android Rust tests**: 39
 `hyperdrive-storage` tests (unit 3 + service 4 + store 32, v1 plaintext plus
 format-v2 encryption/checkpoint/superblock/nonce hardening), 4 JNI host boundary
 tests, 5 server-host tests, and 3 Android TLS transport loopback tests; the
-other 245 tests cover HDP, shared crates, and Windows crates (including the
-loopback iSCSI target and service/desktop integration). Earlier on Linux
+other 262 tests cover HDP (71, including the session hardening pass), shared
+crates, and Windows crates (including the loopback iSCSI target and
+service/desktop integration). Earlier on Linux
 (2026-12-18, before the additional v2/Windows/iSCSI tests were added) 157 Rust
 tests passed, 7 Android JVM
 unit tests passed (5 capacity + 2 pairing fingerprint formatting), native

@@ -5,6 +5,7 @@
 > **تحديث المتابعة (نفس اليوم، 2026-12-18):** بعد الفحص نُفّذت إصلاحات وتحديثات موثّقة في **القسم 9** في نهاية الملف (إصلاح البنود الحرجة #1 و#6 و#7 و#8، عزل `install.sh` الدخيل، تحديث التوثيق، كتابة مصدر درايفر `HyperDriveVmd` وسكربتات التثبيت، إعادة بناء الخدمة وسطح المكتب، ونجاح 198 اختبار Rust على ويندوز). الأقسام 1–8 أدناه تبقى كسجل أصلي لحظة الفحص.
 > **تحديث المتابعة الثالث (2026-12-19):** أُضيف هدف iSCSI محلي داخلي (`windows/iscsi`) وتكامله مع الخدمة وسطح المكتب وتنقّل التبديل، مع **296 اختبار Rust ناجحاً** على ويندوز (منها 61 لهدف iSCSI و27 للخدمة). التفاصيل الكاملة في **القسم 10** في نهاية الملف.
 > **تحديث المتابعة الرابع (2026-12-19 — تجربة ميدانية):** وصل `service.log` + تشخيصات Desktop من تجربة المستخدم: الخدمة بوضع `--console`، اقتران واتصال `ACTIVE` عبر ADB forward (`127.0.0.1:41443`) بمخزن 1 GiB، هدف iSCSI يعمل على `127.0.0.1:3260`، `active_sessions=1`، `logins=3`، `logouts=2`، `scsi_commands=41326`، `reads=27721`، `writes=13222`، `flushes=2`، `unmaps=0`، `rejected_logins=0`، `protocol_errors=0`. أفاد المستخدم ببناء APK عبر Codespaces وتهيئة GPT/NTFS وتشغيل Counter-Strike 1.6 من القرص. التفاصيل وما بقي غير مُتحقق في **القسم 11** أدناه.
+> **تحديث المتابعة الخامس (2026-12-19 — متانة HDP):** أُغلقت فجوات البروتوكول المتوسطة في HDP (معالجة `ERROR` أثناء المصافحة، `observe_sequence` بعد فحص الحالة/`session_id`، تحقق AUTH ومعرّفات الطلب وفصل domain الـexporter، حد `max_payload` على الحمولة المُعاد تجميعها في `PARTIAL`، `SESSION_RESET` في `SUSPENDED` فقط، عدم تخزين الأخطاء العابرة، ورفض `DISCONNECT`/`ERROR` باتجاه response) مع **313 اختبار Rust ناجحاً** (منها 71 لـ`hdp` و48 لـ`session`). التفاصيل في **القسم 12**؛ بند نظافة الأسرار/HKDF ما زال مفتوحاً.
 
 ---
 
@@ -43,19 +44,19 @@
 ## 3. المشاكل والثغرات المتوسطة (Medium)
 
 ### أ) البروتوكول والمكتبات المشتركة (`protocol/` و`shared/`)
-- [ ] **`ClientSession` تفشل عند رفض `HELLO` بـ `Error`:** في `protocol/hdp/src/session/client.rs:434-443,1892-1900` لا يُوجَّه `Error` إلى `handle_handshake_error` في حالة `HelloSent`، فتسقط بـ `InvalidState`.
-- [ ] **`observe_sequence` يعمل مبكراً جداً:** في `client.rs:377-380` و`server.rs:390-393` يعمل قبل التحقق من `session_id` والحالة النهائية ولا ينقل الجلسة لـ `Failed` عند `ZeroSequence` أو `SequenceOverflow`.
-- [ ] **فجوات تحقق في مصادقة `AUTH`:**
-  - `client.rs:573-603`: `handle_auth_challenge` لا تتحقق من `request_id == hello_request_id` ولا تمنع إعادة إصدار `SessionOpen` مزدوج في `OpenSent`.
-  - `client.rs:697-705`: `handle_handshake_error` لا تخزّن `auth_request_id` ولا تتحقق منه.
-  - `server.rs:802-860`: لا يتحقق الخادم من أن `self.client_features & auth_feature(auth.method()) != 0`.
-  - `client.rs:557` و`server.rs:351`: لا يمنعان تفعيل بتات `AUTH_FEATURE_MASK` عندما يكون `auth = None`.
-  - `auth.rs:26,29`: `AUTH_TLS_EXPORTER_LABEL` و`AUTH_DOMAIN_TLS_EXPORTER` يستخدمان نفس النص حرفياً `HDX-HDP-AUTH-TLS-EXPORTER-V1`.
-- [ ] **عدم إعادة فحص `max_payload` بعد إعادة تجميع `PARTIAL`:** `server.rs:1025` تسمح بوصول payload مُعاد تجميعه حتى `4 MiB` حتى لو كان الحد المتفاوض عليه أصغر (والقطع الفردية وحدها هي المفحوصة).
-- [ ] **ثغرات طفيفة أخرى في `server.rs`:**
-  - يقبل `SessionReset` في حالة `Active` وليس `Suspended` فقط (`server.rs:664`).
-  - يتجاهل `CachePolicy::Skip` لكل من `TIMEOUT` و`TRANSPORT_ERROR` رغم أن `is_transient_error` يشملهما (`server.rs:613`).
-  - يطابق `Disconnect` و`Error` قبل فحص `is_response()` (`server.rs:647-656`).
+- [x] **`ClientSession` معالجة رفض `HELLO` بـ `Error` (✅ أُصلح في تحديث المتابعة الخامس — القسم 12):** كان `Error` في حالة `HelloSent` يسقط بـ `InvalidState`. الآن أُضيف `ClientEvent::HandshakeRejected { error }` مع تحقق من `request_id` (الصحيح → `HandshakeRejected` ثم `Failed`، وغير الصحيح/الصفري → `UnexpectedRequestId`/`ZeroRequestId`)، وأخطاء `OPEN_SENT` تُميّز `AuthFailed` من `OpenRejected`، و`windows/translator` يحوّل `HandshakeRejected` إلى `SessionUnavailable`.
+- [x] **`observe_sequence` يعمل مبكراً جداً (✅ أُصلح — القسم 12):** أصبح بعد فحص الحالة الطرفية وحدّ الحمولة و`session_id` المتوقع، و`ZeroSequence`/`SequenceOverflow` ينقلان الجلسة إلى `Failed` وينظّفان الطلبات المعلّقة؛ الجلسات الطرفية ترفض الإطارات.
+- [x] **فجوات تحقق في مصادقة `AUTH` (✅ أُصلحت — القسم 12):**
+  - `handle_auth_challenge` يتحقق من `request_id == hello_request_id`؛ وإعادة التحدي في `OpenSent` تعيد إرسال `AUTH_RESPONSE` و`SESSION_OPEN` المخزّنين بنفس المعرفات/الحمولات مع `REQUEST | RETRANSMIT` وتسلسل جديد، والتحدي المتغيّر → `PayloadMismatch`.
+  - `handle_handshake_error` يخزّن ويتحقق من `hello_request_id` و`auth_request_id` و`open_request_id`.
+  - الخادم يتحقق من `client_features & auth_feature(auth.method()) != 0` في HELLO و`AUTH_RESPONSE`، ويرسل `ERROR UNAUTHENTICATED` واحداً (بمعرف HELLO) ثم يفشل عند غياب البت.
+  - `ClientConfig.features` و`ServerConfig.server_features` ترفضان أي بت من `AUTH_FEATURE_MASK` بـ `InvalidConfiguration` (بتات AUTH تأتي فقط من `with_auth`).
+  - domain النص method 2 أصبح `HDX-HDP-AUTH-TLS-EXPORTER-TRANSCRIPT-V1` منفصلاً عن label الـexporter `HDX-HDP-AUTH-TLS-EXPORTER-V1` (مع اختبار وحدة).
+- [x] **`PARTIAL` و`max_payload` (✅ أُصلح — القسم 12):** الحد المتفاوض عليه يحكم كل إطار والحمولة المنطقية بعد إعادة التجميع معاً؛ `validate_logical_payload` في العميل والخادم يرفض التجاوز بـ `LimitExceeded { field: "logical payload" }`، و`next_frames` في الخادم يعيد إطاراً واحداً فقط ويرفض الاستجابة الأكبر مع إبقاء الطلب المعلّق؛ لا يمكن تجاوز الحد بتقسيم حمولة كبيرة إلى إطارات `PARTIAL` صغيرة.
+- [x] **ثغرات طفيفة أخرى في `server.rs` (✅ أُصلحت — القسم 12):**
+  - `SESSION_RESET` يُقبل فقط في `SUSPENDED` ويُرفض في `ACTIVE` بـ `InvalidState`.
+  - `respond_error` يستخدم `is_transient_error(code)` فيختار `CachePolicy::Skip` ويسجّل `remember_retryable_write` للكتابات، فتُنفَّذ إعادة المحاولة بدل إرجاع الخطأ المخزّن (`TIMEOUT`/`TRANSPORT_ERROR`).
+  - فحص `is_response()` أصبح بعد Hello/AuthResponse/SessionOpen وقبل `Disconnect`/`Error`، فيرفض `DISCONNECT`/`ERROR` باتجاه response بـ `UnexpectedMessage`.
 - [ ] **ثغرات نظافة أسرار في `shared/` و`protocol/`:**
   - `AuthKey` (`protocol/hdp/src/session/auth.rs:32`) لا يطبّق `Zeroize`/`ZeroizeOnDrop`.
   - `DeviceIdentity::to_bundle()` (`shared/secure-transport/src/identity.rs:148`) تُرجع `Vec<u8>` غير مصفّر؛ و`from_der`/`private_key` تنسخ المفتاح الخاص في `Vec<u8>` عادي.
@@ -355,3 +356,35 @@
 - مسار الدرايفر `HyperDriveVmd` يبقى غير مُتحقق ولا يحتاجه iSCSI.
 
 التفاصيل المحدَّثة: [ISCSI_TARGET.md](ISCSI_TARGET.md) §9.1، [TEST_RESULTS.md](TEST_RESULTS.md) §5.1، [HOW_TO_USE.md](../HOW_TO_USE.md) أعلى الملف والقسم 10.
+
+---
+
+## 12. تحديث المتابعة الخامس (2026-12-19): تقوية بروتوكول HDP والجلسات وAUTH وPARTIAL
+
+> يوثّق هذا القسم إغلاق فجوات البروتوكول المتوسطة المذكورة في القسم 3 (أ) ضمن `protocol/hdp`، مع اختبارات انحدار جديدة. لا يتضمن هذا التحديث نشر أصول جديدة على GitHub Release.
+
+### 12.1 ما أُصلح
+- **المصافحة وأخطاء `ERROR`:**
+  - أُضيف `ClientEvent::HandshakeRejected { error }` ومسارات معالجة `ERROR` حسب الحالة.
+  - في `HELLO_SENT`/`AUTH_PENDING`: يجب أن يطابق `request_id` معرف طلب HELLO؛ الخطأ أو عدم التطابق يفشل الجلسة (`ZeroRequestId`/`UnexpectedRequestId`)، والصحيح يُبثّ `HandshakeRejected` ثم `Failed`.
+  - في `OPEN_SENT`: خطأ بمعرف `AUTH_RESPONSE` → `AuthFailed`، وبمعرف `SESSION_OPEN` → `OpenRejected`، وغير ذلك → `UnexpectedRequestId`.
+  - `windows/translator` يحوّل `HandshakeRejected` إلى `SessionUnavailable`.
+- **`AUTH_CHALLENGE` ومعرّفات الطلب:** يجب أن يساوي `request_id` معرف HELLO؛ وفي `OPEN_SENT` تُعاد استجابة `AUTH_RESPONSE` ثم `SESSION_OPEN` المخزّنتان بنفس المعرفات/الحمولات مع `REQUEST | RETRANSMIT` وتسلسل جديد؛ التحدي المتغيّر → `PayloadMismatch`.
+- **AUTH:** بتات `AUTH_FEATURE_MASK` مرفوضة في `ClientConfig.features`/`ServerConfig.server_features` (`InvalidConfiguration`) ولا تأتي إلا من `with_auth`؛ الخادم يرفض HELLO الذي لا يحمل بت الطريقة المفعّلة بـ `ERROR UNAUTHENTICATED` واحد (معرف HELLO) ويفشل، وكذلك `AUTH_RESPONSE`. domain النص method 2 أصبح `HDX-HDP-AUTH-TLS-EXPORTER-TRANSCRIPT-V1` (منفصلاً عن label الـexporter `HDX-HDP-AUTH-TLS-EXPORTER-V1`) مع اختبار وحدة للفصل.
+- **`observe_sequence` و`session_id` والحالة النهائية:** التحقق من `session_id` المتوقع أصبح قبل فحص التسلسل؛ `sequence == 0` أو الطفح (`u64::MAX`) يفشل الجلسة وينظّف الطلبات المعلّقة؛ الجلسات الطرفية (`CLOSED`/`FAILED`) ترفض كل الإطارات؛ `fail()` يمسح الطلبات والمعرفات والـfragments.
+- **`PARTIAL` وحد الحمولة:** الحد المتفاوض عليه يحكم كل إطار والحمولة المنطقية بعد إعادة التجميع معاً؛ `validate_logical_payload` في العميل والخادم يرفض تجاوزه بـ `LimitExceeded { field: "logical payload" }`؛ `next_frames` في الخادم يعيد إطاراً واحداً فقط ويرفض استجابة تتجاوز الحد مع إبقاء الطلب المعلّق؛ لا يمكن للمرسل تجاوز الحد بتقسيم حمولة كبيرة إلى إطارات صغيرة.
+- **الخادم:** `SESSION_RESET` يُقبل فقط في `SUSPENDED` ويرفض في `ACTIVE` بـ `InvalidState`؛ `respond_error` يستخدم `is_transient_error(code)` فيختار `CachePolicy::Skip` ويسجّل `remember_retryable_write` للكتابات، فتُنفَّذ إعادة المحاولة بدل إرجاع خطأ مخزّن؛ فحص `is_response()` يقع بعد Hello/AuthResponse/SessionOpen وقبل `Disconnect`/`Error` فيرفض الإطارات ذات اتجاه response بـ `UnexpectedMessage`.
+
+### 12.2 الاختبارات والتحقق (2026-12-19)
+- `cargo fmt --all -- --check`: ناجح.
+- `cargo clippy --workspace --all-targets -- -D warnings`: ناجح.
+- `cargo test --workspace`: **313 ناجحاً، 0 فاشل، 0 متجاهل**:
+  - `hdp`: **71** (وحدة 7، `malformed` 8، `protocol` 7، `session` **48**، `vectors` 1) — منها 15 اختبار تكامل جديد في `protocol/hdp/tests/session.rs` (أخطاء المصافحة، معرف الطلب الخاطئ، رفض بتات AUTH في الإعدادات، تسلسل صفري/طافح وتنظيف المعلّق، `session_id` قبل التسلسل، الجلسات الطرفية، تجميع طلب/استجابة 600 بايت بحد 540، `SESSION_RESET` في `ACTIVE`، الأخطاء العابرة وإعادة تنفيذ القراءة/الكتابة، رفض `DISCONNECT`/`ERROR` باتجاه response).
+  - بقية الحزم بلا تغيير في أعدادها: `iscsi` 61، `service` 27، `storage` 39، `bridge` 19، `encryption` 16، `transport` ويندوز 11، `desktop` 11، `secure-transport` 11، `translator` 8، `windows-abi` 8، `cache` 7، `control-api` 6، `server` 5، `jni` 4، `transport` أندرويد 3، `connection` 2، `dpapi` 2، `hdp-io` 2.
+- `cargo build --workspace --release`: ناجح؛ `hyperdrive-service.exe` = 2,845,184 بايت (SHA-256 `80131AF913884F137AC6D47AE9D75CFE89056D482167E4CB8940F313043C8B20`)، `hyperdrive-desktop.exe` = 7,499,776 بايت (غير متغيّر، SHA-256 `1155BA90674760AA50730CDABA6CFDFB3A039889B82F4538FA2263998BC7F015`). لم يُنشر أي أصل جديد.
+- **ملاحظة الإصدار المنشور:** `v0.1.0-test.1` (id `489124813`، prerelease) يبقى بناءً قديماً (tag `e5734c9`) ولا يحتوي هذه التغييرات؛ الملفان أعلاه محليان فقط وغير موقّعين.
+
+### 12.3 ما بقي مفتوحاً
+- نظافة الأسرار وHKDF/zeroize: `AuthKey`، `DeviceIdentity::to_bundle()`/`from_der`/`private_key`، `PairingRequest` (token في `Debug`)، `RemoteReadResult`/`VaultReadResult`، `KeyHierarchy`/`Vault` (`ZeroizeOnDrop` وHKDF بدل SHA-256).
+- فجوات `shared/secure-transport` الأربع المذكورة في القسم 3 (أ) (تحقق تطابق المفتاح بالشهادة، حد لكل IP، احتساب الطلبات المشوّهة/`SelfPairing`، إخفاء حقول `PairingOffer`).
+- بقية عناصر القسم 3 (أندرويد/ويندوز) ومراجعة AUTH/pairing المستقلة واختبارات الجهاز وfuzzing المطوّل.

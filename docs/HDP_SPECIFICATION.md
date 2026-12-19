@@ -10,7 +10,7 @@ tests. The Windows service, desktop app, local encrypted vault, and IOCTL ABI
 are implemented and host-tested; the Storport miniport has source/INF/scripts
 only and is **UNVERIFIED**. Discovery, adaptive failover, multi-bearer
 migration, and recovery execution remain **PLANNED**, and the proposed AUTH
-transcript still awaits independent security review (`Date: 2026-12-18`).
+transcript still awaits independent security review (`Date: 2026-12-19`).
 
 Normative reference implementation: `protocol/hdp/`.
 Shared vectors: `protocol/test_vectors/hdp_v1_vectors.json`.
@@ -77,6 +77,10 @@ Limits:
   the two advertised values and any transport limit.
 - A frame larger than the negotiated limit MUST be rejected before reading its
   payload.
+- The negotiated limit bounds both each individual frame payload and the
+  reassembled logical payload of a fragmented operation. A sender MUST NOT split
+  an oversized logical payload into smaller `PARTIAL` frames to bypass the
+  limit; a receiver MUST reject a reassembled payload above the negotiated limit.
 
 ### 3.1 Header CRC
 
@@ -156,12 +160,19 @@ Rules enforced by the reference codec:
 5. All other bits are reserved and MUST be rejected.
 
 `PARTIAL` is defined at the session layer. A logical operation that spans several
-frames uses the same `request_id`; all but the last frame set `PARTIAL`. The
-receiver MUST bound the number of fragments and total bytes, and MUST NOT execute
-a write transaction until it has the complete operation or can safely commit a
-declared fragment. A partial transfer that never completes is discarded and
-reported as a timeout. Implementations MAY avoid fragmentation by issuing
-multiple independent requests instead.
+frames uses the same `request_id`; all but the last frame set `PARTIAL`. Every
+frame and the complete reassembled logical payload MUST obey the negotiated
+payload limit; a sender MUST NOT split an oversized logical payload to bypass
+that limit. The receiver MUST bound the number of fragments and total bytes, and
+MUST NOT execute a write transaction until it has the complete operation or can
+safely commit a declared fragment. The reference implementation bounds
+reassembly at 8192 total frames, supports concurrent operations, discards an
+incomplete operation after 10 seconds (reporting its request ID as timed out),
+and fails the session when fragment metadata (message type, flags, request ID,
+or session ID) conflicts with the in-progress logical operation. A partial
+transfer that never completes is discarded and reported as a timeout.
+Implementations MAY avoid fragmentation by issuing multiple independent requests
+instead.
 
 ## 6. Common session rules
 
@@ -178,6 +189,10 @@ multiple independent requests instead.
 - Before SESSION_OPEN_ACK, `session_id` MUST be zero.
 - After SESSION_OPEN_ACK, every frame in that logical session MUST carry the
   assigned nonzero session ID.
+- Receivers MUST validate `session_id` (zero before SESSION_OPEN_ACK, the
+  assigned ID afterward) before validating `sequence`; a mismatch fails the
+  session.
+- Frames received in a terminal state (`CLOSED` or `FAILED`) MUST be rejected.
 - A transport reconnect does not automatically create a new logical session. If
   migration cannot be verified, `SESSION_RESET` or a new `SESSION_OPEN` is
   required.
@@ -186,9 +201,13 @@ multiple independent requests instead.
 
 - Each direction maintains an independent outbound `sequence`, starting at 1 and
   increasing by exactly 1 for every transmitted frame.
+- A frame in an established session with `sequence == 0`, or whose observed
+  sequence would overflow the `u64` counter, MUST fail the session and clear
+  pending work (checked after `session_id` validation).
 - A RETRANSMIT is a new frame with a new sequence number and the same request ID.
-- Sequence gaps are a transport/protocol health event. They do not reorder
-  request execution; responses are correlated by `request_id`.
+- Sequence gaps and replays are transport/protocol health events. They are
+  reported as anomalies and do not reorder request execution or fail the session
+  by themselves; responses are correlated by `request_id`.
 - After a successful `SESSION_RESET`, sequence counters restart for the new
   transport association. Recovery state must be verified first.
 
@@ -240,6 +259,12 @@ Retry rules:
   `BUSY`/`NOT_READY` and an optional retry delay. It must not pretend to have
   completed storage work. A retryable error consumes a retry attempt and respects
   `retry_after_ms`.
+- Transient `ERROR` responses (`NOT_READY`, `BUSY`, `TIMEOUT`,
+  `TRANSPORT_ERROR`) are never cached as completed responses. An idempotent
+  request, or a write protected by duplicate detection, may be retried with the
+  same `request_id` after `retry_after_ms`; a retried write whose transient error
+  was not cached is re-executed by the server within the duplicate window
+  instead of being answered from a cached error.
 - Heartbeats are not retransmitted. An unanswered heartbeat suspends the client
   session; it does not certify that pending writes failed.
 
@@ -256,30 +281,54 @@ key material.
 - Server states: `NEW`, `HELLO_RECEIVED`, `AUTH_SENT`, `ACTIVE`, `SUSPENDED`,
   `CLOSED`, `FAILED`.
 - The server automatically answers HELLO, SESSION_OPEN, HEARTBEAT, CANCEL,
-  SESSION_CLOSE, and SESSION_RESET. Storage requests are surfaced to the
-  application, which must answer with a validated response payload or an error.
+  SESSION_CLOSE, and SESSION_RESET (validating AUTH_RESPONSE without a response
+  on success). SESSION_RESET is accepted only from `SUSPENDED`; receiving it in
+  `ACTIVE` fails the session. Storage requests are surfaced to the application,
+  which must answer with a validated response payload or an error. The server
+  emits at most one frame per response/poll (`next_frames` rejects a response
+  payload above the negotiated limit with
+  `LimitExceeded { field: "logical payload" }` and leaves the pending request in
+  place).
 - Duplicate HELLO/SESSION_OPEN retransmissions replay the original handshake
   response. Storage duplicate IDs are checked by operation digest before any
   replay or re-execution.
 - Sequence anomalies are emitted as health events and do not by themselves
-  reorder execution or fail the session.
+  reorder execution or fail the session. Session-ID validation precedes
+  sequence validation; zero or overflowing sequences fail the session.
 - Unsolicited responses, wrong session IDs, wrong request IDs, zero IDs, invalid
-  state transitions, and payload/identity mismatches fail the session.
+  state transitions, frames in terminal states, and payload/identity mismatches
+  fail the session. Response-flagged `DISCONNECT` frames and client-originated
+  response-flagged `ERROR` frames are rejected.
 - The optional proposed AUTH profile is implemented for both AUTH methods:
   feature advertisement, challenge/response, constant-time proof verification,
   challenge replay, `UNAUTHENTICATED` rejection, and AUTH timeouts. It is not
-  enabled unless the caller supplies client/server AUTH configuration.
+  enabled unless the caller supplies client/server AUTH configuration. AUTH
+  feature bits MUST come from that configuration: setting them directly in
+  `ClientConfig.features` or `ServerConfig.server_features` is rejected as
+  invalid configuration. A server requiring AUTH rejects a HELLO lacking the
+  matching feature bit with a single handshake `ERROR` (`UNAUTHENTICATED`,
+  HELLO request ID) and fails the session.
+- Handshake `ERROR` responses are matched to the outstanding HELLO, AUTH_RESPONSE,
+  or SESSION_OPEN request ID. The client fails on zero or mismatched request IDs
+  (`UnexpectedRequestId`) and emits `HandshakeRejected` in `HELLO_SENT` /
+  `AUTH_PENDING`, `AuthFailed` for an AUTH_RESPONSE error in `OPEN_SENT`, or
+  `OpenRejected` for a SESSION_OPEN error in `OPEN_SENT`. An `AUTH_CHALLENGE`
+  MUST use the HELLO request ID; when replayed in `OPEN_SENT` it MUST be
+  identical and the client resends the stored `AUTH_RESPONSE` and `SESSION_OPEN`
+  with their original request IDs/payloads and `REQUEST | RETRANSMIT` flags. A
+  changed challenge fails with `PayloadMismatch`.
 - PARTIAL fragmentation is implemented by the session engines. A logical
   operation may span multiple frames that share its request ID; all but the
-  last frame set `PARTIAL`. Each frame must obey the negotiated max payload;
-  the reassembled logical payload may exceed that per-frame limit up to the
-  global 4 MiB bound. Reassembly is bounded by 8192 total frames and a 4 MiB
-  total reassembled payload, supports concurrent operations, and discards an
-  incomplete operation after 10 seconds, reporting its request ID as timed
-  out.
-- The server sends DISCONNECT on handshake or idle timeout. The client suspends
-  after heartbeat timeout or transport loss; it resumes only after a successful
-  SESSION_RESET reconciliation.
+  last frame set `PARTIAL`. Each frame AND the reassembled logical payload MUST
+  obey the negotiated max payload; a sender must not split an oversized logical
+  payload to bypass the limit, and receivers reject a reassembled payload above
+  the negotiated limit. Reassembly is bounded by 8192 total frames and a 4 MiB
+  reassembly buffer, supports concurrent operations, fails the session on
+  conflicting fragment metadata, and discards an incomplete operation after
+  10 seconds, reporting its request ID as timed out.
+- The server sends DISCONNECT (request direction) on handshake or idle timeout.
+  The client suspends after heartbeat timeout or transport loss; it resumes only
+  after a successful SESSION_RESET reconciliation.
 
 ### 6.7 Durability
 
@@ -318,6 +367,13 @@ Client nonces MUST be generated by a cryptographically secure random source and
 MUST NOT repeat across pairing attempts. The codec validates structure; the
 session layer validates nonce uniqueness.
 
+AUTH feature bits MUST be advertised only through explicit AUTH configuration.
+Supplying an AUTH feature bit in configured `features`/`server_features` without
+enabling AUTH is invalid configuration. When a server enables AUTH, its
+`HELLO_ACK.server_features` MUST include the selected method's bit, and it MUST
+reject a HELLO whose `features` lacks that bit with `ERROR` `UNAUTHENTICATED`
+(HELLO request ID) and fail the session.
+
 ### 7.2 HELLO_ACK (`0x02`, response)
 
 | Offset | Size | Field |
@@ -332,6 +388,7 @@ session layer validates nonce uniqueness.
 | 46 | name_len | `device_name` UTF-8 |
 
 The effective payload limit is `min(client.max_payload, server.max_payload)`.
+It applies to each frame payload and to any reassembled logical payload.
 
 ### 7.3 AUTH_CHALLENGE (`0x03`, response) / AUTH_RESPONSE (`0x04`, request)
 
@@ -365,16 +422,28 @@ is not configured for it, the client MUST fail the handshake.
 Exchange:
 
 1. Server sends `AUTH_CHALLENGE` as a response with `request_id` equal to the
-   HELLO request ID and a fresh 32-byte random challenge.
+   HELLO request ID and a fresh 32-byte random challenge. The client MUST reject
+   an `AUTH_CHALLENGE` whose request ID differs from the HELLO request ID.
 2. Client sends `AUTH_RESPONSE` as a request with a fresh request ID, then sends
    `SESSION_OPEN`. The server MUST verify the proof before processing
-   `SESSION_OPEN`.
+   `SESSION_OPEN`, and MUST also reject a HELLO or `AUTH_RESPONSE` missing the
+   negotiated AUTH method's feature bit.
 3. If the proof or method is invalid, the server sends `ERROR` with
    `UNAUTHENTICATED` for the AUTH_RESPONSE request ID and fails the session.
 4. If the server receives `SESSION_OPEN` before a valid `AUTH_RESPONSE`, it MAY
-   replay `AUTH_CHALLENGE`; the client must resend `AUTH_RESPONSE` and
-   `SESSION_OPEN`.
-5. The AUTH exchange timeout is 10 seconds.
+   replay `AUTH_CHALLENGE` using the HELLO request ID; the client MUST resend
+   `AUTH_RESPONSE` and `SESSION_OPEN`. When `AUTH_CHALLENGE` is replayed after
+   the client has sent `AUTH_RESPONSE` (`OPEN_SENT`), the challenge MUST be
+   identical; the client resends the stored `AUTH_RESPONSE` and `SESSION_OPEN`
+   with their original request IDs and payloads and the `REQUEST | RETRANSMIT`
+   flags, using new sequence numbers. A changed challenge fails the session
+   (`PayloadMismatch`).
+5. Handshake `ERROR` responses MUST use the request ID of the HELLO,
+   AUTH_RESPONSE, or SESSION_OPEN request they reject. A client MUST fail the
+   session on zero or mismatched request IDs (`UnexpectedRequestId`), emit
+   `HandshakeRejected` for a HELLO-phase error, `AuthFailed` for an AUTH_RESPONSE
+   error, and `OpenRejected` for a SESSION_OPEN error.
+6. The AUTH exchange timeout is 10 seconds.
 
 Proof:
 
@@ -396,13 +465,15 @@ transcript =
 proof = HMAC-SHA-256(K, transcript || challenge)
 ```
 
-`len16` is a two-byte big-endian length. The domain is
-`HDX-HDP-AUTH-PAIRING-HMAC-SHA256-V1` for method 1 and
-`HDX-HDP-AUTH-TLS-EXPORTER-V1` for method 2. For method 2, the TLS exporter uses
-label `HDX-HDP-AUTH-TLS-EXPORTER-V1`, empty context, and 32 bytes of output.
+`len16` is a two-byte big-endian length. The transcript domain for method 1 is
+`HDX-HDP-AUTH-PAIRING-HMAC-SHA256-V1` and for method 2 is
+`HDX-HDP-AUTH-TLS-EXPORTER-TRANSCRIPT-V1`. For method 2, the TLS exporter uses
+the distinct label `HDX-HDP-AUTH-TLS-EXPORTER-V1`, empty context, and 32 bytes of
+output; the exporter label is domain-separated from the transcript domain.
 `K` is the 32-byte pairing key for method 1 and that 32-byte TLS exporter output
-for method 2. Proof comparison MUST be constant-time. The transcript binds both nonces, both device names, the
-negotiated payload limit, the feature sets, and both request IDs.
+for method 2. Proof comparison MUST be constant-time. The transcript binds both
+nonces, both device names, the negotiated payload limit, the feature sets, and
+both request IDs.
 
 This profile has not been independently reviewed. It MUST NOT be represented as
 production authentication until the transcript, key custody, and platform
@@ -622,7 +693,11 @@ Error codes:
 | 180 | INTERNAL | no |
 
 "Transient" does not make a non-idempotent operation safe to retry without
-duplicate protection.
+duplicate protection. Transient errors are not cached as completed responses; a
+transient error for a write is recorded as retryable so that a retried write is
+re-executed under duplicate detection. `ERROR` is sent with `RESPONSE` when
+answering a pending request and with `REQUEST` for unsolicited errors; the
+server rejects a response-flagged `ERROR` from the client.
 
 ### 7.18 CANCEL (`0x52`) / CANCEL_ACK (`0x53`)
 
@@ -647,10 +722,12 @@ Request (16 bytes): `last_committed_sequence` (u64), `flags` (u32, zero),
 reserved (u32). Response (16 bytes): `status` (u32), reserved (u32),
 `last_committed_sequence` (u64).
 
-Reset is used after an unverified transport break. The client states the last
-sequence it observed as committed; the server compares with its journal and
-returns its authoritative committed sequence. If they cannot be reconciled, the
-session is terminated and the platform recovery flow runs.
+Reset is used after an unverified transport break. The server MUST accept
+SESSION_RESET only in `SUSPENDED`; receiving SESSION_RESET in `ACTIVE` (or any
+other state) fails the session. The client states the last sequence it observed
+as committed; the server compares with its journal and returns its authoritative
+committed sequence. If they cannot be reconciled, the session is terminated and
+the platform recovery flow runs.
 
 ### 7.21 RECOVERY_QUERY (`0x70`), RECOVERY_STATUS (`0x71`),
 RECOVERY_COMPLETE (`0x72`)
@@ -671,7 +748,10 @@ to modify recovery metadata.
 
 8 bytes: `reason` (u32), reserved (u32). This is a notification, not a
 replacement for closing a session. The receiver must treat it as an immediate
-transport termination and must not assume pending writes completed.
+transport termination and must not assume pending writes completed. DISCONNECT
+is sent in the `REQUEST` direction only; the session engines reject a
+response-flagged DISCONNECT (the client with `InvalidFlags`, the server as an
+unexpected message).
 
 ## 8. Handshake and session state machine
 
@@ -696,7 +776,14 @@ Transport loss while ACTIVE:
 Invariants:
 
 - No block operation may be sent before SESSION_OPEN_ACK.
-- No operation may exceed the negotiated limits.
+- No operation may exceed the negotiated limits; a fragmented logical payload is
+  subject to the same negotiated payload limit as a single frame.
+- Session ID, sequence, fragment reassembly, and logical payload limits are
+  validated before dispatch; terminal sessions (`CLOSED`, `FAILED`) reject all
+  frames. A zero or overflowing sequence fails the session.
+- Handshake failures are identified by the request ID of the failed HELLO,
+  AUTH_RESPONSE, or SESSION_OPEN request; AUTH_CHALLENGE replay must be
+  byte-identical and use the HELLO request ID.
 - The Windows client MUST NOT issue writes after it has decided the session is
   lost. It must fail or queue bounded upstream work, never invent completion.
 - The Android server MUST reject operations with a session ID that is not active
@@ -718,6 +805,11 @@ scanning for `HDPX` inside a stream; frame boundaries are authoritative.
 Error responses use the request ID of the failed request when one exists. A
 server MUST NOT include sensitive data in `message` (no keys, passwords, file
 contents, or full paths). Diagnostics may include safe codes and counters.
+Handshake `ERROR` responses MUST carry the request ID of the rejected HELLO,
+AUTH_RESPONSE, or SESSION_OPEN request; a client MUST fail the session on a zero
+or mismatched handshake error request ID. Transient `ERROR` responses
+(`NOT_READY`, `BUSY`, `TIMEOUT`, `TRANSPORT_ERROR`) are not cached as completed
+operations.
 
 ## 10. Windows status mapping
 

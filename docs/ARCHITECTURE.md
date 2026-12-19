@@ -8,9 +8,11 @@ installed and launched from the disk; kernel driver, SCM service install,
 elevated installer, Android device runtime reproduction here,
 Wi-Fi/USB-tethering sessions, TRIM/UNMAP, reconnect, raw Disk Management/NTFS
 output, and performance remain unverified.**
-Implemented and tested in the Rust workspace (296 tests on this
+Implemented and tested in the Rust workspace (313 tests on this
 Windows host): HDP v1 wire codec and sans-I/O session engines (bounded pinned
-duplicate cache, `BlockWrite + BUSY` retry), journaled sparse block store with
+duplicate cache, `BlockWrite + BUSY` retry, handshake `ERROR`/request-ID checks,
+AUTH feature/replay validation, negotiated `max_payload` on reassembled
+`PARTIAL` payloads, reset only from `SUSPENDED`), journaled sparse block store with
 plaintext v1 and hardened AES-256-GCM format v2 (encrypted checkpoints, keyed
 superblock MAC, persisted monotonic nonce high-water), HDP server host, Android
 TLS 1.3 transport/pairing runtime, JNI boundary, shared secure transport and
@@ -139,8 +141,8 @@ not implemented yet.
 
 | Component | Responsibility | Status |
 | --- | --- | --- |
-| HDP wire codec | Header, payloads, framing, validation, test vectors | Implemented, tested (54 tests in `protocol/hdp`) |
-| HDP session engine | Handshake, requests, retry/dedup, cancellation, close/reset, health, proposed AUTH, bounded PARTIAL reassembly | Sans-I/O, implemented/tested; pinned duplicate cache bounded with `BUSY` backpressure and `BlockWrite + BUSY` retry fixed (audit #2/#3); other medium AUTH/validation gaps and independent review remain |
+| HDP wire codec | Header, payloads, framing, validation, test vectors | Implemented, tested (71 tests in `protocol/hdp`) |
+| HDP session engine | Handshake, requests, retry/dedup, cancellation, close/reset, health, proposed AUTH, bounded PARTIAL reassembly | Sans-I/O, implemented/tested; pinned duplicate cache bounded with `BUSY` backpressure and `BlockWrite + BUSY` retry fixed (audit #2/#3); 2026-12-19 HDP pass adds handshake `ERROR`/request-ID handling, AUTH feature/replay validation, `session_id`/sequence/terminal-state checks, negotiated `max_payload` on logical PARTIAL payloads, transient-error non-caching, and SUSPENDED-only reset; independent AUTH review remains |
 | Kotlin/JVM conformance | Independent vector parse/re-encode with JVM CRC32C | Implemented; run earlier on Linux, not on this host |
 | Android HDP server host | Serve authorized sessions over the storage adapter | Rust server host tested (5 tests); JNI/TLS loopback-tested; device pending |
 | Android storage engine | Sparse 4 KiB block mapping, journal, checksums, v1 plaintext and hardened v2 AES-256-GCM | Core implemented/tested (39 tests); v2 not wired to JNI/server/app; device/power-cut pending |

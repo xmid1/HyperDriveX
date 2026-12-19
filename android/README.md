@@ -165,7 +165,7 @@ the historical APK/Gradle/JVM steps above are not reproduced here. The user
 reports building the latest APK in GitHub Codespaces and running it on a
 physical phone; the 2026-12-19 field-run `service.log` shows pairing and an
 `ACTIVE` HDP connection over ADB forwarding, but raw Gradle/APK output and
-device screenshots were not supplied. The Rust workspace passes **296 tests**
+device screenshots were not supplied. The Rust workspace passes **313 tests**
 on Windows (`docs/TEST_RESULTS.md`), including **51 Android Rust tests**:
 storage-engine 39 (unit 3 + service 4 + store 32), server host 5, JNI host 4,
 and transport loopback 3. The latest Kotlin UI/service edits (`MainActivity.kt`,

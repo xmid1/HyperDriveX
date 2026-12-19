@@ -51,6 +51,11 @@ impl ClientConfig {
                 "offered_max_payload is outside 512..=4 MiB",
             ));
         }
+        if self.features & AUTH_FEATURE_MASK != 0 {
+            return Err(SessionError::InvalidConfiguration(
+                "features must not set AUTH bits; enable AUTH with with_auth",
+            ));
+        }
         self.timeouts.validate()?;
         if self.duplicate_window_ms == 0 {
             return Err(SessionError::InvalidConfiguration(
@@ -127,6 +132,9 @@ pub enum ClientEvent {
         status: u16,
     },
     HandshakeTimedOut,
+    HandshakeRejected {
+        error: ErrorPayload,
+    },
     OpenRejected {
         status: u32,
     },
@@ -235,6 +243,7 @@ pub struct ClientSession {
     auth_deadline: Option<u64>,
     handshake: Option<HandshakeAttempt>,
     hello_request_id: Option<u64>,
+    auth_request_id: Option<u64>,
     open_request_id: Option<u64>,
     pending: BTreeMap<u64, PendingRequest>,
     completed: BTreeMap<u64, CompletedResponse>,
@@ -269,6 +278,7 @@ impl ClientSession {
             auth_deadline: None,
             handshake: None,
             hello_request_id: None,
+            auth_request_id: None,
             open_request_id: None,
             pending: BTreeMap::new(),
             completed: BTreeMap::new(),
@@ -374,47 +384,84 @@ impl ClientSession {
             return Err(self.invalid_state("accept a frame"));
         }
         let mut output = ClientOutput::default();
-        if let Some(anomaly) = observe_sequence(&mut self.expected_sequence, frame.header.sequence)?
-        {
-            output.push_event(ClientEvent::SequenceAnomaly(anomaly));
-        }
         if let Err(error) = self.validate_frame_payload(&frame) {
-            self.state = SessionState::Failed;
-            self.clear_pending();
-            self.fragments.clear();
+            self.fail();
             return Err(error);
+        }
+        let expected_session_id = self.expected_frame_session_id();
+        if frame.header.session_id != expected_session_id {
+            let error = SessionError::UnexpectedSessionId {
+                expected: expected_session_id,
+                actual: frame.header.session_id,
+            };
+            self.fail();
+            return Err(error);
+        }
+        match observe_sequence(&mut self.expected_sequence, frame.header.sequence) {
+            Ok(Some(anomaly)) => output.push_event(ClientEvent::SequenceAnomaly(anomaly)),
+            Ok(None) => {}
+            Err(error) => {
+                self.fail();
+                return Err(error);
+            }
         }
         for request_id in self.fragments.take_expired(now_ms) {
             output.push_event(ClientEvent::FragmentTimedOut { request_id });
         }
-        let frame = match self.fragments.push(frame, now_ms) {
+        let (frame, reassembled) = match self.fragments.push(frame, now_ms) {
             Ok(FragmentOutcome::Incomplete) => return Ok(output),
-            Ok(FragmentOutcome::Complete { frame, .. }) => frame,
+            Ok(FragmentOutcome::Complete { frame, reassembled }) => (frame, reassembled),
             Err(error) => {
-                self.state = SessionState::Failed;
-                self.clear_pending();
-                self.fragments.clear();
+                self.fail();
                 return Err(error);
             }
         };
-        let result = self.dispatch(frame, now_ms, &mut output);
+        let result = self
+            .validate_logical_payload(&frame, reassembled)
+            .and_then(|()| self.dispatch(frame, now_ms, &mut output));
         if result.is_err() {
-            self.state = SessionState::Failed;
-            self.clear_pending();
-            self.fragments.clear();
+            self.fail();
         }
         result.map(|()| output)
     }
 
-    fn validate_frame_payload(&self, frame: &Frame) -> Result<(), SessionError> {
+    fn effective_max_payload(&self) -> u32 {
         if let Some(limits) = self.limits {
-            if frame.payload.len() > limits.max_payload as usize {
-                return Err(SessionError::LimitExceeded {
-                    field: "frame payload",
-                    value: frame.payload.len() as u64,
-                    max: u64::from(limits.max_payload),
-                });
-            }
+            limits.max_payload
+        } else if self.negotiated_max_payload != 0 {
+            self.negotiated_max_payload
+        } else {
+            self.config.offered_max_payload
+        }
+    }
+
+    fn validate_frame_payload(&self, frame: &Frame) -> Result<(), SessionError> {
+        let max = self.effective_max_payload();
+        if frame.payload.len() > max as usize {
+            return Err(SessionError::LimitExceeded {
+                field: "frame payload",
+                value: frame.payload.len() as u64,
+                max: u64::from(max),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_logical_payload(
+        &self,
+        frame: &Frame,
+        reassembled: bool,
+    ) -> Result<(), SessionError> {
+        if !reassembled {
+            return Ok(());
+        }
+        let max = self.effective_max_payload();
+        if frame.payload.len() > max as usize {
+            return Err(SessionError::LimitExceeded {
+                field: "logical payload",
+                value: frame.payload.len() as u64,
+                max: u64::from(max),
+            });
         }
         Ok(())
     }
@@ -435,7 +482,9 @@ impl ClientSession {
                 if frame.header.flags.is_response() {
                     if matches!(
                         self.state,
-                        SessionState::AuthPending | SessionState::OpenSent
+                        SessionState::HelloSent
+                            | SessionState::AuthPending
+                            | SessionState::OpenSent
                     ) {
                         self.handle_handshake_error(frame, output)
                     } else {
@@ -505,7 +554,7 @@ impl ClientSession {
         }
         let ack = HelloAck::decode(&frame.payload)?;
         if ack.status != HELLO_STATUS_OK {
-            self.state = SessionState::Failed;
+            self.fail();
             output.push_event(ClientEvent::HandshakeFailed { status: ack.status });
             return Ok(());
         }
@@ -576,6 +625,15 @@ impl ClientSession {
         ) {
             return Err(self.invalid_state("accept AUTH_CHALLENGE"));
         }
+        let hello_request_id = self
+            .hello_request_id
+            .ok_or_else(|| self.invalid_state("accept AUTH_CHALLENGE"))?;
+        if frame.header.request_id != hello_request_id {
+            return Err(SessionError::UnexpectedRequestId {
+                expected: hello_request_id,
+                actual: frame.header.request_id,
+            });
+        }
         let challenge = AuthChallenge::decode(&frame.payload)?;
         let Some(auth) = self.auth else {
             self.fail_auth(
@@ -596,13 +654,29 @@ impl ClientSession {
             );
             return Ok(());
         }
+        if self.state == SessionState::OpenSent {
+            if self.auth_challenge != Some(challenge.challenge) {
+                return Err(SessionError::PayloadMismatch(
+                    "AUTH_CHALLENGE changed after AUTH_RESPONSE",
+                ));
+            }
+            let auth_frame = self.build_auth_response_frame(Flags::REQUEST | Flags::RETRANSMIT)?;
+            let open_frame = self.build_session_open_frame(Flags::REQUEST | Flags::RETRANSMIT)?;
+            output.push_frame(auth_frame);
+            output.push_frame(open_frame);
+            return Ok(());
+        }
         self.auth_challenge = Some(challenge.challenge);
         self.auth_deadline = None;
-        self.send_auth_response(output)?;
+        if self.auth_request_id.is_none() {
+            self.auth_request_id = Some(self.allocate_request_id()?);
+        }
+        let auth_frame = self.build_auth_response_frame(Flags::REQUEST)?;
+        output.push_frame(auth_frame);
         self.send_session_open(now_ms, output)
     }
 
-    fn send_auth_response(&mut self, output: &mut ClientOutput) -> Result<(), SessionError> {
+    fn build_auth_response_frame(&mut self, flags: Flags) -> Result<Frame, SessionError> {
         let auth = self.auth.ok_or(SessionError::AuthenticationRequired)?;
         let challenge = self
             .auth_challenge
@@ -612,7 +686,11 @@ impl ClientSession {
             .ok_or(SessionError::AuthenticationFailed(
                 "missing HELLO request ID",
             ))?;
-        let auth_request_id = self.allocate_request_id()?;
+        let auth_request_id = self
+            .auth_request_id
+            .ok_or(SessionError::AuthenticationFailed(
+                "missing AUTH request ID",
+            ))?;
         let transcript = auth_transcript(&AuthTranscript {
             method: auth.method(),
             hello_request_id,
@@ -631,15 +709,13 @@ impl ClientSession {
             proof,
         }
         .encode()?;
-        let frame = self.make_frame_with_session(
+        self.make_frame_with_session(
             MessageType::AuthResponse,
-            Flags::REQUEST,
+            flags,
             auth_request_id,
             0,
             payload,
-        )?;
-        output.push_frame(frame);
-        Ok(())
+        )
     }
 
     fn send_session_open(
@@ -678,6 +754,24 @@ impl ClientSession {
         Ok(())
     }
 
+    fn build_session_open_frame(&mut self, flags: Flags) -> Result<Frame, SessionError> {
+        let request_id = self
+            .open_request_id
+            .ok_or_else(|| self.invalid_state("retransmit SESSION_OPEN"))?;
+        let payload = match &self.handshake {
+            Some(attempt) if attempt.request_type == MessageType::SessionOpen => {
+                attempt.payload.clone()
+            }
+            _ => SessionOpen {
+                flags: self.config.requested_flags,
+                client_id: self.config.client_id,
+                client_name: self.config.client_name.clone(),
+            }
+            .encode()?,
+        };
+        self.make_frame(MessageType::SessionOpen, flags, request_id, payload)
+    }
+
     fn handle_handshake_error(
         &mut self,
         frame: Frame,
@@ -694,22 +788,45 @@ impl ClientSession {
             return Err(SessionError::ZeroRequestId);
         }
         let error = ErrorPayload::decode(&frame.payload)?;
-        let open_rejected = self.open_request_id == Some(request_id);
-        self.state = SessionState::Failed;
-        self.clear_pending();
-        self.fragments.clear();
-        if open_rejected {
-            output.push_event(ClientEvent::OpenRejected { status: error.code });
-        } else {
-            output.push_event(ClientEvent::AuthFailed { error });
-        }
+        let event = match self.state {
+            SessionState::HelloSent | SessionState::AuthPending => {
+                let expected = self
+                    .hello_request_id
+                    .ok_or_else(|| self.invalid_state("accept a handshake error"))?;
+                if request_id != expected {
+                    return Err(SessionError::UnexpectedRequestId {
+                        expected,
+                        actual: request_id,
+                    });
+                }
+                ClientEvent::HandshakeRejected { error }
+            }
+            SessionState::OpenSent => {
+                if self.auth_request_id == Some(request_id) {
+                    ClientEvent::AuthFailed { error }
+                } else if self.open_request_id == Some(request_id) {
+                    ClientEvent::OpenRejected { status: error.code }
+                } else {
+                    let expected = self
+                        .open_request_id
+                        .or(self.auth_request_id)
+                        .or(self.hello_request_id)
+                        .unwrap_or(0);
+                    return Err(SessionError::UnexpectedRequestId {
+                        expected,
+                        actual: request_id,
+                    });
+                }
+            }
+            _ => return Err(self.invalid_state("accept a handshake error")),
+        };
+        self.fail();
+        output.push_event(event);
         Ok(())
     }
 
     fn fail_auth(&mut self, error: ErrorPayload, output: &mut ClientOutput) {
-        self.state = SessionState::Failed;
-        self.clear_pending();
-        self.fragments.clear();
+        self.fail();
         output.push_event(ClientEvent::AuthFailed { error });
     }
 
@@ -743,7 +860,7 @@ impl ClientSession {
         }
         let ack = SessionOpenAck::decode(&frame.payload)?;
         if ack.status != 0 {
-            self.state = SessionState::Failed;
+            self.fail();
             output.push_event(ClientEvent::OpenRejected { status: ack.status });
             return Ok(());
         }
@@ -1129,9 +1246,7 @@ impl ClientSession {
         }
         match self.state {
             SessionState::HelloSent | SessionState::AuthPending | SessionState::OpenSent => {
-                self.handshake = None;
-                self.auth_deadline = None;
-                self.state = SessionState::Failed;
+                self.fail();
                 output.push_event(ClientEvent::TransportLost { recoverable: false });
             }
             SessionState::CloseSent => {
@@ -1167,8 +1282,7 @@ impl ClientSession {
                 .auth_deadline
                 .is_some_and(|deadline| now_ms >= deadline)
         {
-            self.auth_deadline = None;
-            self.state = SessionState::Failed;
+            self.fail();
             output.push_event(ClientEvent::AuthTimedOut);
             return Ok(output);
         }
@@ -1208,8 +1322,7 @@ impl ClientSession {
         if now_ms >= attempt.timeout_at {
             let request_type = attempt.request_type;
             let request_id = attempt.request_id;
-            self.handshake = None;
-            self.state = SessionState::Failed;
+            self.fail();
             if request_type == MessageType::Hello || request_type == MessageType::SessionOpen {
                 output.push_event(ClientEvent::HandshakeTimedOut);
             }
@@ -1641,7 +1754,7 @@ impl ClientSession {
             ));
         };
         if ack.status != 0 {
-            self.state = SessionState::Failed;
+            self.fail();
             output.push_event(ClientEvent::ResetRejected { status: ack.status });
             return Ok(());
         }
@@ -1838,6 +1951,13 @@ impl ClientSession {
         now_ms: u64,
         output: &mut ClientOutput,
     ) -> Result<(), SessionError> {
+        if frame.header.flags.is_response() {
+            return Err(SessionError::Protocol(
+                crate::error::ProtocolError::InvalidFlags(
+                    "DISCONNECT must use the request direction",
+                ),
+            ));
+        }
         if matches!(
             self.state,
             SessionState::HelloSent | SessionState::AuthPending | SessionState::OpenSent
@@ -1899,6 +2019,20 @@ impl ClientSession {
         self.require_session_id(frame)
     }
 
+    fn expected_frame_session_id(&self) -> u64 {
+        if matches!(
+            self.state,
+            SessionState::New
+                | SessionState::HelloSent
+                | SessionState::AuthPending
+                | SessionState::OpenSent
+        ) {
+            0
+        } else {
+            self.session_id
+        }
+    }
+
     fn make_frame(
         &mut self,
         message_type: MessageType,
@@ -1955,6 +2089,12 @@ impl ClientSession {
             state: self.state,
             action,
         }
+    }
+
+    fn fail(&mut self) {
+        self.state = SessionState::Failed;
+        self.clear_pending();
+        self.fragments.clear();
     }
 
     fn prune_completed(&mut self, now_ms: u64) {
@@ -2028,6 +2168,9 @@ impl ClientSession {
         self.next_heartbeat_at = None;
         self.auth_challenge = None;
         self.auth_deadline = None;
+        self.hello_request_id = None;
+        self.auth_request_id = None;
+        self.open_request_id = None;
     }
 }
 

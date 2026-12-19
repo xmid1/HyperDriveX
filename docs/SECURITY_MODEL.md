@@ -171,26 +171,33 @@ in the sans-I/O session engine:
 - Method 2: 32-byte TLS exporter value with HMAC-SHA-256.
 - The proof binds both nonces, both device names, the negotiated payload limit,
   both feature sets, the HELLO request ID, and the AUTH request ID.
-- Domain strings: `HDX-HDP-AUTH-PAIRING-HMAC-SHA256-V1` or
-  `HDX-HDP-AUTH-TLS-EXPORTER-V1`; the TLS exporter label is
-  `HDX-HDP-AUTH-TLS-EXPORTER-V1` (the exporter label and HMAC domain for method 2
-  currently share the same literal text — audit item to separate).
+- Domain strings: `HDX-HDP-AUTH-PAIRING-HMAC-SHA256-V1` for method 1, and
+  `HDX-HDP-AUTH-TLS-EXPORTER-TRANSCRIPT-V1` for method 2; the TLS exporter label
+  is the distinct string `HDX-HDP-AUTH-TLS-EXPORTER-V1` (label and transcript
+  domain are separated).
 - Proof is `HMAC-SHA-256(K, transcript || challenge)` and compared in
   constant-time.
+- Validation hardened in the 2026-12-19 HDP pass: AUTH feature bits can only
+  come from AUTH configuration (setting them in `features`/`server_features` is
+  rejected), a server with AUTH enabled rejects a HELLO lacking the matching bit
+  with one `ERROR UNAUTHENTICATED` (and also checks `AUTH_RESPONSE`), challenge
+  and handshake-ERROR request IDs are checked against the HELLO/AUTH_RESPONSE/
+  SESSION_OPEN IDs, and a replayed challenge must be identical (the client
+  resends stored frames with `REQUEST | RETRANSMIT`).
 
 The TLS-exporter method is wired into the Android transport and Windows
 connection/service. The pairing-key HMAC method has no transport custody path.
-The transport is untrusted until the profile is independently reviewed and
-tested end-to-end on target devices. Known AUTH validation gaps (request ID
-checks, feature-bit enforcement when `auth = None`, handshake error handling)
-are listed in `AUDIT_AND_ROADMAP.md`.
+The transport and transcript remain untrusted until independently reviewed and
+tested end-to-end on target devices.
 
 ## 6. Session security
 
 - Session IDs are random, nonzero, and valid for one logical session.
 - Every frame carries a session ID after establishment; the server validates it.
-- Sequence numbers detect gaps; TLS prevents injection and duplicate-write
-  protection prevents replay effects.
+- Sequence numbers start at 1 per direction; zero or overflowing sequences fail
+  the session after session-ID validation. Gaps and replays are health anomalies,
+  terminal sessions reject further frames, and TLS plus duplicate-write
+  protection prevent replay effects.
 - Idle sessions expire (default 15 minutes on Android).
 - Read-only enforcement is server-side; the Windows UI is advisory.
 - Fixed and covered by regression tests (audit items #2/#3): pinned duplicate
@@ -199,10 +206,12 @@ are listed in `AUDIT_AND_ROADMAP.md`.
   bound during the dedup window; `BlockWrite` rejected with `BUSY`/`NOT_READY`
   no longer advances `highest_request_id`, so retrying the same request ID is
   accepted.
-- Remaining open audit gaps: fragmented `PARTIAL` payloads can exceed negotiated
-  `max_payload`; `SessionReset` accepted in `Active`; `CachePolicy::Skip`
-  ignored for some transient errors; `ClientSession` mishandles `HELLO` rejected
-  with `Error`.
+- Fixed in the 2026-12-19 HDP pass: negotiated `max_payload` bounds each frame
+  and the reassembled `PARTIAL` logical payload; `SESSION_RESET` is accepted only
+  from `SUSPENDED`; transient `ERROR` responses (`NOT_READY`, `BUSY`, `TIMEOUT`,
+  `TRANSPORT_ERROR`) are not cached and retryable writes re-execute under
+  duplicate detection; handshake `ERROR` and AUTH request-ID/replay validation
+  are enforced. AUTH transcript review and secret zeroization remain open.
 - On Windows, heartbeats are disabled in the live client configuration
   (`heartbeat_interval_ms = 0`, `heartbeat_timeout_ms = 0`), and the connection
   runtime has no reconnect helper. A silently dead link is noticed only on I/O.
@@ -462,7 +471,9 @@ and scrubbing do not exist yet.
 1. Format-v2 whole-file rollback to an older coherent snapshot (or replaying a
    leftover older-generation journal after a superblock rollback) remains
    undetectable without a trusted external monotonic anchor; no rekey path yet.
-2. HDP session-layer audit gaps and unreviewed AUTH/pairing design.
+2. Unreviewed AUTH/pairing design and remaining secure-transport/secret-hygiene
+   audit gaps (key-match verification, zeroization, pairing token redaction and
+   per-IP failure limits).
 3. Control token readable by local Users by installer design; no per-user control
    authorization; unbounded control threads / no rate limiting.
 4. Unverified driver and device ACL; unsigned binaries; no production signing.

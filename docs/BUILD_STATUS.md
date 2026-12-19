@@ -40,8 +40,8 @@ TRIM/UNMAP, reconnect, and real performance remain unverified.**
 
 - **Rust workspace:** 19 crates; `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass
-  with **296 tests, 0 failures** (breakdown in section 3).
-- **Windows binaries:** `target/release/hyperdrive-service.exe` (2,840,576
+  with **313 tests, 0 failures** (breakdown in section 3).
+- **Windows binaries:** `target/release/hyperdrive-service.exe` (2,845,184
   bytes) and `target/release/hyperdrive-desktop.exe` (7,499,776 bytes) build
   and pass console/window smoke tests on this host.
 - **Windows service:** real `HyperDriveXService` SCM host + `--console` mode,
@@ -112,8 +112,8 @@ TRIM/UNMAP, reconnect, and real performance remain unverified.**
 
 | Component | Status | Evidence / gaps |
 | --- | --- | --- |
-| HDP v1 wire codec, payloads, framing | TESTED | 54 tests in `protocol/hdp` (unit 5, malformed 8, protocol 7, session 33, vectors 1) |
-| HDP session engine (sans-I/O) | TESTED | Handshake, retries/dedup with bounded pinned cache + `BUSY` backpressure, `BlockWrite + BUSY` retry acceptance, cancel, close/reset, heartbeat, proposed AUTH, bounded PARTIAL reassembly; other medium audit gaps and independent security review remain |
+| HDP v1 wire codec, payloads, framing | TESTED | 71 tests in `protocol/hdp` (unit 7, malformed 8, protocol 7, session 48, vectors 1) |
+| HDP session engine (sans-I/O) | TESTED | Handshake including `ERROR`/request-ID checks (`HandshakeRejected`/`AuthFailed`/`OpenRejected`), retries/dedup with bounded pinned cache + `BUSY` backpressure, `BlockWrite + BUSY` retry acceptance, cancel, close/reset (reset only in `SUSPENDED`), heartbeat, proposed AUTH with feature-bit enforcement and challenge replay, bounded `PARTIAL` reassembly with negotiated `max_payload` on logical payloads, transient errors uncached, response-flagged `DISCONNECT`/client `ERROR` rejection; independent AUTH review remains |
 | Kotlin/JVM vector conformance + fuzz targets | IMPLEMENTED (historically run) | Harness and fuzz crate exist; not run on this host |
 | Block store v1 (plaintext) | TESTED | 39 storage-engine tests total; Linux/Windows Rust tests only, no device power-cut test |
 | Block store v2 (AES-256-GCM) | TESTED (core) | 39 storage-engine tests total; encrypted data slots, journal payloads, and checkpoints; keyed HMAC-SHA256 superblocks; persisted monotonic nonce allocator with 65,536-sequence synced reservations and high-water recovery; Argon2id password KDF or raw/DPAPI key; used by Windows vault; not wired to Android JNI/app/server; whole-file rollback residual risk |
@@ -143,13 +143,13 @@ TRIM/UNMAP, reconnect, and real performance remain unverified.**
 
 ## 3. Tests on this host
 
-`cargo test --workspace` on 2026-12-19: **296 passed, 0 failed** (31 test
+`cargo test --workspace` on 2026-12-19: **313 passed, 0 failed** (31 test
 binaries with tests + 18 doc-test suites; 0 ignored; 0 doc tests; 43 test
 harness invocations including empty unit-test targets).
 
 | Suite | Tests |
 | --- | ---: |
-| `hdp` (unit, malformed, protocol, session, vectors) | 54 |
+| `hdp` (unit, malformed, protocol, session, vectors) | 71 |
 | `hyperdrive-android` (JNI host) | 4 |
 | `hyperdrive-android-transport` | 3 |
 | `hyperdrive-storage` (unit 3 + service 4 + store 32) | 39 |
@@ -168,7 +168,23 @@ harness invocations including empty unit-test targets).
 | `hyperdrive-windows-abi` | 8 |
 | `hyperdrive-windows-connection` | 2 |
 | `hyperdrive-desktop` | 11 |
-| **Total** | **296** |
+| **Total** | **313** |
+
+Coverage added in the 2026-12-19 HDP hardening pass (71 `hdp` tests, 48
+session):
+
+- Handshake `ERROR` handling in `HELLO_SENT` (`HandshakeRejected`) and wrong
+  request-ID failure; SESSION_OPEN error (`OpenRejected`); AUTH challenge
+  wrong-request-ID failure.
+- AUTH feature-bit rejection in client/server configuration and HELLO/AUTH
+  feature enforcement; exporter label vs transcript domain unit test.
+- Zero/overflow sequence failure with pending cleanup; wrong session ID
+  rejected before sequence check; terminal-state frame rejection.
+- Reassembled request/response above negotiated `max_payload` rejected on both
+  sides; `SESSION_RESET` rejected in `ACTIVE`.
+- Transient `TIMEOUT`/`TRANSPORT_ERROR` errors not cached, read and write
+  retries re-executed; response-flagged `DISCONNECT`/`ERROR` rejected by server
+  and `DISCONNECT` rejected by client.
 
 Coverage added in the 2026-12-19 iSCSI pass:
 
@@ -216,8 +232,8 @@ Verified on this host:
 
 - `cargo fmt --all -- --check` clean.
 - `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- `cargo test --workspace`: 296 passed, 0 failed (2026-12-19).
-- `cargo build --workspace --release` succeeds (service 2,840,576 bytes;
+- `cargo test --workspace`: 313 passed, 0 failed (2026-12-19).
+- `cargo build --workspace --release` succeeds (service 2,845,184 bytes;
   desktop 7,499,776 bytes).
 - Service iSCSI console smoke (`--console --data-dir <temp> --bind-addr
   127.0.0.1:0 --iscsi --iscsi-bind 127.0.0.1:0 --run-seconds 2`): exits 0,
@@ -299,11 +315,11 @@ Unverified (must not be claimed as verified on this host):
 4. Fix remaining open audit risks: heartbeat/reconnect and `SESSION_RESET`
    reconnect; control-server connection/rate limits and own `is_loopback`
    re-check; standard HKDF and zeroization for `KeyHierarchy`/`Vault`,
-   `AuthKey`, `DeviceIdentity`, `PairingRequest`; HDP medium gaps (`ClientSession`
-   `HELLO` error, `observe_sequence`, AUTH validation gaps, PARTIAL
-   `max_payload`, `SessionReset` in Active, `CachePolicy::Skip`); Android
-   single-threaded/IPv4-only/`SystemTime` transport, JNI `catch_unwind`/race/lints,
-   remaining Android lifecycle/start-button/erase-UUID/`PairingStore` issues.
+   `AuthKey`, `DeviceIdentity`, `PairingRequest`, redaction of pairing/control
+   read data, secure-transport key-match verification and per-IP pairing failure
+   limits; Android single-threaded/IPv4-only/`SystemTime` transport, JNI
+   `catch_unwind`/race/lints, remaining Android lifecycle/start-button/erase-UUID/
+   `PairingStore` issues.
 5. Wire format v2 encryption into Android JNI/server/app with Keystore-wrapped
    volume keys, compile the updated Kotlin UI with Gradle, and test on devices.
 6. Run Android device/emulator tests, real two-machine tests, fault injection,

@@ -5,7 +5,7 @@
 
 > **اقرأ هذا أولاً — حالة التحقق بصدق:**
 >
-> - **مُتحقَّق منه محلياً على جهاز تطوير Windows (2026-12-19):** `cargo fmt --all -- --check`، `cargo clippy --workspace --all-targets -- -D warnings`، `cargo test --workspace` (**296 اختباراً ناجحاً، 0 فاشل**)، `cargo build --workspace --release`، واختبارات دخان لوضع `--console` مع وبدون iSCSI، واختبارات loopback داخلية لهدف iSCSI وخدمة `ServiceIscsiBackend`. التفاصيل في [docs/ISCSI_TARGET.md](docs/ISCSI_TARGET.md) و [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
+> - **مُتحقَّق منه محلياً على جهاز تطوير Windows (2026-12-19):** `cargo fmt --all -- --check`، `cargo clippy --workspace --all-targets -- -D warnings`، `cargo test --workspace` (**313 اختباراً ناجحاً، 0 فاشل**)، `cargo build --workspace --release`، واختبارات دخان لوضع `--console` مع وبدون iSCSI (نُفّذت على بناء سابق؛ إعادة بناء HDP اجتازت fmt/clippy/313 اختباراً والبناء release)، واختبارات loopback داخلية لهدف iSCSI وخدمة `ServiceIscsiBackend`. التفاصيل في [docs/ISCSI_TARGET.md](docs/ISCSI_TARGET.md) و [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
 > - **تجربة ميدانية أرسلها المستخدم (غير مُعاد إنتاجها على جهاز التطوير):** وصل `service.log` وتشخيصات Desktop من تشغيل `--console` للخدمة (v0.1.0، مجلد البيانات `C:\Users\kabah\AppData\Local\HyperDriveX-Dev`). السجل والتشخيصات يُظهران: اقتران الهاتف `xmidleg` عبر ADB forward إلى `127.0.0.1:41443`، ثم اتصال `ACTIVE` بجلسة `12287393318736183931` بحجم **1 GiB** (`262144` بلوك × `4096` بايت)، هدف iSCSI يعمل على `127.0.0.1:3260` باسم `iqn.2026-01.local.hyperdrive:disk0`، و`active_connections=1`، `active_sessions=1`، `logins=3`، `logouts=2`، `commands=57110`، `scsi_commands=41326`، `reads=27721`، `writes=13222`، `flushes=2`، `unmaps=0`، `bytes_read=1472245760`، `bytes_written=1466130432`، `rejected_logins=0`، `protocol_errors=0`. أفاد المستخدم ببناء APK عبر GitHub Codespaces، وتهيئة القرص GPT/NTFS في Disk Management، وتثبيت Counter-Strike 1.6 على القرص وتشغيله. تحذيرا `control authentication rejected` في البداية (12:09 UTC) كانا من control API قبل نجاح اتصال Desktop، وليسا من iSCSI (`rejected_logins=0`). `allocated_blocks=0` في التشخيصات هو **لقطة وقت الاتصال** من bootstrap الهاتف وليست تخصيصاً حياً. `vault.exists=false` و`gaming_mode=false` و`driver_bridge_configured=false` (هذه المسارات لم تُستخدم في التجربة).
 > - **ما زال غير مُتحقَّق منه / ناقص الأدلة (أرسل نواتج القسم 10):**
 >   - نواتج `iscsicli SessionList` وDisk Management و`Get-Disk` و`Get-Volume`، واختبار النسخ/البصمة، و`Write-VolumeCache` الخام.
@@ -55,7 +55,7 @@
 | `docs/INSTALLATION_GUIDE.md` | بناء وتثبيت الخدمة والدرايفر |
 | `docs/SECURITY_MODEL.md` | نموذج التهديد والحدود الأمنية |
 | `docs/KNOWN_LIMITATIONS.md` | القيود المعروفة |
-| `docs/TEST_RESULTS.md` | نتائج الاختبارات الحالية (296 اختباراً) |
+| `docs/TEST_RESULTS.md` | نتائج الاختبارات الحالية (313 اختباراً) |
 | `android/README.md` | تفاصيل تطبيق الأندرويد وبناءه |
 | `install.ps1` + `installer/*.ps1` | مثبّتات Windows (تحتاج PowerShell بصلاحيات Admin) |
 
@@ -252,7 +252,7 @@ cargo build --release -p hyperdrive-service -p hyperdrive-desktop
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test --workspace
   ```
-  النتيجة المتوقعة على هذا الكود: **296 passed، 0 failed**.
+  النتيجة المتوقعة على هذا الكود: **313 passed، 0 failed**.
 - النواتج:
   ```text
   target\release\hyperdrive-service.exe
@@ -829,7 +829,7 @@ cd D:\HyperDriveX
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-# المتوقع: 296 passed, 0 failed, 0 ignored
+# المتوقع: 313 passed, 0 failed, 0 ignored
 
 # مجموعات iSCSI المركزة
 cargo test -p hyperdrive-iscsi

@@ -63,7 +63,7 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-Expected: 296 tests pass, 0 failures; release binaries at
+Expected: 313 tests pass, 0 failures; release binaries at
 `target\release\hyperdrive-service.exe` and
 `target\release\hyperdrive-desktop.exe`. See `TEST_RESULTS.md` for the full
 breakdown and evidence.
@@ -318,13 +318,15 @@ See `installer/quarantine/README.md`.
 
 ## 8. What is verified vs not
 
-Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 296 tests including
-61 `windows/iscsi` and 27 service tests, release build, service `--console`
-smoke with file creation and clean exit, iSCSI-enabled console smoke printing
-the listener banner on an ephemeral loopback port without persisting
+Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 313 tests including
+71 `hdp`, 61 `windows/iscsi` and 27 service tests, release build, service
+`--console` smoke with file creation and clean exit, iSCSI-enabled console smoke
+printing the listener banner on an ephemeral loopback port without persisting
 `iscsi_enabled`, default disabled smoke, earlier driver-bridge missing-device
 smoke, desktop window launch/close smoke, PowerShell parse + non-admin guards,
-stub-header C syntax compile).
+stub-header C syntax compile). The console/desktop smokes ran on the earlier
+service build; the HDP-hardening rebuild passed fmt/clippy/313 tests/release
+build and its smokes were not repeated.
 
 Not verified here: in-house loopback tests of the iSCSI target and
 `ServiceIscsiBackend` cover correctness only. The user-reported field run on

@@ -65,10 +65,12 @@ a Windows computer as the virtual disk host.
 ## What exists
 
 - `protocol/hdp`: HDP v1 header, payloads, framing, validation, incremental
-  stream decoder, sans-I/O client/server session engines (handshake, retries,
-  bounded pinned duplicate cache, `BlockWrite + BUSY` retry semantics,
-  cancellation, heartbeat, close/reset, proposed AUTH, bounded PARTIAL
-  reassembly), 28 golden vectors, fuzz targets, and JVM conformance (54 tests).
+  stream decoder, sans-I/O client/server session engines (handshake with
+  `ERROR`/request-ID checks, retries, bounded pinned duplicate cache,
+  `BlockWrite + BUSY` retry semantics, cancellation, heartbeat, close/reset
+  only from `SUSPENDED` after suspension, proposed AUTH with feature/replay
+  validation, bounded PARTIAL reassembly within negotiated `max_payload`),
+  28 golden vectors, fuzz targets, and JVM conformance (71 tests in the crate).
 - `android/storage-engine`: journaled sparse 4 KiB block store with dual
   superblocks, alternating checkpoints, WAL recovery, TRIM, exclusive locking,
   and hardened format v2 authenticated encryption (AES-256-GCM for data slots,
@@ -164,17 +166,20 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-Results on 2026-12-19 (iSCSI pass):
+Results on 2026-12-19 (latest: HDP hardening pass; iSCSI-pass results remain):
 
 - `cargo fmt --all -- --check`: PASS.
 - `cargo clippy --workspace --all-targets -- -D warnings`: PASS.
-- `cargo test --workspace`: **296 passed, 0 failed, 0 ignored** (all Rust tests
-  in the workspace: HDP 54; shared crates 27; Android Rust crates 51; Windows
+- `cargo test --workspace`: **313 passed, 0 failed, 0 ignored** (all Rust tests
+  in the workspace: HDP 71; shared crates 27; Android Rust crates 51; Windows
   crates 164 including `windows/iscsi` 61, `windows/service` 27,
   `windows/desktop` 11, `control-api` 6).
 - `cargo build --workspace --release`: PASS; release binaries
-  `target/release/hyperdrive-service.exe` (2,840,576 bytes) and
-  `target/release/hyperdrive-desktop.exe` (7,499,776 bytes).
+  `target/release/hyperdrive-service.exe` (2,845,184 bytes) and
+  `target/release/hyperdrive-desktop.exe` (7,499,776 bytes). The iSCSI-pass
+  console/iSCSI smokes below were run on the earlier 2,840,576-byte service
+  build; the HDP-hardening rebuild was verified by fmt/clippy/313 tests/release
+  build and the smokes were not repeated.
 - Service console smoke with iSCSI enabled
   (`--console --data-dir <temp> --bind-addr 127.0.0.1:0 --iscsi --iscsi-bind
   127.0.0.1:0 --run-seconds 2`): exited 0, printed `iSCSI target listening on
