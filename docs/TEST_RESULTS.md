@@ -4,16 +4,18 @@ Date: 2026-12-20
 
 Status: **Windows host Rust workspace, release binaries, driver stub/harness
 checks, service/desktop smoke tests, and in-house loopback iSCSI tests pass.
-The latest local pass (2026-12-20: Android transport concurrency/dual-stack/
-monotonic-clock/cancellation hardening and JNI panic/lifecycle hardening across
-`android/transport`, `android/jni`, and `shared/secure-transport`) passes
-fmt/clippy/**348 tests** and rebuilds the release service binary
-(`hyperdrive-service.exe` 2,895,872 bytes, SHA-256
-`0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`) plus the
-local host JNI cdylib (`hyperdrive_android.dll` 2,185,216 bytes);
-`hyperdrive-desktop.exe` is unchanged from the earlier heartbeat/reconnect
-build. The console/iSCSI/desktop smokes were last run on an earlier
-2,840,576-byte service build and were not repeated on this rebuild. No Android
+The latest local pass (2026-12-20: format-v2 external rollback anchor APIs,
+whole-store rekey, creation/rekey cleanup, ordered write/sync fault-injection
+tests in `android/storage-engine`, and legacy-helper isolation in
+`windows/encryption`/`windows/service`) passes fmt/clippy/**364 tests** and
+rebuilds the release binaries: `hyperdrive-service.exe` 2,899,968 bytes
+(SHA-256 `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`),
+`hyperdrive-desktop.exe` 7,499,776 bytes (SHA-256
+`171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`), and the
+local host JNI cdylib `hyperdrive_android.dll` 2,188,288 bytes (SHA-256
+`79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`).
+The console/iSCSI/desktop smokes were last run on an earlier 2,840,576-byte
+service build and were not repeated on this rebuild. No Android
 NDK `.so` or APK was rebuilt here, and the 34 JNI exports were not invoked
 through a real JVM or device. A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
 supplies `service.log` + diagnostics showing real Windows iSCSI Initiator
@@ -54,31 +56,33 @@ cargo build --workspace --release
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS (exit 0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) |
-| `cargo test --workspace` | PASS — **348 passed, 0 failed, 0 ignored** across 43 test harness invocations (34 test binaries with tests + 9 empty unit/test targets) and 18 doc-test suites (0 doc tests) |
+| `cargo test --workspace` | PASS — **364 passed, 0 failed, 0 ignored** across 43 test harness invocations (34 test binaries with tests + 9 empty unit/test targets) and 18 doc-test suites (0 doc tests) |
 | `cargo build --workspace --release` | PASS (exit 0) |
 
 The latest full workspace test log is kept at
-`$env:TEMP\opencode\test-workspace.log` (68,384 bytes, 61 result lines);
+`$env:TEMP\opencode\test-workspace.log` (71,514 bytes, 61 result lines);
 earlier logs remain in the session temp directory.
 
-Release artifacts (`target/release/`, 2026-12-20 local for the Android
-transport/JNI hardening build; `hyperdrive-service.exe` was rebuilt and
-`hyperdrive-desktop.exe` is unchanged from the earlier heartbeat/reconnect
-build, verified present with its prior hash):
+Release artifacts (`target/release/`, 2026-12-20 local for the format-v2
+anchor/rekey/legacy-isolation build):
 
 | Binary | Size (bytes) | SHA-256 |
 | --- | ---: | --- |
-| `hyperdrive-service.exe` | 2,895,872 | `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643` |
+| `hyperdrive-service.exe` | 2,899,968 | `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666` |
 | `hyperdrive-desktop.exe` | 7,499,776 | `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130` |
 
 The local host build also produced `target/release/hyperdrive_android.dll`
-(2,185,216 bytes, SHA-256
-`10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`); this is a
+(2,188,288 bytes, SHA-256
+`79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`); this is a
 Windows cdylib artifact of `android/jni`, **not** an Android NDK `.so`, and no
 Android/Kotlin/JVM/device execution was performed here.
 
-Earlier local builds (now superseded): the control-server hardening pass
+Earlier local builds (now superseded): the Android transport/JNI hardening pass
 produced `hyperdrive-service.exe` 2,895,872 bytes
+(`0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`) and local
+host cdylib `hyperdrive_android.dll` 2,185,216 bytes
+(`10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`); the
+control-server hardening pass produced `hyperdrive-service.exe` 2,895,872 bytes
 (`CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`); the
 heartbeat/reconnect pass produced `hyperdrive-service.exe` 2,874,880 bytes
 (`51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`);
@@ -93,13 +97,13 @@ These local binaries are unsigned and have not been published; the assets on
 release `v0.1.0-test.1` (id `489124813`, prerelease, tag `e5734c9`) predate
 the later hardening passes.
 
-## 3. Rust test breakdown (348 passed)
+## 3. Rust test breakdown (364 passed)
 
 | Crate | Test target(s) | Tests |
 | --- | --- | ---: |
 | `protocol/hdp` | unit 8, `malformed` 8, `protocol` 7, `session` 48, `vectors` 1 | 72 |
 | `android/jni` | unit 2, `host` 4 | 6 |
-| `android/storage-engine` | unit 3, `service` 4, `store` 32 | 39 |
+| `android/storage-engine` | unit 13 (anchor 2, crypto 2, format 1, store 8), `service` 4, `store` 38 | 55 |
 | `android/transport` | unit 3, `transport` (loopback) 10 | 13 |
 | `android/server` | `host` | 5 |
 | `windows/translator` | `translator` (mock server) | 8 |
@@ -116,7 +120,7 @@ the later hardening passes.
 | `shared/secure-transport` | `transport` | 16 |
 | `shared/hdp-io` | `io` | 2 |
 | `shared/windows-abi` | unit | 8 |
-| **Total** | | **348** |
+| **Total** | | **364** |
 
 ### 3.1 Coverage added in the 2026-12-19 loopback iSCSI pass
 
@@ -168,8 +172,8 @@ the later hardening passes.
   `pinned_duplicate_cache_enforces_count_limit_and_backpressures_writes` (and
   companion tests) prove pinned duplicate-cache entries are bounded by hard
   count/byte limits with `BUSY` backpressure instead of growing without bound.
-- **Format v2 hardening (audit #4/#5, `android/storage-engine`, 32 store tests
-  total):**
+- **Format v2 hardening (audit #4/#5, `android/storage-engine`, then 32 store
+  tests; now 38):**
   `encrypted_superblock_mac_rejects_forgery_and_falls_back_to_backup`,
   `encrypted_checkpoints_are_authenticated_and_hide_mapping`,
   `encrypted_checkpoint_header_tamper_and_relocation_are_rejected`,
@@ -201,7 +205,12 @@ the later hardening passes.
   invalidation tests.
 
 The `windows/service` legacy `Service` API and `windows/service/tests/service.rs`
-were intentionally left unchanged; all previous tests still pass.
+were intentionally left unchanged; all previous tests still pass. (Later
+2026-12-20 legacy-isolation pass: the synthetic `Service` moved to
+`windows/service/src/legacy.rs` and is exported as
+`hyperdrive_service::legacy::Service`; the test file imports that path and
+`hyperdrive_encryption::legacy::{KeyHierarchy, Vault}`. Live service runtime,
+vault, and test counts are unchanged.)
 
 ### 3.3 Coverage added in the 2026-12-19 HDP hardening pass
 
@@ -233,7 +242,11 @@ were intentionally left unchanged; all previous tests still pass.
   (`9da4aa25…7a8f` / `851398a1…244e6`) and asserts epochs differ;
   `secret_types_zeroize_on_drop` covers `EncryptionEngine`, `KeyHierarchy`, and
   `Vault`; `key_hierarchy_debug_redacts_key_material` verifies `REDACTED`
-  output without key bytes.
+  output without key bytes. (Later 2026-12-20 legacy-isolation pass:
+  `KeyHierarchy`/`Vault`/HKDF helpers moved to
+  `hyperdrive_encryption::legacy` with imports updated; `EncryptionEngine` and
+  format-v2 helpers remain at the crate root and the 20-test count is
+  unchanged.)
 - **`shared/control-api` (7 unit tests, +1):**
   `read_result_debug_output_redacts_data` verifies both `RemoteReadResult` and
   `VaultReadResult` print `data: "<redacted>"` while keeping metadata fields.
@@ -382,6 +395,69 @@ were intentionally left unchanged; all previous tests still pass.
   are not invoked through a real JVM/device, no NDK/APK rebuild here, and the
   Android app still opens plaintext v1 stores.
 
+### 3.8 Coverage added in the 2026-12-20 format-v2 anchor/rekey/fault-injection and legacy-isolation pass
+
+- **`android/storage-engine` (55 tests: unit 13, `service` 4, store 38; net
+  +16):**
+  - `anchor` unit 2: `anchor_record_roundtrip_and_detects_tamper` (84-byte
+    `HDXANCH1` encoding/decoding plus checksum, magic, length, zero-UUID, and
+    zero-generation validation) and
+    `anchor_file_roundtrips_replaces_and_rejects_corruption` (atomic
+    temp+rename replacement, single record file, no temp leftovers, corrupt
+    length).
+  - Store unit 8 using thread-local `file_io` fault injection:
+    `creation_failure_cleans_partial_file_and_leaves_anchor_absent` (failed
+    `sync_data`, failed `sync_all`, and failing anchor store each abort
+    creation, remove the partial store file, and leave no anchor record);
+    `torn_journal_commit_error_is_reported_without_applying` and
+    `torn_journal_commit_without_error_is_discarded_on_reopen` (torn commit
+    write error returns `Io` with no in-memory apply; a torn write that reports
+    success is discarded on reopen with `journal_tail_discarded`);
+    `checkpoint_superblock_a_failure_falls_back_to_backup_with_journal` and
+    `checkpoint_superblock_b_failure_leaves_primary_checkpoint_durable`;
+    `nonce_reservation_failure_keeps_existing_reservation_usable`,
+    `failed_reservation_sync_recovers_conservative_high_water` (reopen advances
+    to `2 * NONCE_RESERVATION_BATCH`), and
+    `torn_superblock_a_falls_back_to_backup_after_reservation`.
+  - `tests/store.rs` +6:
+    `anchored_plaintext_store_advances_anchor_and_detects_rollback` (anchor
+    advances on writes/checkpoints; restoring the older coherent generation-2
+    snapshot is rejected with `RollbackDetected` while the same snapshot still
+    opens unanchored), `anchored_encrypted_store_tracks_high_water_and_detects_rollback`,
+    `anchored_open_rejects_missing_or_foreign_anchor_and_updates_stale_anchor_forward`
+    (missing/foreign UUID `AnchorMismatch`, pre-existing anchor rejected before
+    creating the file, stale anchor forward-updated on open),
+    `rekey_with_key_rotates_epoch_rewrites_dirty_overlay_and_rejects_old_key`
+    (epoch 2, generation increment, dirty overlay preserved, invalid short key
+    rejected before mutation, old key `WrongKey`, no temp leftovers, subsequent
+    writes work), `rekey_with_password_rotates_credentials_preserves_trims_and_updates_anchor`
+    (overwrite overlay, trim, overlay-only LBA, anchor update, old password
+    rejected), and `rekey_rejects_plaintext_and_invalid_keys_without_corrupting_store`.
+  - `service.rs` maps `StoreError::RollbackDetected` and
+    `StoreError::AnchorMismatch` to `codes::INTEGRITY_ERROR` with message
+    `"block store encryption, key, or rollback verification failed"` (service
+    test count unchanged at 4).
+- **Legacy helper isolation (test counts unchanged):**
+  - `windows/encryption` stays 20 tests (unit 4, `encryption` 12, `migration`
+    4). `KeyHierarchy`, `Vault`, `KeyHierarchyError`, `derive_data_key`, and
+    the RFC 5869 HKDF helpers moved to `windows/encryption/src/legacy.rs` and
+    are exported only through `pub mod legacy`
+    (`hyperdrive_encryption::legacy::...`, no top-level re-export);
+    `EncryptionEngine` and format-v2 helpers remain live in `lib.rs`. The HKDF
+    change alters derived epoch keys; these in-memory/legacy helpers have no
+    persisted derivation compatibility to preserve.
+  - `windows/service` stays 36 tests (unit 19, `iscsi` 5, `runtime` 11,
+    `service` 1). The synthetic `Service` moved to
+    `windows/service/src/legacy.rs`, exported only through `pub mod legacy`
+    (`hyperdrive_service::legacy::Service`); live runtime/vault/control-server
+    modules are untouched. Test imports were updated to the legacy paths.
+- **Limits:** fault injection is test-only (`#[cfg(test)]`, thread-local
+  write/sync hooks) and simulates failed/torn writes and sync errors, not real
+  power loss. Anchored rollback detection requires the anchor state to remain
+  outside the store's rollback domain; `AnchorFile` is a reference file, not a
+  hardware root of trust. Rekey/anchor temp-file cleanup and atomic rename were
+  exercised on this Windows host only, not on Android devices/filesystems.
+
 ## 4. Smoke tests and script checks on this host
 
 | Check | Result |
@@ -402,9 +478,12 @@ smoke rows above used the earlier 2,840,576-byte service build; the HDP
 hardening rebuild (2,845,184 bytes), the secret-hygiene/HKDF/
 secure-transport rebuild (2,847,232 bytes, 2026-12-20), the
 heartbeat/reconnect rebuild (2,874,880 bytes, 2026-12-20), the
-control-server hardening rebuild (2,895,872 bytes, 2026-12-20), and the
+control-server hardening rebuild (2,895,872 bytes, 2026-12-20), the
 Android transport/JNI hardening rebuild (2,895,872 bytes, SHA-256
 `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`,
+2026-12-20), and the format-v2 anchor/rekey/legacy-isolation rebuild
+(2,899,968 bytes, SHA-256
+`9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`,
 2026-12-20) passed fmt/clippy/workspace tests and `cargo build --release`, but
 the console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
 
@@ -468,8 +547,17 @@ the console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
   across service restarts (the limiter is in-memory); all loopback peers share
   `127.0.0.1` for the per-peer limit.
 - **No persistent at-rest correctness test on a device.** The v2 format tests
-  simulate corruption/torn writes in the Rust test suite; there is no Android
-  power-cut or filesystem test.
+  simulate corruption/torn writes and inject write/sync failures in the Rust
+  test suite; there is no Android power-cut or filesystem test.
+- **External rollback anchors and rekey are host-only core evidence.** Anchored
+  tests use `AnchorFile` or a failing test anchor; `AnchorFile` is a reference
+  checksummed file whose `sync_all`+rename path was exercised on this Windows
+  host, not a hardware root of trust, and nothing prevents an attacker from
+  rolling back the store and anchor together if both are in the same domain.
+  Rekey tests cover key/password rotation, dirty overlay, trims, and atomic
+  temp-file rename on Windows; they do not cover real power loss, Android
+  filesystems, or integration with the Windows vault/desktop/Android app (none
+  of which wire anchors or rekey yet).
 - **No performance, soak, fault-injection (network drop/power loss), or
   sustained fuzzing results** exist. Gaming Mode's idle-CPU/yield tradeoff and
   all iSCSI timings are unmeasured.
@@ -606,8 +694,8 @@ install the unsigned/test-signed driver on a primary machine.
    Management/NTFS/`iscsicli` output collection.
 6. Android device/emulator tests: compile the updated Kotlin UI and build the
    APK here or in CI, Keystore, foreground service lifecycle, JNI panic/lifecycle
-   hardening and all 34 JNI exports through a real JVM, format-v2 wiring,
-   power-cut recovery.
+   hardening and all 34 JNI exports through a real JVM, format-v2 wiring
+   (including anchored rollback/rekey APIs), power-cut recovery.
 7. Fault injection (link drop mid-write, process kill, storage full, journal
    full), sustained fuzzing (HDP sessions/AUTH/PARTIAL, storage metadata,
    windows-abi, iSCSI PDUs), benchmarks (`diskspd`/`fio`/`iperf3`), Gaming Mode

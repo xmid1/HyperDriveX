@@ -620,6 +620,24 @@ Verified on this Windows host (2026-12-19):
 > (SHA-256 `10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`,
 > not an NDK `.so`). iSCSI-specific results below are unchanged; smokes were
 > not repeated on this rebuild, and no Android JVM/device run exists here.
+>
+> Later 2026-12-20 format-v2 anchor/rekey/fault-injection and legacy-isolation
+> pass: workspace total **364 tests** (`android/storage-engine` 55: unit 13
+> incl. 2 anchor + 2 crypto + 1 format + 8 store fault-injection/cleanup,
+> `service` 4, store 38 incl. 6 anchored/rekey integration tests; other iSCSI
+> crates unchanged: `hyperdrive-iscsi` 61, `hyperdrive-service` 36,
+> `hyperdrive-desktop` 11, `hyperdrive-control-api` 7), service binary
+> 2,899,968 bytes (SHA-256
+> `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`),
+> desktop rebuilt at 7,499,776 bytes (SHA-256
+> `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`), local
+> host JNI cdylib `hyperdrive_android.dll` 2,188,288 bytes (SHA-256
+> `79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`, not an
+> NDK `.so`). Legacy `KeyHierarchy`/`Vault`/HKDF moved to
+> `hyperdrive_encryption::legacy` and synthetic `Service` to
+> `hyperdrive_service::legacy` (exports only via `legacy` modules; iSCSI/test
+> counts unchanged). Smokes were not repeated on this rebuild; real Microsoft
+> Initiator/NTFS/reconnect/TRIM/benchmarks remain unverified here.
 
 - `cargo fmt --all -- --check`: clean (rerun after the last code edit; docs-only
   changes after that do not affect Rust formatting).

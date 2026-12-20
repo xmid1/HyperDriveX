@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use hyperdrive_encryption::{
@@ -8,12 +10,13 @@ use hyperdrive_encryption::{
     KDF_SALT_LEN, KEY_VERIFIER_LEN,
 };
 
+use crate::anchor::{AnchorRecord, RollbackAnchor};
 use crate::crypto::{
     checkpoint_slot_header, journal_payload_sequence, random_nonzero_bytes, CryptoContext,
     DATA_SLOT_SIZE, JOURNAL_ENCRYPTED_OVERHEAD,
 };
 use crate::error::StoreError;
-use crate::file_io::{read_exact_at, write_all_at};
+use crate::file_io::{read_exact_at, sync_all, sync_data, write_all_at};
 use crate::format::{
     align_up, decode_commit, decode_header, decode_txn, encode_commit, encode_record, encode_txn,
     hash, Checkpoint, EncryptionHeader, RecordHeader, RecordKind, Run, Superblock, TxnOp, TxnOpRef,
@@ -37,6 +40,7 @@ const INITIAL_KEY_EPOCH: u64 = 1;
 /// high-water mark can be persisted once per batch instead of on every write.
 const NONCE_RESERVATION_BATCH: u64 = 65_536;
 const INITIAL_NONCE_RESERVATION: u64 = NONCE_RESERVATION_BATCH;
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 const _: () = assert!(ENCRYPTION_SALT_LEN == KDF_SALT_LEN);
 const _: () = assert!(ENCRYPTION_VERIFIER_LEN == KEY_VERIFIER_LEN);
 
@@ -280,6 +284,71 @@ impl Drop for ProcessLock {
     }
 }
 
+/// Cleanup guard for a newly created store image or rekey temp file.
+///
+/// The file handle is closed before removal because Windows cannot unlink an
+/// open file. The guard is disarmed only after the store image is durable (and,
+/// for anchored creation, the external anchor has been stored).
+#[derive(Debug)]
+struct PendingFile {
+    file: Option<File>,
+    path: PathBuf,
+    armed: bool,
+}
+
+impl PendingFile {
+    fn new(file: File, path: &Path) -> Self {
+        Self {
+            file: Some(file),
+            path: path.to_path_buf(),
+            armed: true,
+        }
+    }
+
+    fn file(&self) -> Result<&File, StoreError> {
+        self.file
+            .as_ref()
+            .ok_or(StoreError::Corrupt("pending store file is closed"))
+    }
+
+    fn finish(mut self) -> Result<File, StoreError> {
+        let file = self
+            .file
+            .take()
+            .ok_or(StoreError::Corrupt("pending store file is closed"))?;
+        self.armed = false;
+        Ok(file)
+    }
+}
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        if self.armed {
+            drop(self.file.take());
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Stores `(generation, last_txn, nonce_high_water)` into an external anchor.
+fn store_anchor_record(
+    anchor: Option<&dyn RollbackAnchor>,
+    geometry: &Geometry,
+    generation: u64,
+    last_txn: u64,
+    nonce_high_water: u64,
+) -> Result<(), StoreError> {
+    let Some(anchor) = anchor else {
+        return Ok(());
+    };
+    anchor.store(&AnchorRecord {
+        disk_uuid: geometry.disk_uuid,
+        generation,
+        last_txn,
+        nonce_high_water,
+    })
+}
+
 #[derive(Debug)]
 pub struct Store {
     file: File,
@@ -297,6 +366,8 @@ pub struct Store {
     /// Last superblock durably written for this store; keeps the persisted
     /// nonce high-water mark and checkpoint metadata for the next update.
     superblock: Superblock,
+    /// Optional external monotonic anchor used to detect whole-file rollback.
+    anchor: Option<Box<dyn RollbackAnchor>>,
 }
 
 enum OpenCredentials<'a> {
@@ -307,7 +378,18 @@ enum OpenCredentials<'a> {
 impl Store {
     /// Creates a new plaintext format-v1 store.
     pub fn create(path: &Path, config: &StoreConfig) -> Result<(Self, RecoveryReport), StoreError> {
-        Self::create_internal(path, config, None)
+        Self::create_internal(path, config, None, None)
+    }
+
+    /// Creates a new plaintext format-v1 store bound to an external monotonic
+    /// rollback anchor. Creation fails with [`StoreError::AnchorMismatch`] if
+    /// the anchor already contains a record.
+    pub fn create_with_anchor(
+        path: &Path,
+        config: &StoreConfig,
+        anchor: Box<dyn RollbackAnchor>,
+    ) -> Result<(Self, RecoveryReport), StoreError> {
+        Self::create_internal(path, config, None, Some(anchor))
     }
 
     /// Creates a new encrypted format-v2 store with a password-derived key.
@@ -320,7 +402,22 @@ impl Store {
         let key = derive_password_key(password, &salt).map_err(|_| {
             StoreError::Encryption("password key derivation failed (use a non-empty password)")
         })?;
-        Self::create_encrypted_internal(path, config, key, salt)
+        Self::create_encrypted_internal(path, config, key, salt, None)
+    }
+
+    /// Creates a new encrypted format-v2 store with a password-derived key and
+    /// an external monotonic rollback anchor.
+    pub fn create_encrypted_with_anchor(
+        path: &Path,
+        config: &StoreConfig,
+        password: &str,
+        anchor: Box<dyn RollbackAnchor>,
+    ) -> Result<(Self, RecoveryReport), StoreError> {
+        let salt = random_nonzero_bytes::<ENCRYPTION_SALT_LEN>()?;
+        let key = derive_password_key(password, &salt).map_err(|_| {
+            StoreError::Encryption("password key derivation failed (use a non-empty password)")
+        })?;
+        Self::create_encrypted_internal(path, config, key, salt, Some(anchor))
     }
 
     /// Creates a new encrypted format-v2 store with a caller-supplied 256-bit
@@ -332,7 +429,20 @@ impl Store {
     ) -> Result<(Self, RecoveryReport), StoreError> {
         let key = key_from_bytes(key.as_ref())?;
         let salt = random_nonzero_bytes::<ENCRYPTION_SALT_LEN>()?;
-        Self::create_encrypted_internal(path, config, key, salt)
+        Self::create_encrypted_internal(path, config, key, salt, None)
+    }
+
+    /// Creates a new encrypted format-v2 store with a caller-supplied 256-bit
+    /// key and an external monotonic rollback anchor.
+    pub fn create_encrypted_with_key_and_anchor(
+        path: &Path,
+        config: &StoreConfig,
+        key: impl AsRef<[u8]>,
+        anchor: Box<dyn RollbackAnchor>,
+    ) -> Result<(Self, RecoveryReport), StoreError> {
+        let key = key_from_bytes(key.as_ref())?;
+        let salt = random_nonzero_bytes::<ENCRYPTION_SALT_LEN>()?;
+        Self::create_encrypted_internal(path, config, key, salt, Some(anchor))
     }
 
     fn create_encrypted_internal(
@@ -340,6 +450,7 @@ impl Store {
         config: &StoreConfig,
         key: [u8; 32],
         salt: [u8; KDF_SALT_LEN],
+        anchor: Option<Box<dyn RollbackAnchor>>,
     ) -> Result<(Self, RecoveryReport), StoreError> {
         let verifier = derive_key_verifier(&key, &config.disk_uuid, &salt, INITIAL_KEY_EPOCH);
         let header = EncryptionHeader {
@@ -348,14 +459,20 @@ impl Store {
             salt,
             verifier,
         };
-        Self::create_internal(path, config, Some((key, header)))
+        Self::create_internal(path, config, Some((key, header)), anchor)
     }
 
     fn create_internal(
         path: &Path,
         config: &StoreConfig,
         encrypted: Option<([u8; 32], EncryptionHeader)>,
+        anchor: Option<Box<dyn RollbackAnchor>>,
     ) -> Result<(Self, RecoveryReport), StoreError> {
+        if let Some(anchor) = anchor.as_deref() {
+            if anchor.load()?.is_some() {
+                return Err(StoreError::AnchorMismatch);
+            }
+        }
         let geometry = Geometry::from_config(config, encrypted.is_some())?;
         let image_len = geometry.image_len()?;
         let file = OpenOptions::new()
@@ -363,13 +480,14 @@ impl Store {
             .write(true)
             .create_new(true)
             .open(path)?;
-        match file.try_lock() {
+        let pending = PendingFile::new(file, path);
+        match pending.file()?.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Err(StoreError::Locked),
             Err(std::fs::TryLockError::Error(error)) => return Err(StoreError::Io(error)),
         }
         let process_lock = ProcessLock::acquire(path)?;
-        file.set_len(image_len)?;
+        pending.file()?.set_len(image_len)?;
         let checkpoint = Checkpoint {
             generation: 1,
             last_txn: 0,
@@ -380,10 +498,12 @@ impl Store {
         let (crypto, encryption_header, superblock) = match encrypted {
             Some((key, header)) => {
                 let mut context = CryptoContext::new(key, header.key_epoch, geometry.disk_uuid);
-                // The reservation is persisted (and signed) into both
-                // superblocks before the seed checkpoint ciphertext is written
-                // to disk, so the first sequence can never be reused after a
-                // crash even if creation is interrupted.
+                // The reservation is raised in memory before the seed
+                // checkpoint is encrypted. The store cannot be opened until a
+                // signed superblock containing this high-water mark is durable
+                // (A is persisted and synced before B), so no sequence can be
+                // reused even if creation is interrupted. A failure before the
+                // guard is disarmed removes the partial file.
                 context.raise_reserved_high(INITIAL_NONCE_RESERVATION)?;
                 let checkpoint_bytes = context.encrypt_checkpoint(&checkpoint)?;
                 if checkpoint_bytes.len() as u64 > geometry.checkpoint_bytes {
@@ -402,11 +522,13 @@ impl Store {
                 )?;
                 sign_superblock(&mut superblock, Some(&context));
                 let encoded = superblock.encode();
-                write_all_at(&file, &encoded, SUPERBLOCK_A_OFFSET)?;
-                write_all_at(&file, &encoded, SUPERBLOCK_B_OFFSET)?;
-                file.sync_data()?;
-                write_all_at(&file, &checkpoint_bytes, geometry.checkpoint_offsets[0])?;
-                file.sync_all()?;
+                let file = pending.file()?;
+                write_all_at(file, &checkpoint_bytes, geometry.checkpoint_offsets[0])?;
+                sync_data(file)?;
+                write_all_at(file, &encoded, SUPERBLOCK_A_OFFSET)?;
+                sync_data(file)?;
+                write_all_at(file, &encoded, SUPERBLOCK_B_OFFSET)?;
+                sync_all(file)?;
                 (Some(context), Some(header), superblock)
             }
             None => {
@@ -417,15 +539,26 @@ impl Store {
                         max: geometry.checkpoint_bytes,
                     });
                 }
-                write_all_at(&file, &checkpoint_bytes, geometry.checkpoint_offsets[0])?;
                 let superblock = geometry.superblock(1, 0, 0, &checkpoint_bytes, None, 0)?;
                 let encoded = superblock.encode();
-                write_all_at(&file, &encoded, SUPERBLOCK_A_OFFSET)?;
-                write_all_at(&file, &encoded, SUPERBLOCK_B_OFFSET)?;
-                file.sync_all()?;
+                let file = pending.file()?;
+                write_all_at(file, &checkpoint_bytes, geometry.checkpoint_offsets[0])?;
+                sync_data(file)?;
+                write_all_at(file, &encoded, SUPERBLOCK_A_OFFSET)?;
+                sync_data(file)?;
+                write_all_at(file, &encoded, SUPERBLOCK_B_OFFSET)?;
+                sync_all(file)?;
                 (None, None, superblock)
             }
         };
+        store_anchor_record(
+            anchor.as_deref(),
+            &geometry,
+            1,
+            0,
+            superblock.nonce_high_water,
+        )?;
+        let file = pending.finish()?;
         let store = Self {
             file,
             _process_lock: process_lock,
@@ -440,6 +573,7 @@ impl Store {
             crypto,
             encryption_header,
             superblock,
+            anchor,
         };
         Ok((
             store,
@@ -455,7 +589,16 @@ impl Store {
     /// Opens a plaintext format-v1 store. Encrypted stores are rejected with
     /// [`StoreError::Encrypted`].
     pub fn open(path: &Path) -> Result<(Self, RecoveryReport), StoreError> {
-        Self::open_internal(path, None)
+        Self::open_internal(path, None, None)
+    }
+
+    /// Opens a plaintext format-v1 store and verifies it against an external
+    /// monotonic rollback anchor.
+    pub fn open_with_anchor(
+        path: &Path,
+        anchor: Box<dyn RollbackAnchor>,
+    ) -> Result<(Self, RecoveryReport), StoreError> {
+        Self::open_internal(path, None, Some(anchor))
     }
 
     /// Opens an encrypted format-v2 store with a password-derived key.
@@ -463,7 +606,21 @@ impl Store {
         path: &Path,
         password: &str,
     ) -> Result<(Self, RecoveryReport), StoreError> {
-        Self::open_internal(path, Some(OpenCredentials::Password(password)))
+        Self::open_internal(path, Some(OpenCredentials::Password(password)), None)
+    }
+
+    /// Opens an encrypted format-v2 store with a password-derived key and
+    /// verifies it against an external monotonic rollback anchor.
+    pub fn open_encrypted_with_anchor(
+        path: &Path,
+        password: &str,
+        anchor: Box<dyn RollbackAnchor>,
+    ) -> Result<(Self, RecoveryReport), StoreError> {
+        Self::open_internal(
+            path,
+            Some(OpenCredentials::Password(password)),
+            Some(anchor),
+        )
     }
 
     /// Opens an encrypted format-v2 store with a caller-supplied 256-bit key.
@@ -472,12 +629,24 @@ impl Store {
         key: impl AsRef<[u8]>,
     ) -> Result<(Self, RecoveryReport), StoreError> {
         let key = key_from_bytes(key.as_ref())?;
-        Self::open_internal(path, Some(OpenCredentials::Key(key)))
+        Self::open_internal(path, Some(OpenCredentials::Key(key)), None)
+    }
+
+    /// Opens an encrypted format-v2 store with a caller-supplied 256-bit key
+    /// and verifies it against an external monotonic rollback anchor.
+    pub fn open_encrypted_with_key_and_anchor(
+        path: &Path,
+        key: impl AsRef<[u8]>,
+        anchor: Box<dyn RollbackAnchor>,
+    ) -> Result<(Self, RecoveryReport), StoreError> {
+        let key = key_from_bytes(key.as_ref())?;
+        Self::open_internal(path, Some(OpenCredentials::Key(key)), Some(anchor))
     }
 
     fn open_internal(
         path: &Path,
         credentials: Option<OpenCredentials<'_>>,
+        anchor: Option<Box<dyn RollbackAnchor>>,
     ) -> Result<(Self, RecoveryReport), StoreError> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         match file.try_lock() {
@@ -486,6 +655,10 @@ impl Store {
             Err(std::fs::TryLockError::Error(error)) => return Err(StoreError::Io(error)),
         }
         let process_lock = ProcessLock::acquire(path)?;
+        let anchor_record = match anchor.as_deref() {
+            Some(anchor) => Some(anchor.load()?.ok_or(StoreError::AnchorMismatch)?),
+            None => None,
+        };
         let file_len = file.metadata()?.len();
         if file_len < SUPERBLOCK_B_OFFSET + SUPERBLOCK_SIZE as u64 {
             return Err(StoreError::Corrupt("file too small"));
@@ -621,6 +794,32 @@ impl Store {
                 replayed_journal_bytes: replay.bytes,
                 journal_tail_discarded: replay.tail_discarded,
             };
+            if let Some(expected) = anchor_record.as_ref() {
+                if expected.disk_uuid != geometry.disk_uuid {
+                    return Err(StoreError::AnchorMismatch);
+                }
+                if superblock.generation < expected.generation
+                    || last_txn < expected.last_txn
+                    || high_water < expected.nonce_high_water
+                {
+                    return Err(StoreError::RollbackDetected);
+                }
+                let current = AnchorRecord {
+                    disk_uuid: geometry.disk_uuid,
+                    generation: superblock.generation,
+                    last_txn,
+                    nonce_high_water: high_water,
+                };
+                if current != *expected {
+                    store_anchor_record(
+                        anchor.as_deref(),
+                        &geometry,
+                        current.generation,
+                        current.last_txn,
+                        current.nonce_high_water,
+                    )?;
+                }
+            }
             let store = Self {
                 file,
                 _process_lock: process_lock,
@@ -635,6 +834,7 @@ impl Store {
                 crypto,
                 encryption_header,
                 superblock,
+                anchor,
             };
             return Ok((store, report));
         }
@@ -795,18 +995,29 @@ impl Store {
         self.commit_ops(&ops)
     }
 
+    fn sync_anchor(&self) -> Result<(), StoreError> {
+        store_anchor_record(
+            self.anchor.as_deref(),
+            &self.geometry,
+            self.generation,
+            self.last_txn,
+            self.superblock.nonce_high_water,
+        )
+    }
+
     pub fn flush(&mut self) -> Result<u64, StoreError> {
         if self.dirty {
             self.checkpoint()?;
         } else {
-            self.file.sync_data()?;
+            sync_data(&self.file)?;
+            self.sync_anchor()?;
         }
         Ok(self.last_txn)
     }
 
     pub fn checkpoint(&mut self) -> Result<(), StoreError> {
         if !self.dirty {
-            self.file.sync_data()?;
+            sync_data(&self.file)?;
             return Ok(());
         }
         let mut new_mapping = self.mapping.clone();
@@ -886,7 +1097,7 @@ impl Store {
                 write_all_at(&self.file, data, slot_offset)?;
             }
         }
-        self.file.sync_data()?;
+        sync_data(&self.file)?;
         let checkpoint_bytes = if let Some(crypto) = self.crypto.as_mut() {
             crypto.encrypt_checkpoint(&checkpoint)?
         } else {
@@ -904,7 +1115,7 @@ impl Store {
             &checkpoint_bytes,
             self.geometry.checkpoint_offsets[new_slot as usize],
         )?;
-        self.file.sync_data()?;
+        sync_data(&self.file)?;
         let nonce_high_water = self
             .crypto
             .as_ref()
@@ -920,8 +1131,9 @@ impl Store {
         sign_superblock(&mut superblock, self.crypto.as_ref());
         let encoded = superblock.encode();
         write_all_at(&self.file, &encoded, SUPERBLOCK_A_OFFSET)?;
+        sync_data(&self.file)?;
         write_all_at(&self.file, &encoded, SUPERBLOCK_B_OFFSET)?;
-        self.file.sync_data()?;
+        sync_data(&self.file)?;
         self.mapping = new_mapping;
         self.overlay.clear();
         self.active_slot = new_slot;
@@ -929,6 +1141,7 @@ impl Store {
         self.journal_used = 0;
         self.dirty = false;
         self.superblock = superblock;
+        self.sync_anchor()?;
         Ok(())
     }
 
@@ -964,13 +1177,14 @@ impl Store {
         sign_superblock(&mut reserved, Some(crypto));
         let encoded = reserved.encode();
         write_all_at(&self.file, &encoded, SUPERBLOCK_A_OFFSET)?;
-        self.file.sync_data()?;
+        sync_data(&self.file)?;
         write_all_at(&self.file, &encoded, SUPERBLOCK_B_OFFSET)?;
-        self.file.sync_data()?;
+        sync_data(&self.file)?;
         if let Some(crypto) = self.crypto.as_mut() {
             crypto.raise_reserved_high(new_high)?;
         }
         self.superblock = reserved;
+        self.sync_anchor()?;
         Ok(())
     }
 
@@ -1118,7 +1332,7 @@ impl Store {
             &commit_record,
             journal_offset + data_record.len() as u64,
         )?;
-        self.file.sync_data()?;
+        sync_data(&self.file)?;
         for op in ops {
             apply_op(
                 op,
@@ -1130,7 +1344,199 @@ impl Store {
         self.journal_used += total_len as u64;
         self.last_txn = txn_id;
         self.dirty = true;
+        self.sync_anchor()?;
         Ok(txn_id)
+    }
+
+    /// Re-encrypts an encrypted format-v2 store under a new 256-bit key.
+    ///
+    /// The key epoch advances by one with a fresh random salt and verifier.
+    /// Every mapped block, the dirty overlay, and trim state are rewritten into
+    /// a fresh temp file in the same directory, durably synced, and atomically
+    /// renamed over the existing store file. Nonce sequences continue above the
+    /// prior persisted reservation high-water mark. Plaintext format-v1 stores
+    /// are rejected with [`StoreError::NotEncrypted`].
+    pub fn rekey_with_key(&mut self, new_key: impl AsRef<[u8]>) -> Result<(), StoreError> {
+        if !self.is_encrypted() {
+            return Err(StoreError::NotEncrypted);
+        }
+        let key = key_from_bytes(new_key.as_ref())?;
+        let salt = random_nonzero_bytes::<ENCRYPTION_SALT_LEN>()?;
+        self.rekey_internal(key, salt)
+    }
+
+    /// Re-encrypts an encrypted format-v2 store under a new password-derived
+    /// key, advancing the key epoch and atomically replacing the store file.
+    pub fn rekey_with_password(&mut self, new_password: &str) -> Result<(), StoreError> {
+        if !self.is_encrypted() {
+            return Err(StoreError::NotEncrypted);
+        }
+        let salt = random_nonzero_bytes::<ENCRYPTION_SALT_LEN>()?;
+        let key = derive_password_key(new_password, &salt).map_err(|_| {
+            StoreError::Encryption("password key derivation failed (use a non-empty password)")
+        })?;
+        self.rekey_internal(key, salt)
+    }
+
+    fn rekey_internal(
+        &mut self,
+        new_key: [u8; 32],
+        salt: [u8; KDF_SALT_LEN],
+    ) -> Result<(), StoreError> {
+        let old_reserved_high = self
+            .crypto
+            .as_ref()
+            .ok_or(StoreError::NotEncrypted)?
+            .reserved_high();
+        let new_epoch = self
+            .crypto
+            .as_ref()
+            .ok_or(StoreError::NotEncrypted)?
+            .key_epoch()
+            .checked_add(1)
+            .ok_or(StoreError::ArithmeticOverflow)?;
+        let geometry = self.geometry.clone();
+        let image_len = geometry.image_len()?;
+        let mut new_mapping = self.mapping.clone();
+        let mut used = new_mapping.values().copied().collect::<BTreeSet<_>>();
+        let mut next_free = 0u64;
+        for lba in self.overlay.keys() {
+            if !new_mapping.contains_key(lba) {
+                let physical =
+                    allocate_physical(&mut used, &mut next_free, geometry.capacity_blocks)
+                        .ok_or(StoreError::OutOfPhysicalSpace)?;
+                new_mapping.insert(*lba, physical);
+            }
+        }
+        let runs = serialize_runs(&new_mapping, geometry.capacity_blocks)?;
+        let runs_len = runs
+            .len()
+            .checked_mul(RUN_SIZE)
+            .ok_or(StoreError::ArithmeticOverflow)?;
+        let projected_len = CHECKPOINT_HEADER_SIZE
+            .checked_add(CHECKPOINT_RUNS_PREFIX_LEN)
+            .and_then(|value| value.checked_add(runs_len))
+            .and_then(|value| value.checked_add(CHECKPOINT_TAG_LEN))
+            .ok_or(StoreError::ArithmeticOverflow)?;
+        if projected_len as u64 > geometry.checkpoint_bytes {
+            return Err(StoreError::MetadataFull {
+                needed: projected_len as u64,
+                max: geometry.checkpoint_bytes,
+            });
+        }
+        let new_generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(StoreError::ArithmeticOverflow)?;
+        let mapped_count =
+            u64::try_from(new_mapping.len()).map_err(|_| StoreError::ArithmeticOverflow)?;
+        let needed_high = old_reserved_high
+            .checked_add(
+                mapped_count
+                    .checked_add(1)
+                    .ok_or(StoreError::ArithmeticOverflow)?,
+            )
+            .ok_or(StoreError::ArithmeticOverflow)?;
+        let new_high = needed_high
+            .checked_next_multiple_of(NONCE_RESERVATION_BATCH)
+            .unwrap_or(needed_high)
+            .max(needed_high);
+        let verifier = derive_key_verifier(&new_key, &geometry.disk_uuid, &salt, new_epoch);
+        let header = EncryptionHeader {
+            algorithm: ENCRYPTION_ALGORITHM_AES_256_GCM,
+            key_epoch: new_epoch,
+            salt,
+            verifier,
+        };
+        let mut new_crypto = CryptoContext::new(new_key, new_epoch, geometry.disk_uuid);
+        new_crypto.resume_after_high_water(old_reserved_high)?;
+        new_crypto.raise_reserved_high(new_high)?;
+        let target = self._process_lock.key.clone();
+        let parent = match target.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let target_name = target
+            .file_name()
+            .ok_or(StoreError::InvalidRequest("store path has no file name"))?;
+        let (temp_file, temp_path) = create_rekey_temp_file(parent, target_name)?;
+        let pending = PendingFile::new(temp_file, &temp_path);
+        match pending.file()?.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(StoreError::Locked),
+            Err(std::fs::TryLockError::Error(error)) => return Err(StoreError::Io(error)),
+        }
+        pending.file()?.set_len(image_len)?;
+        {
+            let old_crypto = self.crypto.as_ref().ok_or(StoreError::NotEncrypted)?;
+            for (&lba, &physical) in &new_mapping {
+                let plaintext = if let Some(data) = self.overlay.get(&lba) {
+                    data.clone()
+                } else {
+                    let slot_offset = geometry.data_offset_for_physical(physical)?;
+                    let mut slot = vec![0u8; DATA_SLOT_SIZE];
+                    read_exact_at(&self.file, &mut slot, slot_offset)?;
+                    old_crypto.decrypt_data_slot(lba, &slot)?
+                };
+                let encrypted = new_crypto.encrypt_data_slot(lba, &plaintext)?;
+                let slot_offset = geometry.data_offset_for_physical(physical)?;
+                write_all_at(pending.file()?, &encrypted, slot_offset)?;
+            }
+        }
+        sync_data(pending.file()?)?;
+        let checkpoint = Checkpoint {
+            generation: new_generation,
+            last_txn: self.last_txn,
+            capacity_blocks: geometry.capacity_blocks,
+            disk_uuid: geometry.disk_uuid,
+            runs,
+        };
+        let checkpoint_bytes = new_crypto.encrypt_checkpoint(&checkpoint)?;
+        if checkpoint_bytes.len() as u64 > geometry.checkpoint_bytes {
+            return Err(StoreError::MetadataFull {
+                needed: checkpoint_bytes.len() as u64,
+                max: geometry.checkpoint_bytes,
+            });
+        }
+        write_all_at(
+            pending.file()?,
+            &checkpoint_bytes,
+            geometry.checkpoint_offsets[0],
+        )?;
+        sync_data(pending.file()?)?;
+        let nonce_high_water = new_crypto.reserved_high();
+        let mut superblock = geometry.superblock(
+            new_generation,
+            self.last_txn,
+            0,
+            &checkpoint_bytes,
+            Some(header.clone()),
+            nonce_high_water,
+        )?;
+        sign_superblock(&mut superblock, Some(&new_crypto));
+        let encoded = superblock.encode();
+        write_all_at(pending.file()?, &encoded, SUPERBLOCK_A_OFFSET)?;
+        sync_data(pending.file()?)?;
+        write_all_at(pending.file()?, &encoded, SUPERBLOCK_B_OFFSET)?;
+        sync_data(pending.file()?)?;
+        fs::rename(&temp_path, &target)?;
+        let new_file = pending.finish()?;
+        #[cfg(unix)]
+        if let Ok(directory) = File::open(parent) {
+            let _ = directory.sync_all();
+        }
+        self.file = new_file;
+        self.geometry = geometry;
+        self.generation = new_generation;
+        self.active_slot = 0;
+        self.mapping = new_mapping;
+        self.overlay.clear();
+        self.journal_used = 0;
+        self.dirty = false;
+        self.crypto = Some(new_crypto);
+        self.encryption_header = Some(header);
+        self.superblock = superblock;
+        self.sync_anchor()
     }
 
     pub fn capacity_blocks(&self) -> u64 {
@@ -1240,6 +1646,33 @@ fn key_from_bytes(bytes: &[u8]) -> Result<[u8; 32], StoreError> {
     bytes
         .try_into()
         .map_err(|_| StoreError::Encryption("raw key must be exactly 32 bytes"))
+}
+
+fn create_rekey_temp_file(
+    directory: &Path,
+    target_name: &OsStr,
+) -> Result<(File, PathBuf), StoreError> {
+    let mut attempts = 0u32;
+    loop {
+        let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = directory.join(format!(
+            ".{}.rekey-{}-{counter}.tmp",
+            target_name.to_string_lossy(),
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((file, candidate)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempts < 32 => {
+                attempts += 1;
+            }
+            Err(error) => return Err(StoreError::Io(error)),
+        }
+    }
 }
 
 fn validate_range(lba: u64, count: u32, capacity: u64) -> Result<(), StoreError> {
@@ -1621,4 +2054,275 @@ fn serialize_runs(mapping: &BTreeMap<u64, u64>, capacity: u64) -> Result<Vec<Run
         .checked_add(CHECKPOINT_HEADER_SIZE + HASH_SIZE)
         .ok_or(StoreError::ArithmeticOverflow)?;
     Ok(runs)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::anchor::AnchorFile;
+    use crate::file_io::fault::{self, WriteFaultAction};
+
+    struct TempPath(PathBuf);
+
+    impl TempPath {
+        fn new(tag: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let directory = std::env::temp_dir().join("hyperdrive-storage-unit-tests");
+            fs::create_dir_all(&directory).unwrap();
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = directory.join(format!("{tag}-{}-{id}", std::process::id()));
+            let _ = fs::remove_file(&path);
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempPath {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    fn test_config(capacity_blocks: u64) -> StoreConfig {
+        StoreConfig {
+            capacity_blocks,
+            journal_bytes: 256 * 1024,
+            checkpoint_bytes: 64 * 1024,
+            disk_uuid: *b"unit-test-uuid!!",
+        }
+    }
+
+    fn block(seed: u8) -> Vec<u8> {
+        vec![seed; BLOCK_SIZE]
+    }
+
+    /// One-block plaintext data record length (header + encoded txn payload).
+    const PLAINTEXT_ONE_BLOCK_DATA_RECORD: u64 =
+        JOURNAL_HEADER_SIZE as u64 + (4 + 20 + BLOCK_SIZE) as u64;
+
+    #[derive(Debug)]
+    struct FailingStoreAnchor;
+
+    impl RollbackAnchor for FailingStoreAnchor {
+        fn load(&self) -> Result<Option<AnchorRecord>, StoreError> {
+            Ok(None)
+        }
+
+        fn store(&self, _record: &AnchorRecord) -> Result<(), StoreError> {
+            Err(StoreError::Io(std::io::Error::other(
+                "injected anchor store failure",
+            )))
+        }
+    }
+
+    #[test]
+    fn creation_failure_cleans_partial_file_and_leaves_anchor_absent() {
+        let scope = fault::scope();
+
+        let path = TempPath::new("create-sync-data");
+        let anchor_path = TempPath::new("create-sync-data-anchor");
+        fault::fail_sync_data_after(0);
+        let error = Store::create_with_anchor(
+            path.path(),
+            &test_config(8),
+            Box::new(AnchorFile::new(anchor_path.path())),
+        )
+        .expect_err("sync_data failure aborts creation");
+        assert!(matches!(error, StoreError::Io(_)));
+        assert!(!path.path().exists());
+        assert_eq!(AnchorFile::new(anchor_path.path()).load().unwrap(), None);
+
+        fault::clear();
+        let path = TempPath::new("create-sync-all");
+        let anchor_path = TempPath::new("create-sync-all-anchor");
+        fault::fail_sync_all_after(0);
+        let error = Store::create_with_anchor(
+            path.path(),
+            &test_config(8),
+            Box::new(AnchorFile::new(anchor_path.path())),
+        )
+        .expect_err("sync_all failure aborts creation");
+        assert!(matches!(error, StoreError::Io(_)));
+        assert!(!path.path().exists());
+        assert_eq!(AnchorFile::new(anchor_path.path()).load().unwrap(), None);
+
+        fault::clear();
+        let path = TempPath::new("create-anchor-fail");
+        let error =
+            Store::create_with_anchor(path.path(), &test_config(8), Box::new(FailingStoreAnchor))
+                .expect_err("anchor store failure aborts creation");
+        assert!(matches!(error, StoreError::Io(_)));
+        assert!(!path.path().exists());
+        drop(scope);
+    }
+
+    #[test]
+    fn torn_journal_commit_error_is_reported_without_applying() {
+        let path = TempPath::new("torn-journal-error");
+        let (mut store, _) = Store::create(path.path(), &test_config(8)).unwrap();
+        let scope = fault::scope();
+        let commit_offset = JOURNAL_OFFSET + PLAINTEXT_ONE_BLOCK_DATA_RECORD;
+        fault::push_write(Some(commit_offset), WriteFaultAction::TornError(8));
+        let error = store
+            .write_blocks(0, &block(0x11), Durability::Journal)
+            .expect_err("torn commit write returns error");
+        assert!(matches!(error, StoreError::Io(_)));
+        assert_eq!(store.last_committed_sequence(), 0);
+        assert_eq!(store.read_blocks(0, 1).unwrap(), vec![0u8; BLOCK_SIZE]);
+        drop(scope);
+        drop(store);
+
+        let (store, report) = Store::open(path.path()).unwrap();
+        assert_eq!(report.recovered_transactions, 0);
+        assert!(report.journal_tail_discarded);
+        assert_eq!(store.last_committed_sequence(), 0);
+        assert_eq!(store.read_blocks(0, 1).unwrap(), vec![0u8; BLOCK_SIZE]);
+    }
+
+    #[test]
+    fn torn_journal_commit_without_error_is_discarded_on_reopen() {
+        let path = TempPath::new("torn-journal-success");
+        let (mut store, _) = Store::create(path.path(), &test_config(8)).unwrap();
+        let scope = fault::scope();
+        let commit_offset = JOURNAL_OFFSET + PLAINTEXT_ONE_BLOCK_DATA_RECORD;
+        fault::push_write(Some(commit_offset), WriteFaultAction::TornSuccess(8));
+        assert_eq!(
+            store
+                .write_blocks(0, &block(0x22), Durability::Journal)
+                .unwrap(),
+            1
+        );
+        drop(scope);
+        drop(store);
+
+        let (store, report) = Store::open(path.path()).unwrap();
+        assert_eq!(report.recovered_transactions, 0);
+        assert!(report.journal_tail_discarded);
+        assert_eq!(store.last_committed_sequence(), 0);
+        assert_eq!(store.read_blocks(0, 1).unwrap(), vec![0u8; BLOCK_SIZE]);
+    }
+
+    #[test]
+    fn checkpoint_superblock_a_failure_falls_back_to_backup_with_journal() {
+        let path = TempPath::new("checkpoint-a-fail");
+        let (mut store, _) = Store::create(path.path(), &test_config(8)).unwrap();
+        let data = block(0x33);
+        store.write_blocks(0, &data, Durability::Journal).unwrap();
+        let scope = fault::scope();
+        fault::push_write(
+            Some(SUPERBLOCK_A_OFFSET),
+            WriteFaultAction::Fail(std::io::ErrorKind::Other),
+        );
+        let error = store.flush().expect_err("superblock A write fails");
+        assert!(matches!(error, StoreError::Io(_)));
+        drop(scope);
+        drop(store);
+
+        let (store, report) = Store::open(path.path()).unwrap();
+        assert_eq!(report.generation, 1);
+        assert_eq!(report.recovered_transactions, 1);
+        assert_eq!(store.read_blocks(0, 1).unwrap(), data);
+    }
+
+    #[test]
+    fn checkpoint_superblock_b_failure_leaves_primary_checkpoint_durable() {
+        let path = TempPath::new("checkpoint-b-fail");
+        let (mut store, _) = Store::create(path.path(), &test_config(8)).unwrap();
+        let data = block(0x44);
+        store.write_blocks(0, &data, Durability::Journal).unwrap();
+        let scope = fault::scope();
+        fault::push_write(
+            Some(SUPERBLOCK_B_OFFSET),
+            WriteFaultAction::Fail(std::io::ErrorKind::Other),
+        );
+        let error = store.flush().expect_err("superblock B write fails");
+        assert!(matches!(error, StoreError::Io(_)));
+        drop(scope);
+        drop(store);
+
+        let (store, report) = Store::open(path.path()).unwrap();
+        assert_eq!(report.generation, 2);
+        assert_eq!(report.recovered_transactions, 0);
+        assert_eq!(store.last_committed_sequence(), 1);
+        assert_eq!(store.read_blocks(0, 1).unwrap(), data);
+    }
+
+    #[test]
+    fn nonce_reservation_failure_keeps_existing_reservation_usable() {
+        let path = TempPath::new("reserve-fail");
+        let (mut store, _) =
+            Store::create_encrypted_with_key(path.path(), &test_config(8), [0x5a; 32]).unwrap();
+        assert_eq!(store.nonce_high_water(), INITIAL_NONCE_RESERVATION);
+        let scope = fault::scope();
+        fault::push_write(
+            Some(SUPERBLOCK_A_OFFSET),
+            WriteFaultAction::Fail(std::io::ErrorKind::Other),
+        );
+        let error = store
+            .reserve_nonces(INITIAL_NONCE_RESERVATION)
+            .expect_err("reservation superblock write fails");
+        assert!(matches!(error, StoreError::Io(_)));
+        assert_eq!(store.nonce_high_water(), INITIAL_NONCE_RESERVATION);
+        assert_eq!(
+            store.crypto.as_ref().unwrap().reserved_high(),
+            INITIAL_NONCE_RESERVATION
+        );
+        drop(scope);
+
+        let data = block(0x55);
+        store.write_blocks(0, &data, Durability::Journal).unwrap();
+        assert_eq!(store.read_blocks(0, 1).unwrap(), data);
+        drop(store);
+
+        let (store, _) = Store::open_encrypted_with_key(path.path(), [0x5a; 32]).unwrap();
+        assert_eq!(store.nonce_high_water(), INITIAL_NONCE_RESERVATION);
+        assert_eq!(store.read_blocks(0, 1).unwrap(), data);
+    }
+
+    #[test]
+    fn failed_reservation_sync_recovers_conservative_high_water() {
+        let path = TempPath::new("reserve-sync-fail");
+        let (mut store, _) =
+            Store::create_encrypted_with_key(path.path(), &test_config(8), [0x5a; 32]).unwrap();
+        let scope = fault::scope();
+        fault::fail_sync_data_after(0);
+        let error = store
+            .reserve_nonces(INITIAL_NONCE_RESERVATION)
+            .expect_err("reservation sync fails");
+        assert!(matches!(error, StoreError::Io(_)));
+        assert_eq!(store.nonce_high_water(), INITIAL_NONCE_RESERVATION);
+        drop(scope);
+        drop(store);
+
+        let (store, _) = Store::open_encrypted_with_key(path.path(), [0x5a; 32]).unwrap();
+        assert_eq!(store.nonce_high_water(), 2 * NONCE_RESERVATION_BATCH);
+        assert_eq!(store.key_epoch(), Some(INITIAL_KEY_EPOCH));
+    }
+
+    #[test]
+    fn torn_superblock_a_falls_back_to_backup_after_reservation() {
+        let path = TempPath::new("reserve-torn-a");
+        let (mut store, _) =
+            Store::create_encrypted_with_key(path.path(), &test_config(8), [0x5a; 32]).unwrap();
+        let scope = fault::scope();
+        fault::push_write(
+            Some(SUPERBLOCK_A_OFFSET),
+            WriteFaultAction::TornSuccess(128),
+        );
+        store.reserve_nonces(INITIAL_NONCE_RESERVATION).unwrap();
+        assert_eq!(store.nonce_high_water(), 2 * NONCE_RESERVATION_BATCH);
+        drop(scope);
+        drop(store);
+
+        let (mut store, _) = Store::open_encrypted_with_key(path.path(), [0x5a; 32]).unwrap();
+        assert_eq!(store.nonce_high_water(), 2 * NONCE_RESERVATION_BATCH);
+        let data = block(0x66);
+        store.write_blocks(0, &data, Durability::Data).unwrap();
+        assert_eq!(store.read_blocks(0, 1).unwrap(), data);
+    }
 }

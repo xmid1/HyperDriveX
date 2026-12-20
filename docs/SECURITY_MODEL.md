@@ -8,8 +8,11 @@ current-user DPAPI identity custody and DPAPI-wrapped vault keys; format-v2
 AES-256-GCM at-rest encryption of data slots, journal payloads, and checkpoint
 run lists (Argon2id password KDF or raw/DPAPI key, key verifier,
 domain-separated nonces/AAD) with a persisted, HMAC-SHA256-authenticated
-monotonic nonce allocator and authenticated superblocks; RFC 5869 HKDF-SHA256
-epoch key derivation and zeroizing key helpers in `windows/encryption`;
+monotonic nonce allocator and authenticated superblocks, optional external
+monotonic rollback-anchor APIs (`RollbackAnchor`/reference `AnchorFile`) and
+whole-store rekey in `android/storage-engine`; RFC 5869 HKDF-SHA256
+epoch key derivation and zeroizing key helpers isolated in
+`windows/encryption::legacy`;
 identity import key-match validation, zeroizing identity bundles, private
 pairing fields with redacted `Debug`, and per-IP/global pairing failure
 limits; loopback-only token-authenticated control API with redacted `Debug`,
@@ -24,9 +27,11 @@ pass and which a user reports using with the real Windows iSCSI Initiator in a
 2026-12-19 field run over ADB forwarding (`service.log` + diagnostics supplied;
 raw Disk Management/NTFS output, TRIM, reconnect, and benchmarks unverified and
 not reproduced here). Not implemented or unverified:
-independent review of HDP AUTH/TLS pairing, protection against whole-file
-rollback to an older coherent snapshot, rekey/key rotation for format v2,
-non-exportable Keystore/CNG TLS keys, per-computer permissions and individual
+independent review of HDP AUTH/TLS pairing, a hardware-rooted default external
+anchor or vault/Android wiring of rollback anchors (`AnchorFile` is only a
+reference file, not a hardware root of trust), rekey UI/vault/Android wiring
+(whole-store rekey exists only in the storage core), non-exportable
+Keystore/CNG TLS keys, per-computer permissions and individual
 revocation, per-user control authorization or protection for a leaked valid
 control token, QR/SAS pairing, discovery, hardening of the driver device ACL,
 iSCSI authentication (no CHAP), and the kernel
@@ -72,12 +77,12 @@ Date: 2026-12-20
 | Asset | Protection today | Gaps / notes |
 | --- | --- | --- |
 | Block data and journal in transit | TLS 1.3 with mutual certificates, client certificate fingerprint allow-list on Android, HDP AUTH over TLS exporter; AUTH key types zeroize on drop and engines borrow configured keys | AUTH profile unreviewed; no device/two-machine verification here; AUTH runs only on a fresh session open, while `SESSION_RESET` reconnect relies on pinned mutual TLS 1.3 |
-| Block data and journal at rest | Format v2 AES-256-GCM for data slots, journal payloads, and checkpoints; HMAC-SHA256-authenticated superblocks with a persisted monotonic nonce allocator (Windows vault uses it; Android engine supports it but Android JNI/app still open v1) | Whole-file rollback to an older coherent snapshot is not detectable without trusted external state; no rekey/key-rotation path; not wired into Android app |
+| Block data and journal at rest | Format v2 AES-256-GCM for data slots, journal payloads, and checkpoints; HMAC-SHA256-authenticated superblocks with a persisted monotonic nonce allocator; optional external rollback-anchor APIs (`RollbackAnchor`/reference `AnchorFile`) and whole-store `rekey_with_key`/`rekey_with_password` in the storage core (Windows vault uses format v2; Android engine supports v2/anchors/rekey but Android JNI/app still open v1) | Whole-file rollback to an older coherent snapshot is not detectable without trusted external state; `AnchorFile` is a reference checksummed file, not a hardware root of trust, and neither the vault nor Android wires anchors/rekey; rekey is a host-tested whole-file temp+rename rewrite; not wired into the Android app |
 | Android device identity bundle | AES-256-GCM wrapped by Android Keystore key in app-private preferences; `to_bundle()` returns `Zeroizing<Vec<u8>>` and `from_der` verifies the private key matches the certificate | Key is not a non-exportable Keystore TLS key; untested on device; Keystore not always hardware-backed |
 | Android volume key | None | No Keystore-wrapped volume key or encryption UI |
 | Windows service identity | `identity.dpapi` protected with current-user DPAPI (no `CRYPTPROTECT_LOCAL_MACHINE`); identity bundle zeroized in memory and key-match validated on import | Under LocalSystem, DPAPI is machine/service-account bound; not yet verified in SCM install; not portable between accounts |
 | Windows control token | `control.token` (64 hex), compared in constant time; server rejects non-loopback binds inside `start_with_config`; caps concurrent connections (default 16) and rate-limits invalid tokens per peer/global (defaults 5 per 60 s and 32 global, up to 64 tracked peer buckets); client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. A valid token always bypasses the invalid-token limiter, loopback peers share `127.0.0.1` (so the per-peer budget is effectively host-wide), and there is no per-user authorization or protection for a leaked valid token |
-| Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`); `KeyHierarchy`/`Vault` helpers use RFC 5869 HKDF-SHA256 epoch derivation and implement `ZeroizeOnDrop` | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; helper epoch keys changed vs older SHA-256 builds and helpers are in-memory/legacy with no persisted derivation compatibility to preserve |
+| Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`); `KeyHierarchy`/`Vault` helpers are isolated in `hyperdrive_encryption::legacy`, use RFC 5869 HKDF-SHA256 epoch derivation, and implement `ZeroizeOnDrop` | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; helper epoch keys changed vs older SHA-256 builds and helpers are in-memory/legacy with no persisted derivation compatibility to preserve; vault does not expose rekey/anchor wiring |
 | Paired records (Android/Wnd) | Android: in app-private preferences; Windows: `paired_servers.json` (fingerprints, endpoints, names, timestamps) | No integrity binding or per-computer permissions |
 | Session state | Memory only; random IDs; expiration on Android session engine; Windows heartbeats enabled (2 s / 10 s) and lazy reconnect resumes the same suspended session with `SESSION_RESET` + bootstrap | Reconnect relies on pinned mutual TLS 1.3 (AUTH is not repeated on reset); in-flight operation errors are not retried silently; reset rejection is terminal; loopback-tested only, not field/device verified |
 | HDP traffic | TLS 1.3 confidentiality/integrity | — |
@@ -132,8 +137,9 @@ Pairing offers carry a `Zeroizing` token and private fields with redacted
 No custom cipher or MAC is invented. Nonce derivation for block/journal
 encryption and key-verifier derivation use project-defined domain-separated
 SHA-256 (section 7); that is not a standard KDF/DRBG construction and requires
-review. Per-epoch data keys in the `windows/encryption` `KeyHierarchy`/`Vault`
-helpers now use RFC 5869 HKDF-SHA256 (fixed salt `HDX-DATA-KEY-SALT-V1`, info
+review. Per-epoch data keys in the `windows/encryption::legacy`
+`KeyHierarchy`/`Vault` helpers now use RFC 5869
+HKDF-SHA256 (fixed salt `HDX-DATA-KEY-SALT-V1`, info
 `HDX-DATA-KEY-V1 || epoch_le`) built on `hmac` + `sha2`; that changes helper
 derived epoch keys compared with earlier SHA-256 builds (no persisted
 derivation compatibility exists for these in-memory/legacy helpers).
@@ -340,33 +346,58 @@ Implemented in `windows/encryption` and `android/storage-engine`
 - Wrong/corrupt ciphertext is rejected, never silently zero-filled. The Windows
   vault meta file stores display name, key mode, disk UUID, capacity, sizes, and
   creation time (not the key).
+- Optional anchored create/open constructors persist an
+  `AnchorRecord { disk_uuid, generation, last_txn, nonce_high_water }` through a
+  `RollbackAnchor`. Open requires the record (`AnchorMismatch` when missing or
+  for a foreign disk UUID), rejects any recovered field lower than the anchor
+  (`RollbackDetected`), and forward-updates the anchor when ahead. `AnchorFile`
+  is an 84-byte checksummed `HDXANCH1` file written via temp + `sync_all` +
+  rename; it is a reference implementation, not hardware-backed anti-rollback.
+- `rekey_with_key` / `rekey_with_password` rotate an encrypted store to
+  `key_epoch + 1` with a fresh salt/verifier and a nonce reservation above the
+  old persisted high-water mark, rewrite every mapped block (including dirty
+  overlay data) and a checkpoint into a same-directory temp file, sync, and
+  atomically rename it over the store. Plaintext stores return `NotEncrypted`;
+  invalid keys return `Encryption` before mutation. The service maps
+  `RollbackDetected`/`AnchorMismatch` to `INTEGRITY_ERROR`.
 
 ### 7.2 Residual risks in format v2
 
-1. **Whole-file rollback is not detectable.** All metadata pieces are now
-   authenticated (superblock HMAC, encrypted/authenticated checkpoints and
-   records), so a file-level attacker cannot forge a newer superblock, alter
-   mapped runs, or raise the nonce high-water mark. However, there is no trusted
-   external monotonic state: restoring an older coherent copy of the whole
-   image (both superblocks, both checkpoint slots, and journal) rolls the store
-   and its nonce state back to that copy. Similarly, rolling superblocks back to
-   generation `G` while an older generation-`G` journal remains on disk can
-   replay leftover records from that generation. Full protection needs an
-   external anti-rollback anchor (TPM/secure storage or remote monotonic state).
-2. **No rekey/key-rotation or format migration path** for existing v2 files;
-   all sequences advance monotonically under key epoch 1. `KeyHierarchy`/`Vault`
-   in `windows/encryption` are separate in-memory/legacy helpers; they now
-   implement `ZeroizeOnDrop` and derive epoch keys with RFC 5869 HKDF-SHA256
-   (changing those helper-derived epoch keys compared with earlier SHA-256
-   builds, with no persisted derivation compatibility to preserve). The
-   toggle/rotation migration state machine is sans-I/O and not used by the live
-   vault.
+1. **Whole-file rollback needs an external anchor kept outside the rollback
+   domain.** Superblock HMAC, encrypted/authenticated checkpoints and records
+   prevent forging a newer superblock, altering mapped runs, or raising the
+   nonce high-water mark. Optional anchored APIs detect restoring the store to
+   an older generation/last_txn/high-water tuple when the anchor record remains
+   ahead. However, `AnchorFile` is only a checksummed file (not a hardware root
+   of trust): an attacker who can roll back the store and the anchor file
+   together is undetected, and rolling superblocks back to generation `G` while
+   an older generation-`G` journal remains on disk can still replay leftover
+   records from that generation. Neither the Windows vault nor Android
+   JNI/app/UI wires anchors; TPM/secure-element/remote monotonic custody is
+   pending.
+2. **Rekey exists only as a host-tested whole-store rewrite; migration is
+   absent.** `rekey_with_key`/`rekey_with_password` require free space in the
+   same directory and exclusive ownership, rewrite the whole image through a
+   temp file and atomic rename, and are not wired to the Windows
+   vault/desktop/Android app or power-loss tested on a device. There is still no
+   in-place key-rotation log or format migration (v1→v2) in storage.
+   `KeyHierarchy`/`Vault` moved to `hyperdrive_encryption::legacy`; the live
+   format-v2 path uses `EncryptionEngine` and persisted key epochs directly.
+   Those legacy helpers derive epoch keys with RFC 5869 HKDF-SHA256 (changing
+   helper-derived epoch keys compared with earlier SHA-256 builds, with no
+   persisted derivation compatibility to preserve), and the sans-I/O
+   toggle/rotation migration state machine is not used by the live vault.
 3. **Android integration is incomplete:** `android/jni`, `android/server`, and
-   the app still open v1 plaintext stores; Keystore-wrapped volume keys and an
-   encryption UI do not exist. Format v2 is used in production code only by the
-   Windows service local vault.
-4. **Creation cleanup:** a failed v2/v1 create can leave a partial file, and not
-   every creation write step is individually synced.
+   the app still open v1 plaintext stores; Keystore-wrapped volume keys, an
+   encryption UI, anchor integration, and rekey UI do not exist. Format v2 is
+   used in production code only by the Windows service local vault.
+4. **Creation/rekey cleanup is process-level, not crash recovery:** a
+   `PendingFile` RAII guard closes the handle (required on Windows) and removes
+   a partial store or rekey temp file when creation/rekey fails before the
+   durable commit/rename, and creation writes/syncs are ordered (checkpoint
+   `sync_data`, superblock A `sync_data`, superblock B `sync_all`, then anchor
+   store). Test-only fault injection covers failed/torn writes and syncs; real
+   device power loss is untested.
 
 ### 7.3 Windows service secrets and vault
 
@@ -376,9 +407,9 @@ Implemented in `windows/encryption` and `android/storage-engine`
   requires the password on each unlock; DPAPI mode creates a random 32-byte key
   wrapped with current-user DPAPI in `vault.key.dpapi`. `VaultCreateParams`
   debug output redacts the password; vault data and key buffers are zeroized on
-  lock/drop where implemented, including `KeyHierarchy`/`Vault`'s
-  `ZeroizeOnDrop` implementation (best-effort memory hygiene, not a guarantee
-  against core dumps/swap).
+  lock/drop where implemented, including the legacy `KeyHierarchy`/`Vault`
+  helpers' `ZeroizeOnDrop` implementation in `windows/encryption/src/legacy.rs`
+  (best-effort memory hygiene, not a guarantee against core dumps/swap).
 - Installer ACLs: data directory `SYSTEM`/`Administrators` full control, local
   `Users` read/execute, `control.token` readable by `Users` (and `config.json`
   read/execute) so the desktop app running as the logged-in user can connect.
@@ -536,16 +567,21 @@ Diagnostic bundles and scrubbing do not exist yet.
   over TLS, private fields/accessors, and redacted `Debug`. Revocation and
   QR/SAS remain pending.
 - Secret-hygiene tests: RFC 5869 HKDF-SHA256 vectors (Case 1 PRK/OKM plus
-  epoch-bound `derive_data_key` vectors), `ZeroizeOnDrop` assertions for AUTH
+  epoch-bound `derive_data_key` vectors for the legacy helpers in
+  `windows/encryption::legacy`), `ZeroizeOnDrop` assertions for AUTH
   and encryption types, identity key/certificate mismatch rejection, and
   redaction tests for read results and pairing values.
 - Storage tests: tampered ciphertext, nonce reuse regression (`windows/encryption`
   has a distinct-sequence regression test), rollback/forgery of superblocks,
-  checkpoints and journal records (tested in `android/storage-engine`, 32 store
-  tests including nonce reservation, checkpoint tamper, and high-water recovery),
-  journal corruption, key loss, interrupted migration, and Android integration
-  tests for v2 encryption. Whole-file rollback to an older coherent snapshot is
-  a documented residual risk (no external anti-rollback anchor).
+  checkpoints and journal records (tested in `android/storage-engine`, 38 store
+  tests / 55 storage tests total: nonce reservation, checkpoint tamper,
+  high-water recovery, anchored create/open/rollback/forward-update, rekey
+  key/password/overlay/trim rotation, creation cleanup and torn-write/sync
+  fault injection), journal corruption, key loss, interrupted migration, and
+  Android integration tests for v2 encryption. Whole-file rollback without an
+  external anchor kept outside the rollback domain remains a documented
+  residual risk; `AnchorFile` is only a reference file, and the vault/Android
+  app do not wire anchors or rekey yet.
 - Reconnect tests: heartbeat timeout detection, suspension on transport loss,
   `SESSION_RESET` resumption preserving session ID and bootstrap geometry,
   honest in-flight failure without resubmission, terminal reset rejection, and
@@ -588,8 +624,13 @@ Diagnostic bundles and scrubbing do not exist yet.
 ## 12. Residual risks
 
 1. Format-v2 whole-file rollback to an older coherent snapshot (or replaying a
-   leftover older-generation journal after a superblock rollback) remains
-   undetectable without a trusted external monotonic anchor; no rekey path yet.
+   leftover older-generation journal after a superblock rollback) is only
+   detectable with an external monotonic anchor kept outside the rollback
+   domain; optional `RollbackAnchor` APIs and the `AnchorFile` reference exist,
+   but `AnchorFile` is not a hardware root of trust, and neither the vault nor
+   Android wires anchors. Whole-store rekey exists in the storage core but is
+   not wired to the vault/UI/Android and has no device power-loss test; format
+   migration is absent.
 2. Unreviewed AUTH/pairing design. Secret-hygiene items (HKDF-SHA256 epoch
    keys, AUTH/encryption zeroization, identity bundle zeroization and
    key-match validation, pairing token redaction and private fields, read-data

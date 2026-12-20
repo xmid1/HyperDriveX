@@ -19,10 +19,14 @@ containment, atomic close-vs-start lifecycle, workspace-mirrored lints with
 wrapper-only `unsafe_code` allowance) is covered only by Rust host/loopback
 tests here. Format-v2
 encryption is tested in
-`storage-engine` (and used by the Windows service vault), but is **not wired
-into** `android/jni`, `android/server`, or the app: Android Keystore-wrapped
-volume keys, encryption UI, and migration remain unimplemented, and the app
-still opens plaintext v1 stores. The Android SDK/NDK used for the earlier build
+`storage-engine` (and used by the Windows service vault), including optional
+external monotonic rollback anchor APIs (`RollbackAnchor` / `AnchorFile`
+reference), whole-store key-epoch rekey (`rekey_with_key` /
+`rekey_with_password`), and fault-injection tests for creation cleanup and
+write/sync ordering; it is **not wired into** `android/jni`, `android/server`,
+or the app: Android Keystore-wrapped volume keys, encryption UI, rollback-anchor
+integration, rekey UI, and migration remain unimplemented, and the app still
+opens plaintext v1 stores. The Android SDK/NDK used for the earlier build
 was installed temporarily under `/tmp/opencode/android-sdk` and may be cleared.
 
 Date: 2026-12-20
@@ -134,8 +138,9 @@ shared logic with the Windows side. Current split:
 - **Rust native library:** HDP session state machine, block storage engine,
   allocator, journal, checksums/integrity, format-v2 at-rest AEAD using a data
   key (password-derived via Argon2id or raw 32-byte key; exposed to the Android
-  app via Kotlin/Keystore only after planned integration), request
-  deduplication, TLS 1.3
+  app via Kotlin/Keystore only after planned integration), optional external
+  rollback-anchor APIs and v2 rekey in the core (not yet exposed through JNI),
+  request deduplication, TLS 1.3
   listener/pairing, pinned-client verification, TLS-exporter HDP AUTH, and
   session cleanup. The block-store core lives in `android/storage-engine`;
   `StorageService` maps `ServerRequest` values to store operations and HDP
@@ -251,10 +256,25 @@ The versioned v1 format is documented in
     Keystore-wrapped volume key or encryption UI exists. Residual v2 risks:
     whole-file rollback to an older coherent snapshot (or replaying a leftover
     older-generation journal after a superblock rollback) is not detectable
-    without an external monotonic anchor, and there is no rekey/rotation path.
-    Enabling encryption on an existing v1 store requires an explicit, resumable
-    migration (state-machine core exists in `windows/encryption`; not wired to
-    v2 files or Android); it is never silent.
+    without an external monotonic anchor. The core now exposes `RollbackAnchor`
+    and the `AnchorFile` reference via `create_with_anchor` /
+    `open_with_anchor` and encrypted `*_with_anchor` variants: recovery rejects
+    a missing/foreign anchor (`AnchorMismatch`) or a recovered
+    `generation`/`last_txn`/`nonce_high_water` below the anchored tuple
+    (`RollbackDetected`), and forward-updates the anchor when ahead. `AnchorFile`
+    is a checksummed file, not a hardware root of trust, and only helps when the
+    anchor state is outside the attacker's rollback domain; no Android
+    Keystore/secure-hardware anchor is integrated and the Android app does not
+    call the anchored APIs. Rekey/key-epoch rotation is implemented in the core
+    as `rekey_with_key`/`rekey_with_password`: it rewrites all mapped blocks
+    (including dirty overlay data and trim state) plus a checkpoint into a
+    same-directory temp file under epoch+1 with a fresh salt/verifier and new
+    nonce reservation above the old high-water mark, then atomically renames it
+    over the store (`PendingFile` cleans the temp file on failure). It is not
+    wired to JNI or the app; format migration from v1 to v2 remains
+    unimplemented in storage (the sans-I/O state-machine core in
+    `windows/encryption::migration` is separate and not wired to v2 files or
+    Android); it is never silent.
 
 Version 1 uses a per-LBA in-memory physical map, a checkpoint run list in two
 alternating fixed-size slots, dual superblocks, and a bounded DATA/COMMIT
@@ -271,6 +291,11 @@ and compaction formats would require another new format version.
 - Replay committed journal transactions in sequence order.
 - Discard an incomplete tail record with a bad/absent commit marker.
 - Verify referenced extents are allocated and in range.
+- If opened with an external rollback anchor, require the anchor record
+  (`AnchorMismatch` when absent or for a different disk UUID), reject a
+  recovered `generation`, `last_txn`, or `nonce_high_water` lower than the
+  anchored tuple (`RollbackDetected`), and forward-update the anchor when the
+  recovered state is ahead. The Android app/JNI does not yet use this API.
 - Record recovery outcome (clean, recovered N transactions, failed) in status.
 - Keep the volume read-only if integrity cannot be established.
 - Expose recovery status to the UI and to an authorized Windows session via
@@ -385,9 +410,13 @@ manifest declares:
   API levels.
 
 Current evidence: on the Windows host (2026-12-20) the Rust workspace passes
-**348 tests** (0 failed), including **63 Android Rust tests**: 39
-`hyperdrive-storage` tests (unit 3 + service 4 + store 32, v1 plaintext plus
-format-v2 encryption/checkpoint/superblock/nonce hardening), 6 JNI boundary
+**364 tests** (0 failed), including **79 Android Rust tests**: 55
+`hyperdrive-storage` tests (unit 13: 2 anchor record/file, 2 crypto, 1 format,
+8 store creation-cleanup/torn-journal/sync-ordering/fault-injection tests; 4
+service tests; 38 integration tests covering v1 plaintext, format-v2
+encryption/checkpoint/superblock/nonce hardening, external anchor
+create/open/rollback/forward-update, and rekey key/password/overlay/trim
+rotation), 6 JNI boundary
 tests (2 unit panic/lifecycle race + 4 host), 5 server-host tests, and 13
 Android TLS transport tests (3 unit monotonic/offer/wake + 10 loopback including
 stalled-handshake/pairing concurrency, active-session pairing, wildcard
@@ -429,7 +458,9 @@ verified yet.
 4. Support for user-selected SAF locations; likely limited to direct-file
    providers with acceptable random access.
 5. Encryption migration UX, Android Keystore volume-key wrapping, JNI wiring of
-   format v2, and whether encryption is default-on for new stores.
+   format v2 (storage core now has v2, optional anchor APIs, and rekey; Android
+   Keystore volume-key wrapping, anchor selection, rekey UI, and app/JNI wiring
+   remain absent), and whether encryption is default-on for new stores.
 6. Whether the phone exposes one virtual disk or multiple disks in v1.
 7. Android 15/16 foreground-service duration and wake-lock constraints on named
    OEM builds.

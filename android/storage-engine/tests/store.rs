@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hyperdrive_storage::{
-    read_exact_at, write_all_at, Durability, Store, StoreConfig, StoreError, BLOCK_SIZE,
-    ENCRYPTED_STORE_FORMAT_VERSION, FORMAT_VERSION,
+    read_exact_at, write_all_at, AnchorFile, AnchorRecord, Durability, RollbackAnchor, Store,
+    StoreConfig, StoreError, BLOCK_SIZE, ENCRYPTED_STORE_FORMAT_VERSION, FORMAT_VERSION,
 };
 use sha2::{Digest, Sha256};
 
@@ -1573,4 +1573,460 @@ fn encrypted_rollback_recovery_advances_watermark_from_journal_and_checkpoint_sl
     let (data_c, commit_c) = journal_sequences(file.path(), 0);
     assert_eq!((data_c, commit_c), (131_077, 131_078));
     assert_eq!(read_u64(file.path(), 220), 3 * NONCE_BATCH);
+}
+
+// ---- External rollback anchor and rekey tests ----
+
+fn assert_no_rekey_temp_files(store_path: &Path) {
+    let file_name = store_path
+        .file_name()
+        .expect("store file name")
+        .to_string_lossy()
+        .into_owned();
+    let directory = store_path.parent().expect("store parent");
+    let prefix = format!(".{file_name}.rekey-");
+    for entry in fs::read_dir(directory).expect("read temp directory") {
+        let entry = entry.expect("directory entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.starts_with(&prefix),
+            "leftover rekey temp file: {name}"
+        );
+    }
+}
+
+#[test]
+fn anchored_plaintext_store_advances_anchor_and_detects_rollback() {
+    let file = TestFile::new("anchor-plain");
+    let anchor_file = TestFile::new("anchor-plain-state");
+    let config = config(8);
+    let anchor = || AnchorFile::new(anchor_file.path());
+
+    let (mut store, report) = Store::create_with_anchor(file.path(), &config, Box::new(anchor()))
+        .expect("anchored create");
+    assert_eq!(report.generation, 1);
+    assert_eq!(
+        anchor().load().expect("load anchor"),
+        Some(AnchorRecord {
+            disk_uuid: config.disk_uuid,
+            generation: 1,
+            last_txn: 0,
+            nonce_high_water: 0,
+        })
+    );
+
+    let first = block(0x21);
+    store
+        .write_blocks(0, &first, Durability::Journal)
+        .expect("write first");
+    let record = anchor()
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!(
+        (record.generation, record.last_txn, record.nonce_high_water),
+        (1, 1, 0)
+    );
+    store.flush().expect("checkpoint");
+    assert_eq!(store.generation(), 2);
+    let record = anchor()
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!(
+        (record.generation, record.last_txn, record.nonce_high_water),
+        (2, 1, 0)
+    );
+    drop(store);
+
+    let snapshot = fs::read(file.path()).expect("snapshot generation 2");
+    let (mut store, report) =
+        Store::open_with_anchor(file.path(), Box::new(anchor())).expect("anchored reopen");
+    assert_eq!(report.recovered_transactions, 0);
+    assert_eq!(store.read_blocks(0, 1).expect("read first"), first);
+    let second = block(0x22);
+    store
+        .write_blocks(1, &second, Durability::Data)
+        .expect("write second with checkpoint");
+    assert_eq!(store.generation(), 3);
+    let record = anchor()
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!(
+        (record.generation, record.last_txn, record.nonce_high_water),
+        (3, 2, 0)
+    );
+    let third = block(0x23);
+    store
+        .write_blocks(2, &third, Durability::Journal)
+        .expect("dirty journal write");
+    assert_eq!(
+        anchor()
+            .load()
+            .expect("load anchor")
+            .expect("anchor present")
+            .last_txn,
+        3
+    );
+    drop(store);
+
+    // Replace the entire image with the older coherent generation-2 snapshot.
+    fs::write(file.path(), &snapshot).expect("restore old snapshot");
+    let error = Store::open_with_anchor(file.path(), Box::new(anchor()))
+        .expect_err("whole-file rollback must be rejected");
+    assert!(matches!(error, StoreError::RollbackDetected));
+    let record = anchor()
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!((record.generation, record.last_txn), (3, 3));
+
+    // The same snapshot still opens without an anchor, proving the detection is
+    // driven by the external monotonic record rather than internal checks.
+    let (store, _) = Store::open(file.path()).expect("unanchored open of old snapshot");
+    assert_eq!(store.generation(), 2);
+    assert_eq!(store.read_blocks(0, 1).expect("read first"), first);
+    assert_eq!(
+        store.read_blocks(1, 1).expect("read second"),
+        vec![0u8; BLOCK_SIZE]
+    );
+}
+
+#[test]
+fn anchored_encrypted_store_tracks_high_water_and_detects_rollback() {
+    let file = TestFile::new("anchor-enc");
+    let anchor_file = TestFile::new("anchor-enc-state");
+    let config = config(8);
+    let anchor = || AnchorFile::new(anchor_file.path());
+
+    let (mut store, _) = Store::create_encrypted_with_anchor(
+        file.path(),
+        &config,
+        "anchor password",
+        Box::new(anchor()),
+    )
+    .expect("anchored encrypted create");
+    let initial = anchor()
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!(initial.disk_uuid, config.disk_uuid);
+    assert_eq!(initial.generation, 1);
+    assert_eq!(initial.last_txn, 0);
+    assert_eq!(initial.nonce_high_water, store.nonce_high_water());
+    assert_eq!(initial.nonce_high_water, NONCE_BATCH);
+
+    let first = marker_block();
+    store
+        .write_blocks(0, &first, Durability::Journal)
+        .expect("write first");
+    let record = anchor()
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!(record.last_txn, 1);
+    assert_eq!(record.nonce_high_water, store.nonce_high_water());
+    drop(store);
+
+    let snapshot = fs::read(file.path()).expect("snapshot generation 1");
+    let (mut store, report) =
+        Store::open_encrypted_with_anchor(file.path(), "anchor password", Box::new(anchor()))
+            .expect("anchored encrypted reopen");
+    assert_eq!(report.recovered_transactions, 1);
+    assert_eq!(
+        anchor()
+            .load()
+            .expect("load anchor")
+            .expect("anchor present")
+            .last_txn,
+        1
+    );
+    let second = block(0x42);
+    store
+        .write_blocks(1, &second, Durability::Data)
+        .expect("write second with checkpoint");
+    assert_eq!(store.generation(), 2);
+    let record = anchor()
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!(record.generation, 2);
+    assert_eq!(record.last_txn, 2);
+    assert_eq!(record.nonce_high_water, store.nonce_high_water());
+    drop(store);
+
+    fs::write(file.path(), &snapshot).expect("restore old encrypted snapshot");
+    let error =
+        Store::open_encrypted_with_anchor(file.path(), "anchor password", Box::new(anchor()))
+            .expect_err("encrypted rollback must be rejected");
+    assert!(matches!(error, StoreError::RollbackDetected));
+}
+
+#[test]
+fn anchored_open_rejects_missing_or_foreign_anchor_and_updates_stale_anchor_forward() {
+    let file = TestFile::new("anchor-mismatch");
+    let config = config(8);
+    let (store, _) = Store::create(file.path(), &config).expect("create plaintext");
+    drop(store);
+
+    let missing_anchor = TestFile::new("anchor-mismatch-missing");
+    let error = Store::open_with_anchor(
+        file.path(),
+        Box::new(AnchorFile::new(missing_anchor.path())),
+    )
+    .expect_err("missing anchor");
+    assert!(matches!(error, StoreError::AnchorMismatch));
+    assert!(!missing_anchor.path().exists());
+
+    let existing_anchor = TestFile::new("anchor-mismatch-existing");
+    let existing = AnchorFile::new(existing_anchor.path());
+    existing
+        .store(&AnchorRecord {
+            disk_uuid: *b"foreign-uuid-123",
+            generation: 1,
+            last_txn: 0,
+            nonce_high_water: 0,
+        })
+        .expect("seed anchor");
+    let new_store = TestFile::new("anchor-mismatch-new");
+    let error = Store::create_with_anchor(
+        new_store.path(),
+        &config,
+        Box::new(AnchorFile::new(existing_anchor.path())),
+    )
+    .expect_err("existing anchor blocks creation");
+    assert!(matches!(error, StoreError::AnchorMismatch));
+    assert!(!new_store.path().exists());
+
+    let error = Store::open_with_anchor(file.path(), Box::new(existing))
+        .expect_err("foreign disk UUID anchor");
+    assert!(matches!(error, StoreError::AnchorMismatch));
+
+    let file2 = TestFile::new("anchor-stale");
+    let anchor2 = TestFile::new("anchor-stale-state");
+    let uuid = *b"hyperdrive-uuid!";
+    let stale_config = StoreConfig {
+        capacity_blocks: 8,
+        journal_bytes: 256 * 1024,
+        checkpoint_bytes: 64 * 1024,
+        disk_uuid: uuid,
+    };
+    let (mut store, _) = Store::create_with_anchor(
+        file2.path(),
+        &stale_config,
+        Box::new(AnchorFile::new(anchor2.path())),
+    )
+    .expect("anchored create");
+    store
+        .write_blocks(0, &block(9), Durability::Data)
+        .expect("write with checkpoint");
+    assert_eq!(store.generation(), 2);
+    drop(store);
+
+    // Simulate a stale/crashed anchor write that left an older record behind.
+    AnchorFile::new(anchor2.path())
+        .store(&AnchorRecord {
+            disk_uuid: uuid,
+            generation: 1,
+            last_txn: 0,
+            nonce_high_water: 0,
+        })
+        .expect("write stale anchor");
+    let (store, report) =
+        Store::open_with_anchor(file2.path(), Box::new(AnchorFile::new(anchor2.path())))
+            .expect("stale anchor advances forward");
+    assert_eq!(report.generation, 2);
+    assert_eq!(store.last_committed_sequence(), 1);
+    let updated = AnchorFile::new(anchor2.path())
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!(updated.disk_uuid, uuid);
+    assert_eq!(updated.generation, 2);
+    assert_eq!(updated.last_txn, 1);
+    assert_eq!(updated.nonce_high_water, 0);
+}
+
+#[test]
+fn rekey_with_key_rotates_epoch_rewrites_dirty_overlay_and_rejects_old_key() {
+    let file = TestFile::new("rekey-key");
+    let old_key = [0x11u8; 32];
+    let new_key = [0x22u8; 32];
+    let (mut store, _) =
+        Store::create_encrypted_with_key(file.path(), &config(8), old_key).expect("create");
+    let first = marker_block();
+    let second = block(0x32);
+    store
+        .write_blocks(0, &first, Durability::Data)
+        .expect("checkpointed write");
+    assert_eq!(store.generation(), 2);
+    drop(store);
+    assert!(!contains(
+        &fs::read(file.path()).expect("read ciphertext"),
+        SECRET_MARKER
+    ));
+
+    let (mut store, _) =
+        Store::open_encrypted_with_key(file.path(), old_key).expect("reopen before rekey");
+    store
+        .write_blocks(1, &second, Durability::Journal)
+        .expect("dirty overlay write");
+    assert!(store.journal_bytes_used() > 0);
+
+    let error = store
+        .rekey_with_key([0x33u8; 16])
+        .expect_err("short key rejected");
+    assert!(matches!(error, StoreError::Encryption(_)));
+    assert_eq!(store.key_epoch(), Some(1));
+
+    store.rekey_with_key(new_key).expect("rekey with key");
+    assert_eq!(store.key_epoch(), Some(2));
+    assert_eq!(store.store_format_version(), ENCRYPTED_STORE_FORMAT_VERSION);
+    assert_eq!(store.generation(), 3);
+    assert_eq!(store.last_committed_sequence(), 2);
+    assert_eq!(store.nonce_high_water(), 3 * NONCE_BATCH);
+    assert_eq!(
+        store.read_blocks(0, 2).expect("read rewritten blocks"),
+        [first.clone(), second.clone()].concat()
+    );
+    drop(store);
+    assert_no_rekey_temp_files(file.path());
+    let ciphertext = fs::read(file.path()).expect("read rekeyed ciphertext");
+    assert!(!contains(&ciphertext, SECRET_MARKER));
+
+    assert!(matches!(
+        Store::open_encrypted_with_key(file.path(), old_key),
+        Err(StoreError::WrongKey)
+    ));
+    let (mut store, report) =
+        Store::open_encrypted_with_key(file.path(), new_key).expect("open with new key");
+    assert_eq!(report.generation, 3);
+    assert_eq!(report.recovered_transactions, 0);
+    assert_eq!(store.key_epoch(), Some(2));
+    assert_eq!(
+        store.read_blocks(0, 2).expect("read both"),
+        [first, second].concat()
+    );
+    let third = block(0x33);
+    store
+        .write_blocks(2, &third, Durability::Data)
+        .expect("write after rekey");
+    assert_eq!(store.generation(), 4);
+    assert_eq!(
+        store.read_blocks(0, 3).expect("read all"),
+        [marker_block(), block(0x32), third].concat()
+    );
+}
+
+#[test]
+fn rekey_with_password_rotates_credentials_preserves_trims_and_updates_anchor() {
+    let file = TestFile::new("rekey-password");
+    let anchor_file = TestFile::new("rekey-password-anchor");
+    let anchor = || AnchorFile::new(anchor_file.path());
+    let (mut store, _) = Store::create_encrypted_with_anchor(
+        file.path(),
+        &config(8),
+        "old password",
+        Box::new(anchor()),
+    )
+    .expect("anchored create");
+    let blocks = [block(0x41), block(0x42), block(0x43), block(0x44)];
+    store
+        .write_blocks(0, &blocks.concat(), Durability::Data)
+        .expect("checkpointed write");
+    let overwrite = block(0x45);
+    store
+        .write_blocks(1, &overwrite, Durability::Journal)
+        .expect("overlay overwrite");
+    store.trim_blocks(2, 1).expect("trim");
+    let overlay_only = block(0x46);
+    store
+        .write_blocks(5, &overlay_only, Durability::Journal)
+        .expect("overlay-only write");
+    let old_anchor = anchor()
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!(old_anchor.generation, 2);
+    assert_eq!(old_anchor.last_txn, 4);
+
+    store
+        .rekey_with_password("new password")
+        .expect("rekey with password");
+    assert_eq!(store.key_epoch(), Some(2));
+    assert_eq!(store.generation(), 3);
+    assert_eq!(store.last_committed_sequence(), 4);
+    assert_eq!(store.read_blocks(0, 1).expect("first"), blocks[0]);
+    assert_eq!(store.read_blocks(1, 1).expect("overwrite"), overwrite);
+    assert_eq!(
+        store.read_blocks(2, 1).expect("trimmed"),
+        vec![0u8; BLOCK_SIZE]
+    );
+    assert_eq!(store.read_blocks(3, 1).expect("third"), blocks[3]);
+    assert_eq!(store.read_blocks(5, 1).expect("overlay-only"), overlay_only);
+    let new_anchor = anchor()
+        .load()
+        .expect("load anchor")
+        .expect("anchor present");
+    assert_eq!(new_anchor.disk_uuid, config(8).disk_uuid);
+    assert_eq!(new_anchor.generation, 3);
+    assert_eq!(new_anchor.last_txn, 4);
+    assert_eq!(new_anchor.nonce_high_water, store.nonce_high_water());
+    drop(store);
+    assert_no_rekey_temp_files(file.path());
+
+    assert!(matches!(
+        Store::open_encrypted(file.path(), "old password"),
+        Err(StoreError::WrongKey)
+    ));
+    let (store, _) =
+        Store::open_encrypted_with_anchor(file.path(), "new password", Box::new(anchor()))
+            .expect("open with new password and anchor");
+    assert_eq!(store.key_epoch(), Some(2));
+    assert_eq!(store.read_blocks(0, 1).expect("first"), blocks[0]);
+    assert_eq!(store.read_blocks(1, 1).expect("overwrite"), overwrite);
+    assert_eq!(
+        store.read_blocks(2, 1).expect("trimmed"),
+        vec![0u8; BLOCK_SIZE]
+    );
+    assert_eq!(store.read_blocks(3, 1).expect("third"), blocks[3]);
+    assert_eq!(store.read_blocks(5, 1).expect("overlay-only"), overlay_only);
+}
+
+#[test]
+fn rekey_rejects_plaintext_and_invalid_keys_without_corrupting_store() {
+    let file = TestFile::new("rekey-plain");
+    let (mut store, _) = Store::create(file.path(), &config(8)).expect("create plaintext");
+    let data = block(0x51);
+    store
+        .write_blocks(0, &data, Durability::Journal)
+        .expect("plaintext write");
+    assert!(matches!(
+        store.rekey_with_key([0x11u8; 32]),
+        Err(StoreError::NotEncrypted)
+    ));
+    assert!(matches!(
+        store.rekey_with_password("new password"),
+        Err(StoreError::NotEncrypted)
+    ));
+    assert_eq!(store.read_blocks(0, 1).expect("read"), data);
+    drop(store);
+    let (store, report) = Store::open(file.path()).expect("reopen plaintext");
+    assert_eq!(report.recovered_transactions, 1);
+    assert_eq!(store.read_blocks(0, 1).expect("read"), data);
+
+    let enc_file = TestFile::new("rekey-invalid-key");
+    let (mut encrypted, _) =
+        Store::create_encrypted_with_key(enc_file.path(), &config(8), [0x44u8; 32])
+            .expect("create encrypted");
+    assert!(matches!(
+        encrypted.rekey_with_key([0x55u8; 16]),
+        Err(StoreError::Encryption(_))
+    ));
+    let payload = block(0x52);
+    encrypted
+        .write_blocks(0, &payload, Durability::Data)
+        .expect("write after rejected rekey");
+    assert_eq!(encrypted.read_blocks(0, 1).expect("read"), payload);
 }

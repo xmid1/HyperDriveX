@@ -1,9 +1,10 @@
 #![allow(clippy::unwrap_used)]
 
+use hyperdrive_encryption::legacy::{KeyHierarchy, KeyHierarchyError, Vault};
 use hyperdrive_encryption::{
     decrypt_block, derive_journal_nonce, derive_key_verifier, derive_nonce, derive_password_key,
-    encrypt_block, verify_key, DiskIdentity, EncryptionEngine, EncryptionError, KeyHierarchy,
-    KeyHierarchyError, Vault, KDF_SALT_LEN, KEY_VERIFIER_LEN,
+    encrypt_block, verify_key, DiskIdentity, EncryptionEngine, EncryptionError, KDF_SALT_LEN,
+    KEY_VERIFIER_LEN,
 };
 
 fn identity() -> DiskIdentity {

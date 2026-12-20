@@ -126,8 +126,9 @@ exists.
   client/endpoint/fingerprint are owned by `PinnedConnection` for reset
   reconnect. `windows/transport` adaptive bearer selection/migration is a
   tested sans-I/O core but is not wired into the service.
-- The legacy `Service` API and `hyperdrive-bridge` contract crate are kept for
-  compatibility/tests but are not the live service path.
+- The legacy `Service` API (`hyperdrive_service::legacy::Service` in
+  `windows/service/src/legacy.rs`) and `hyperdrive-bridge` contract crate are
+  kept for compatibility/tests but are not the live service path.
 - Installer scripts (`install.ps1`, `installer/*.ps1`) are only parser- and
   non-admin-guard-checked. Installer binaries are not code-signed; there is no
   update mechanism, no production signing, and no rollback story.
@@ -227,9 +228,11 @@ exists.
   forwarding, but no raw Gradle/APK log or device screenshots were supplied.
   The latest Kotlin UI edits are therefore still uncompiled on this host.
 - Format-v2 at-rest encryption is implemented and tested in
-  `android/storage-engine`, but is **not wired into** `android/jni`,
+  `android/storage-engine` (including optional external rollback-anchor APIs
+  and whole-store rekey in the core), but is **not wired into** `android/jni`,
   `android/server`, or the Android app; Android still opens plaintext v1 stores
-  and has no Keystore-wrapped volume key or encryption UI.
+  and has no Keystore-wrapped volume key, encryption UI, anchor integration, or
+  rekey UI.
 - Android gaps remaining in the source (the 2026-12-20 transport/JNI pass
   closed the serial-thread/IPv4-only/`SystemTime` and JNI panic/race/lint
   items):
@@ -292,16 +295,42 @@ exists.
   length/sequence; recovery takes the maximum high-water mark across
   authenticated superblocks, authenticated checkpoint slots, and decrypted
   journal payloads (including discarded tails).
-- **Residual format v2 limits:**
-  - Whole-file rollback to an older coherent snapshot (both superblocks,
-    checkpoints, and journal together) is not detectable without an external
-    trusted monotonic state; rolling superblocks back can also replay leftover
-    records from an older generation's journal that is still on disk.
-  - No online rekey/key-rotation or format migration path for existing v2
-    files; all sequences advance under key epoch 1.
-  - Android JNI/server/app still open plaintext v1 stores.
+- **External rollback anchor and rekey (implemented in `android/storage-engine`
+  core, host-tested only):**
+  - Optional anchored constructors (`create_with_anchor`/`open_with_anchor` and
+    encrypted `*_with_anchor` variants) take a `RollbackAnchor`. Recovery
+    requires the anchor record (`AnchorMismatch` when missing or for a foreign
+    disk UUID), rejects a recovered `generation`, `last_txn`, or
+    `nonce_high_water` lower than the anchored tuple (`RollbackDetected`), and
+    forward-updates the anchor when the store is ahead. The service maps both
+    errors to `INTEGRITY_ERROR`.
+  - `AnchorFile` is a reference checksummed 84-byte `HDXANCH1` file with atomic
+    temp+`sync_all`+rename replacement. It is **not a hardware root of trust**:
+    it only helps while the anchor file is outside the attacker's rollback
+    domain, and rolling back the store and anchor together is undetected. No
+    Android Keystore/secure-element/TPM/remote anchor is integrated; the
+    Windows vault, desktop app, and Android JNI/app do not use anchored APIs.
+  - `rekey_with_key` / `rekey_with_password` rewrite all mapped blocks
+    (including dirty overlay data and trim state) and a checkpoint into a
+    same-directory temp file under epoch+1 with a fresh random salt/verifier
+    and nonce reservation above the old persisted high-water mark, then
+    atomically rename over the store; `PendingFile` removes the temp file on
+    pre-rename failure; plaintext stores return `NotEncrypted` and invalid keys
+    `Encryption` before mutation. This is a whole-file rewrite (requires free
+    space in the same directory, no in-place rotation log), is not wired to the
+    Windows vault/UI or Android, and has not been power-loss tested on a device.
+  - **Residual rollback limitation:** whole-file rollback to an older coherent
+    snapshot (both superblocks, checkpoints, and journal together) remains
+    undetectable without an external trusted monotonic state; rolling
+    superblocks back can also replay leftover records from an older generation's
+    journal still on disk. Format migration (v1→v2) remains unimplemented;
+    Android JNI/server/app still open plaintext v1 stores.
 - `decode_txn` op-count allocation bomb is fixed and tested.
-- `windows/encryption` `KeyHierarchy`/`Vault` now implement `ZeroizeOnDrop`,
+- `windows/encryption` `KeyHierarchy`/`Vault`/HKDF helpers moved to
+  `windows/encryption/src/legacy.rs` and are exported only as
+  `hyperdrive_encryption::legacy::{KeyHierarchy, Vault, KeyHierarchyError}`
+  (no top-level re-export); `EncryptionEngine` and format-v2 helpers remain
+  live at the crate root. The legacy helpers still implement `ZeroizeOnDrop`,
   and epoch keys are derived with RFC 5869 HKDF-SHA256 (fixed salt
   `HDX-DATA-KEY-SALT-V1`, info `HDX-DATA-KEY-V1 || epoch_le`). **This changes
   derived epoch keys compared with earlier SHA-256 builds**; these are
@@ -316,9 +345,15 @@ exists.
   while preserving journal data. The per-block in-memory map and linear
   allocation scan are not production-scale for large/full stores. TRIM does not
   hole-punch freed physical slots. Sparse capacity is not preallocation.
-- `create_internal` does not delete a partial file on failure; superblock A/B
-  writes are not separated by `sync_data()`; server host does not expose or run
-  `flush()`/`checkpoint()` on shutdown/disconnect.
+- Failed creation/rekey cleanup and write ordering: creation uses a
+  `PendingFile` RAII guard that closes the file handle (needed on Windows) and
+  removes a partial file on error before the durable commit; v2 creation writes
+  checkpoint slot + `sync_data`, superblock A + `sync_data`, superblock B +
+  `sync_all`, then stores the anchor (for anchored creation) before disarming
+  the guard. Rekey uses the same guard for its temp file. Test-only
+  fault-injection hooks (`file_io.rs`) cover failed/torn writes and failed
+  syncs; they do not simulate real power loss. The server host still does not
+  expose or run `flush()`/`checkpoint()` on shutdown/disconnect.
 - Windows service vault defaults: 1 TiB max, 4 MiB journal, 1 MiB checkpoint
   slots, 1024 blocks per control I/O. The vault meta and `vault.hdx` live in
   `%ProgramData%\HyperDriveX\vault`; DPAPI-keyed vaults are bound to the
@@ -391,17 +426,17 @@ exists.
 - No admin rights, WDK kernel headers, or Windows 11 VM on this host; no Android
   SDK/NDK/Gradle on this host. `cargo fmt`, `clippy`, workspace tests, release
   build, service/desktop/iSCSI console smoke, driver stub compile and the
-  327-check host harness are the verified local evidence (**348 Rust tests**,
+  327-check host harness are the verified local evidence (**364 Rust tests**,
   including 72 `hdp`, 20 `encryption`, 16 `secure-transport`, 7 `control-api`,
-  61 `windows/iscsi`, 5 `windows/connection`, 36 service, 13
-  `android/transport`, and 6 `android/jni` tests). The 2026-12-20 Android
-  transport/JNI hardening release rebuild
-  (`hyperdrive-service.exe` 2,895,872 bytes, SHA-256
-  `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`;
-  `hyperdrive-desktop.exe` unchanged at 7,499,776 bytes, SHA-256
+  61 `windows/iscsi`, 5 `windows/connection`, 36 service, 55
+  `android/storage-engine`, 13 `android/transport`, and 6 `android/jni`
+  tests). The 2026-12-20 format-v2 anchor/rekey/legacy-isolation release
+  rebuild (`hyperdrive-service.exe` 2,899,968 bytes, SHA-256
+  `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
+  `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; local
-  host cdylib `target/release/hyperdrive_android.dll` 2,185,216 bytes, SHA-256
-  `10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`, not an
+  host cdylib `target/release/hyperdrive_android.dll` 2,188,288 bytes, SHA-256
+  `79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`, not an
   Android NDK `.so`) passed
   fmt/clippy/tests/release,
   but the console/iSCSI/desktop smokes were last run on the earlier

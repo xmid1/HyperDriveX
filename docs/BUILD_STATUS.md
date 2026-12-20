@@ -48,22 +48,26 @@ host close against transport start (loopback/host-tested only; no device/JVM run
 
 - **Rust workspace:** 19 crates; `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass
-  with **348 tests, 0 failures** (breakdown in section 3).
-- **Windows binaries:** `target/release/hyperdrive-service.exe` (2,895,872
-  bytes, SHA-256 `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`)
-  was rebuilt for the 2026-12-20 Android transport/JNI hardening pass, and
-  `target/release/hyperdrive-desktop.exe` (7,499,776 bytes, SHA-256
-  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) remains
-  from the earlier heartbeat/reconnect build; both build in release mode on
-  this host. The local host cdylib `target/release/hyperdrive_android.dll`
-  (2,185,216 bytes, SHA-256
-  `10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`) is a
+  with **364 tests, 0 failures** (breakdown in section 3). The latest
+  2026-12-20 pass adds format-v2 external rollback-anchor APIs, whole-store
+  rekey, creation/rekey cleanup, ordered write/sync fault-injection tests in
+  `android/storage-engine`, and moves legacy `KeyHierarchy`/`Vault`/synthetic
+  `Service` helpers into `legacy` modules without changing live paths.
+- **Windows binaries:** `target/release/hyperdrive-service.exe` (2,899,968
+  bytes, SHA-256 `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`)
+  and `target/release/hyperdrive-desktop.exe` (7,499,776 bytes, SHA-256
+  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) were rebuilt
+  for the 2026-12-20 format-v2 anchor/rekey/legacy-isolation pass and both build
+  in release mode on this host. The local host cdylib
+  `target/release/hyperdrive_android.dll` (2,188,288 bytes, SHA-256
+  `79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`) is a
   Windows artifact, not an Android NDK `.so`; no Gradle/APK/JVM/device run was
   performed. The binary smokes in section 4 used an earlier 2,840,576-byte
   service build; the HDP-hardening, 2026-12-20 secret-hygiene,
-  heartbeat/reconnect, control-server hardening, and Android transport/JNI
-  rebuilds passed fmt/clippy/workspace tests/release build but their smokes
-  were not repeated. Local binaries are unsigned and unpublished.
+  heartbeat/reconnect, control-server hardening, Android transport/JNI, and
+  format-v2 anchor/rekey rebuilds passed fmt/clippy/workspace tests/release
+  build but their smokes were not repeated. Local binaries are unsigned and
+  unpublished.
 - **Windows service:** real `HyperDriveXService` SCM host + `--console` mode,
   DPAPI-protected identity, paired-server registry, pinned TLS 1.3 + HDP AUTH
   client, authenticated loopback control API, encrypted format-v2 local vault,
@@ -124,11 +128,14 @@ host close against transport start (loopback/host-tested only; no device/JVM run
   optional driver deployment. PowerShell syntax and non-admin guard checks pass;
   elevated end-to-end execution is unverified. The installer does not need to
   install any kernel driver for the iSCSI path.
-- **Android:** storage engine (v1 + hardened v2 encryption), server host, pinned
+- **Android:** storage engine (v1 + hardened v2 encryption, optional external
+  rollback-anchor APIs with reference `AnchorFile`, whole-store rekey,
+  creation/rekey cleanup and fault-injection tests), server host, pinned
   TLS 1.3 transport/pairing, JNI boundary, and Compose app exist. Format-v2
-  encryption is implemented/tested in the storage engine and used by the
-  Windows vault, but is **not wired into** `android/jni`, `android/server`, or
-  the Android app. The transport now serves bounded concurrent connections
+  encryption/anchors/rekey are implemented/tested in the storage engine (v2 is
+  used by the Windows vault), but are **not wired into** `android/jni`,
+  `android/server`, or the Android app. The transport now serves bounded
+  concurrent connections
   (cap 16), dual-stack wildcard binds, monotonic offer/host clocks, and
   cancellable TLS/pairing reads; all 34 JNI exports catch Rust panics and host
   close removes transports atomically under the lifecycle lock. The debug APK
@@ -152,8 +159,8 @@ host close against transport start (loopback/host-tested only; no device/JVM run
 | HDP v1 wire codec, payloads, framing | TESTED | 72 tests in `protocol/hdp` (unit 8, malformed 8, protocol 7, session 48, vectors 1); AUTH key/config types zeroize on drop |
 | HDP session engine (sans-I/O) | TESTED | Handshake including `ERROR`/request-ID checks (`HandshakeRejected`/`AuthFailed`/`OpenRejected`), retries/dedup with bounded pinned cache + `BUSY` backpressure, `BlockWrite + BUSY` retry acceptance, cancel, close/reset (reset only in `SUSPENDED`), heartbeat, proposed AUTH with feature-bit enforcement and challenge replay, bounded `PARTIAL` reassembly with negotiated `max_payload` on logical payloads, transient errors uncached, response-flagged `DISCONNECT`/client `ERROR` rejection; AUTH key material (`AuthKey`/`ClientAuth`/`ServerAuth`) zeroizes on drop and is borrowed for proof work; independent AUTH review remains. Live reconnect resumes a suspended session with `SESSION_RESET` + bootstrap; AUTH runs only on a fresh session open (not repeated on reset; reconnect relies on pinned mutual TLS 1.3) |
 | Kotlin/JVM vector conformance + fuzz targets | IMPLEMENTED (historically run) | Harness and fuzz crate exist; not run on this host |
-| Block store v1 (plaintext) | TESTED | 39 storage-engine tests total; Linux/Windows Rust tests only, no device power-cut test |
-| Block store v2 (AES-256-GCM) | TESTED (core) | 39 storage-engine tests total; encrypted data slots, journal payloads, and checkpoints; keyed HMAC-SHA256 superblocks; persisted monotonic nonce allocator with 65,536-sequence synced reservations and high-water recovery; Argon2id password KDF or raw/DPAPI key; used by Windows vault; not wired to Android JNI/app/server; whole-file rollback residual risk |
+| Block store v1 (plaintext) | TESTED | 55 storage-engine tests total; Linux/Windows Rust tests only, no device power-cut test |
+| Block store v2 (AES-256-GCM) | TESTED (core) | 55 storage-engine tests total; encrypted data slots, journal payloads, and checkpoints; keyed HMAC-SHA256 superblocks; persisted monotonic nonce allocator with 65,536-sequence synced reservations and high-water recovery; Argon2id password KDF or raw/DPAPI key; optional external rollback-anchor APIs (`RollbackAnchor` / reference `AnchorFile`) and whole-store key-epoch `rekey_with_key`/`rekey_with_password`; `PendingFile` creation/rekey cleanup and ordered write/sync fault injection; used by Windows vault; anchors/rekey/v2 not wired to Android JNI/app/server; whole-file rollback residual risk |
 | Android HDP server host + storage adapter | TESTED (host) | 5 server tests, 8 adapter tests; device runtime unverified |
 | Android TLS 1.3 transport + pairing | TESTED (loopback) | 13 tests (unit 3 + loopback 10); bounded concurrent workers (cap 16), dual-stack wildcard bind (IPv6 preferred, IPv4 same port, IPv4 fallback), monotonic offer/host clocks, cancellable TLS/pairing reads with prompt shutdown, `session_gate` for one active HDP session; first-frame dispatch: fresh `HELLO` starts a new session (counts `total_sessions`), matching `SESSION_RESET` resumes a suspended `ServerHost` session without a new session/AUTH; stray reset rejected; not tested on device |
 | Android JNI boundary | TESTED (host) | 6 tests (unit 2 + host 4); all 34 `extern "system"` exports wrapped in `guard_jni` panic containment (`IllegalStateException`, `native panic: ...`), host close atomic against transport start/registration, lints mirrored with `unsafe_code = "deny"` + wrapper-only `#[allow(unsafe_code)]`; no `Java_*` device/JVM tests |
@@ -168,9 +175,9 @@ host close against transport start (loopback/host-tested only; no device/JVM run
 | Windows adaptive transport control | TESTED (core) | 11 tests; not wired to service |
 | Windows bridge contract | TESTED (core) | 19 tests; separate from live driver bridge |
 | Windows read/write-back cache | TESTED | 7 tests; durable-only eviction, `WriteBackFull`, LBA overflow checks, read invalidation |
-| Windows encryption core | TESTED | 20 tests (unit 4, encryption 12, migration 4); RFC 5869 HKDF-SHA256 epoch derivation (`HDX-DATA-KEY-SALT-V1` / `HDX-DATA-KEY-V1 || epoch_le`), `KeyHierarchy`/`Vault` implement `ZeroizeOnDrop`; derived epoch keys differ from earlier SHA-256 builds (in-memory/legacy helpers, no persisted derivation compatibility to preserve); migration controller not used by live vault |
+| Windows encryption core | TESTED | 20 tests (unit 4, encryption 12, migration 4); live `EncryptionEngine`/format-v2 helpers remain at crate root; legacy `KeyHierarchy`/`Vault`/HKDF helpers moved to `windows/encryption/src/legacy.rs` (`hyperdrive_encryption::legacy`, no top-level re-export), implement `ZeroizeOnDrop`, and derive epoch keys with RFC 5869 HKDF-SHA256 (`HDX-DATA-KEY-SALT-V1` / `HDX-DATA-KEY-V1 || epoch_le`; changed vs earlier SHA-256 builds; in-memory/legacy helpers with no persisted derivation compatibility); migration controller not used by live vault |
 | Windows DPAPI wrapper | TESTED | 2 tests on Windows; current-user DPAPI only |
-| Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 36 tests (19 unit incl. 4 iSCSI backend + 5 control-server tests + 5 `tests/iscsi.rs` + 11 runtime + 1 legacy); control server enforces loopback binds, a 16-connection default cap, and per-peer/global invalid-token limits; runtime includes transport-loss suspension and lazy `SESSION_RESET` reconnect through a cuttable loopback proxy, plus driver-bridge reconnect; `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run |
+| Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 36 tests (19 unit incl. 4 iSCSI backend + 5 control-server tests, 5 `iscsi`, 11 runtime, 1 legacy exported as `hyperdrive_service::legacy::Service`); control server enforces loopback binds, a 16-connection default cap, and per-peer/global invalid-token limits; runtime includes transport-loss suspension and lazy `SESSION_RESET` reconnect through a cuttable loopback proxy, plus driver-bridge reconnect; `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run |
 | Windows desktop app | TESTED (unit) + smoke | 11 unit tests; seven-section sidebar (incl. iSCSI Target with copied `iscsicli` commands); launches with window `HyperDrive X`, responsive, closes cleanly; no automated UI integration tests |
 | IOCTL ABI header | TESTED (mirror) | C header layout matches Rust sizes asserted in `shared/windows-abi` tests; driver minor 3 / ABI v1 unchanged |
 | Storport miniport C source | IMPLEMENTED; UNVERIFIED | 0.3.0 64-slot FIFO multi-queue; syntax/warning-only compile with MSVC against stub WDK headers + 327-check host harness; no real WDK build/link/install/VM test |
@@ -180,7 +187,7 @@ host close against transport start (loopback/host-tested only; no device/JVM run
 
 ## 3. Tests on this host
 
-`cargo test --workspace` on 2026-12-20: **348 passed, 0 failed** (43 test
+`cargo test --workspace` on 2026-12-20: **364 passed, 0 failed** (43 test
 harness invocations: 34 test binaries with tests + 9 empty unit/test targets,
 and 18 doc-test suites; 0 ignored; 0 doc tests).
 
@@ -189,7 +196,7 @@ and 18 doc-test suites; 0 ignored; 0 doc tests).
 | `hdp` (unit 8, malformed 8, protocol 7, session 48, vectors 1) | 72 |
 | `hyperdrive-android` (unit 2 + JNI host 4) | 6 |
 | `hyperdrive-android-transport` (unit 3 + loopback 10) | 13 |
-| `hyperdrive-storage` (unit 3 + service 4 + store 32) | 39 |
+| `hyperdrive-storage` (unit 13 + service 4 + store 38) | 55 |
 | `hyperdrive-server` | 5 |
 | `hyperdrive-bridge` (adapter + bridge) | 19 |
 | `hyperdrive-cache` | 7 |
@@ -205,7 +212,33 @@ and 18 doc-test suites; 0 ignored; 0 doc tests).
 | `hyperdrive-windows-abi` | 8 |
 | `hyperdrive-windows-connection` | 5 |
 | `hyperdrive-desktop` | 11 |
-| **Total** | **348** |
+| **Total** | **364** |
+
+Coverage added in the 2026-12-20 format-v2 anchor/rekey/fault-injection and
+legacy-isolation pass:
+
+- `android/storage-engine` 55 (+16): unit 13 (+10: 2 anchor record/file tests +
+  8 store tests using thread-local `file_io` write/sync fault injection for
+  creation cleanup, torn/failed journal commit, checkpoint superblock A/B
+  fallback, nonce reservation failure, conservative high-water recovery, and
+  torn superblock A fallback); `tests/store.rs` 38 (+6: anchored plaintext and
+  encrypted advance/rollback detection, missing/foreign/stale anchor
+  rejection/forward-update, rekey key/password rotation with dirty overlay,
+  trim, overlay-only LBA, epoch+1/salt/verifier/high-water continuation, old
+  key rejection, and no-temp leftovers, plus plaintext/invalid-key rekey
+  rejection without mutation). `service.rs` maps `RollbackDetected` /
+  `AnchorMismatch` to `INTEGRITY_ERROR` (4 service tests unchanged).
+  `AnchorFile` is a checksummed 84-byte `HDXANCH1` record with atomic
+  temp+`sync_all`+rename replacement, not a hardware root of trust.
+- `windows/encryption` 20 (unchanged): `KeyHierarchy`, `Vault`,
+  `KeyHierarchyError`, `derive_data_key`, RFC 5869 HKDF helpers, and 4 unit
+  tests moved to `windows/encryption/src/legacy.rs`, exported only through
+  `hyperdrive_encryption::legacy` (no top-level re-export); live
+  `EncryptionEngine`/format-v2 helpers stay in `lib.rs`.
+- `windows/service` 36 (unchanged): synthetic `Service` moved to
+  `windows/service/src/legacy.rs`, exported only through
+  `hyperdrive_service::legacy::Service`; live runtime/vault/control-server
+  modules untouched; `tests/service.rs` import updated.
 
 Coverage added in the 2026-12-20 Android transport/JNI hardening pass:
 
@@ -278,6 +311,9 @@ Coverage added in the 2026-12-20 secret-hygiene/HKDF/secure-transport pass:
 - `windows/encryption` 20 (+4 unit): RFC 5869 Case 1 HKDF-SHA256 PRK/OKM vectors,
   epoch-bound `derive_data_key` vectors for epochs 1 and 2, `ZeroizeOnDrop` for
   `EncryptionEngine`/`KeyHierarchy`/`Vault`, and key-hierarchy Debug redaction.
+  (Later 2026-12-20 legacy-isolation pass: `KeyHierarchy`/`Vault`/HKDF helpers
+  moved to `windows/encryption/src/legacy.rs` / `hyperdrive_encryption::legacy`;
+  `EncryptionEngine` stays at the crate root; counts unchanged.)
 - `shared/control-api` 7 (+1): `RemoteReadResult`/`VaultReadResult` `Debug`
   output prints `data: "<redacted>"`.
 - `shared/secure-transport` 16 (net +5): `DeviceIdentity::from_der` rejects
@@ -350,20 +386,21 @@ Verified on this host:
 
 - `cargo fmt --all -- --check` clean.
 - `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- `cargo test --workspace`: 348 passed, 0 failed (2026-12-20).
-- `cargo build --workspace --release` succeeds (service 2,895,872 bytes,
-  SHA-256 `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`;
+- `cargo test --workspace`: 364 passed, 0 failed (2026-12-20).
+- `cargo build --workspace --release` succeeds (service 2,899,968 bytes,
+  SHA-256 `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
   desktop 7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; local
-  host JNI cdylib `hyperdrive_android.dll` 2,185,216 bytes, SHA-256
-  `10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`, not an
+  host JNI cdylib `hyperdrive_android.dll` 2,188,288 bytes, SHA-256
+  `79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`, not an
   Android NDK `.so`).
 - Binary smokes below (iSCSI console, default console, driver-bridge missing
   device, desktop launch) were run on the earlier 2,840,576-byte service build;
   they were not repeated on the HDP-hardening (2,845,184-byte), secret-hygiene
   (2,847,232-byte), heartbeat/reconnect (2,874,880-byte), control-server
-  hardening (2,895,872-byte, SHA-256 `CBE8...`), or Android transport/JNI
-  hardening (2,895,872-byte, SHA-256 `0F4F...`) rebuilds.
+  hardening (2,895,872-byte, SHA-256 `CBE8...`), Android transport/JNI
+  hardening (2,895,872-byte, SHA-256 `0F4F...`), or format-v2
+  anchor/rekey/legacy-isolation (2,899,968-byte, SHA-256 `9E88...`) rebuilds.
 - Service iSCSI console smoke (`--console --data-dir <temp> --bind-addr
   127.0.0.1:0 --iscsi --iscsi-bind 127.0.0.1:0 --run-seconds 2`): exits 0,
   prints iSCSI listening banner, logs listener start/stop, keeps
@@ -446,23 +483,20 @@ Unverified (must not be claimed as verified on this host):
    format-v2 JNI wiring, and device tests; independent AUTH/pairing review.
    Per-user control authorization and protection for a leaked valid token
    remain open (with loopback peers sharing `127.0.0.1`, the per-peer limit is
-   effectively host-wide). (The 2026-12-20 Android transport/JNI pass closed
-   serial single-threaded/IPv4-only/`SystemTime` transport, bounded concurrent
-   workers/dual-stack/monotonic clocks/cancellation, JNI `guard_jni` panic
-   containment, host-close vs transport-start race, and workspace-mirrored
-   lints with wrapper-only `unsafe_code` allowance. The 2026-12-20
-   heartbeat/reconnect pass closed live heartbeat enablement, idle maintenance
-   polling, automatic `SESSION_RESET` reconnect with session/bootstrap
-   preservation, honest in-flight failure semantics, and Android transport reset
-   resumption in loopback tests. The 2026-12-20 secret-hygiene pass closed
-   HKDF/zeroization for `KeyHierarchy`/`Vault`,
-   `AuthKey`/`ClientAuth`/`ServerAuth`, `DeviceIdentity`, `PairingRequest`,
-   read-data redaction, key-match verification, and per-IP pairing limits. The
-   2026-12-20 control-server pass closed server-side loopback-bind rejection,
-   bounded concurrent connections/handler threads with busy rejection, and
-   bounded per-peer/global invalid-token rate limits.)
-5. Wire format v2 encryption into Android JNI/server/app with Keystore-wrapped
-   volume keys, compile the updated Kotlin UI with Gradle, and test on devices.
+   effectively host-wide). (The 2026-12-20 format-v2 storage pass added
+   anchored monotonic rollback APIs with reference `AnchorFile`, whole-store
+   `rekey_with_key`/`rekey_with_password`, `PendingFile` creation/rekey
+   cleanup, ordered write/sync fault-injection tests, and legacy helper
+   isolation in `windows/encryption::legacy` and
+   `windows/service::legacy`; a hardware-rooted anchor and wiring of
+   anchors/rekey into the vault/Android JNI/UI remain open, and format
+   migration is still absent. Earlier passes closed Android
+   transport/JNI hardening, heartbeat/reconnect, secret hygiene/HKDF, and
+   control-server bind/connection/token limits.)
+5. Wire format v2 encryption, anchored rollback detection, and rekey into
+   Android JNI/server/app with Keystore-wrapped volume keys and a
+   hardware-backed monotonic anchor (e.g. Keystore/secure element), compile the
+   updated Kotlin UI with Gradle, and test on devices.
 6. Run Android device/emulator tests, real two-machine tests, fault injection,
    benchmarks (`diskspd`/`fio`/`iperf3`), sustained fuzzing, and an independent
    security review.

@@ -1,14 +1,15 @@
 # HyperDrive Mobile (Android)
 
-Status: **PARTIAL**. The Rust block-store core (including the format-v2 AES-256-GCM at-rest core), HDP adapter, server host, TLS
+Status: **PARTIAL**. The Rust block-store core (including the format-v2 AES-256-GCM at-rest core, optional external monotonic rollback-anchor APIs with reference `AnchorFile`, and whole-store rekey), HDP adapter, server host, TLS
 transport/pairing runtime, JNI boundary, and a Compose
 app/foreground-service scaffold with Keystore-wrapped identity and pairing UI
 exist. The native library cross-compiles for `arm64-v8a`, `armeabi-v7a`, and
 `x86_64`, and a debug APK builds on Linux (historical run; this Windows host has
 no Android SDK/NDK/Gradle). The user reports building the latest APK in GitHub
 Codespaces and running it on a physical phone (raw Gradle/APK log and device
-screenshots not supplied; not reproduced here). Format-v2 encryption is tested
-in `storage-engine` but is **not wired into** `jni`, `server`, or the Android
+screenshots not supplied; not reproduced here). Format-v2 encryption, anchors,
+and rekey are tested
+in `storage-engine` but are **not wired into** `jni`, `server`, or the Android
 app; the Android app still opens plaintext v1 stores. No Android device or
 emulator run is reproduced on this host, and SAF picker, QR/scanner pairing
 flow, discovery, USB mass-storage emulation, or per-computer permissions UI
@@ -17,7 +18,10 @@ review.
 
 Implemented modules:
 
-- `storage-engine/`: journaled sparse block-store core and HDP adapter (Rust).
+- `storage-engine/`: journaled sparse block-store core (plaintext v1 and hardened
+  AES-256-GCM v2, optional external monotonic rollback-anchor APIs with
+  reference `AnchorFile`, whole-store key-epoch rekey, creation/rekey cleanup,
+  test-only write/sync fault injection) and HDP adapter (Rust; 55 tests).
 - `server/`: HDP server host wired to the storage service (Rust).
 - `transport/`: authoritative TLS 1.3 TCP listener, bounded concurrent
   workers (cap 16), dual-stack wildcard binding, one-time pairing offers,
@@ -47,9 +51,11 @@ Still planned:
   controls, and a hardware-backed non-exportable Keystore identity key.
 - `ui/`: full product screens (security, computers, diagnostics, recovery).
 - SAF location support and full at-rest store/journal encryption/migration
-  integration in the Android app (format-v2 encryption exists and is tested in
-  `storage-engine`; Keystore-wrapped volume keys, encryption UI, Android JNI
-  wiring, and migration remain planned).
+  integration in the Android app (format-v2 encryption, optional anchored
+  rollback detection, and rekey exist and are tested in `storage-engine` with
+  reference `AnchorFile` only; Keystore-wrapped volume keys, a hardware-backed
+  anchor, encryption/rekey UI, Android JNI wiring, and v1→v2 migration remain
+  planned).
 
 ## Build
 
@@ -136,9 +142,14 @@ compileSdk/targetSdk 36, minSdk 26, Java bytecode target 17, NDK 27.2.12479018.
 - Format-v2 at-rest encryption is implemented and tested in `storage-engine`
   (AES-256-GCM data slots and journal payloads, encrypted checkpoints, keyed
   HMAC-SHA256 superblocks, persisted monotonic nonce sequence batches; Argon2id
-  or raw key), but the
+  or raw key), together with optional external rollback-anchor APIs
+  (`RollbackAnchor`/reference `AnchorFile`, which is a checksummed file and not
+  a hardware root of trust) and whole-store `rekey_with_key`/
+  `rekey_with_password` (epoch+1, fresh salt/verifier, temp file + atomic
+  rename). However, the
   Android app/JNI/server still use plaintext v1 stores: no Android
-  Keystore-wrapped volume key, no encryption UI, and no migration flow. The
+  Keystore-wrapped volume key, no encryption/rekey UI, no anchored-store
+  wiring, and no migration flow. The
   Keystore key wraps only the identity bundle; the disk UUID in preferences is
   not a secret key.
 - No SAF location picker, backups, multi-store management, or complete product
@@ -171,9 +182,11 @@ the historical APK/Gradle/JVM steps above are not reproduced here. The user
 reports building the latest APK in GitHub Codespaces and running it on a
 physical phone; the 2026-12-19 field-run `service.log` shows pairing and an
 `ACTIVE` HDP connection over ADB forwarding, but raw Gradle/APK output and
-device screenshots were not supplied. The Rust workspace passes **348 tests**
-on Windows (`docs/TEST_RESULTS.md`), including **63 Android Rust tests**:
-storage-engine 39 (unit 3 + service 4 + store 32), server host 5, JNI 6
+device screenshots were not supplied. The Rust workspace passes **364 tests**
+on Windows (`docs/TEST_RESULTS.md`), including **79 Android Rust tests**:
+storage-engine 55 (unit 13: 2 anchor + 2 crypto + 1 format + 8 store
+fault-injection/cleanup tests; service 4; store 38: 32 earlier + 6
+anchor/rollback/rekey integration tests), server host 5, JNI 6
 (2 unit + 4 host), and transport 13 (3 unit + 10 loopback, including
 first-frame `SESSION_RESET` resumption of a suspended session without a new
 session/AUTH, stray-reset rejection, stalled TLS/pairing concurrency, active
@@ -182,7 +195,8 @@ session pairing, wildcard IPv4/IPv6 probing, and the 16-connection cap). The
 accessors, `Zeroizing` identity bundle (JNI helper is generic over
 `AsRef<[u8]>`), heartbeat/reconnect session resumption, concurrent bounded
 workers, dual-stack binding, monotonic clocks, cancellable reads, and JNI
-panic/lifecycle hardening, but they were not rebuilt as an NDK `.so` or run
+panic/lifecycle hardening, and added format-v2 storage-core anchor/rekey/cleanup
+APIs with host-only tests; they were not rebuilt as an NDK `.so` or run
 through a JVM/device here. The latest Kotlin UI/service edits (`MainActivity.kt`,
 `HyperDriveService.kt`, `AndroidManifest.xml`: edge-to-edge + `safeDrawingPadding`,
 custom light/dark palette, read-only forcing TRIM off, worker-thread

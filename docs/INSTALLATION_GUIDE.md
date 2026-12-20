@@ -63,7 +63,7 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-Expected: 348 tests pass, 0 failures; release binaries at
+Expected: 364 tests pass, 0 failures; release binaries at
 `target\release\hyperdrive-service.exe` and
 `target\release\hyperdrive-desktop.exe`. See `TEST_RESULTS.md` for the full
 breakdown and evidence.
@@ -323,16 +323,19 @@ See `installer/quarantine/README.md`.
 
 ## 8. What is verified vs not
 
-Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 348 tests including
+Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 364 tests including
 72 `hdp`, 16 `secure-transport`, 20 `encryption`, 7 `control-api`, 5
-`windows/connection`, 61 `windows/iscsi`, 36 service, 13
-`android/transport`, and 6 `android/jni` tests; release build
-dated 2026-12-20: `hyperdrive-service.exe` 2,895,872 bytes, SHA-256
-`0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`;
-`hyperdrive-desktop.exe` unchanged at 7,499,776 bytes, SHA-256
+`windows/connection`, 61 `windows/iscsi`, 36 service, 55
+`android/storage-engine`, 13 `android/transport`, and 6 `android/jni` tests;
+legacy `KeyHierarchy`/`Vault`/HKDF helpers are isolated in
+`hyperdrive_encryption::legacy` and synthetic `Service` in
+`hyperdrive_service::legacy`). Release build dated 2026-12-20:
+`hyperdrive-service.exe` 2,899,968 bytes, SHA-256
+`9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
+`hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
 `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; local
-host JNI cdylib `hyperdrive_android.dll` 2,185,216 bytes, SHA-256
-`10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`, not an
+host JNI cdylib `hyperdrive_android.dll` 2,188,288 bytes, SHA-256
+`79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`, not an
 Android NDK `.so`; service
 `--console` smoke with file creation and clean exit, iSCSI-enabled console smoke
 printing the listener banner on an ephemeral loopback port without persisting
@@ -340,8 +343,8 @@ printing the listener banner on an ephemeral loopback port without persisting
 smoke, desktop window launch/close smoke, PowerShell parse + non-admin guards,
 stub-header C syntax compile). The console/desktop smokes ran on the earlier
 2,840,576-byte service build; the HDP-hardening, 2026-12-20 secret-hygiene/HKDF,
-heartbeat/reconnect, control-server hardening, and Android transport/JNI
-rebuilds passed
+heartbeat/reconnect, control-server hardening, Android transport/JNI, and
+format-v2 anchor/rekey/legacy-isolation rebuilds passed
 fmt/clippy/tests/release build and their smokes were not repeated. Heartbeat
 detection and lazy `SESSION_RESET` reconnect are loopback-tested only; real
 disconnect recovery remains unverified. Control-server loopback-bind rejection,

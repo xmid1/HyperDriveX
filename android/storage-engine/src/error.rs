@@ -30,6 +30,11 @@ pub enum StoreError {
     NotEncrypted,
     /// A plaintext open was attempted on an encrypted store.
     Encrypted,
+    /// Recovered store state is older than the external rollback anchor.
+    RollbackDetected,
+    /// The external rollback anchor is missing, already present on creation,
+    /// or belongs to a different disk.
+    AnchorMismatch,
 }
 
 impl fmt::Display for StoreError {
@@ -57,6 +62,12 @@ impl fmt::Display for StoreError {
             Self::WrongKey => f.write_str("wrong password or key for encrypted block store"),
             Self::NotEncrypted => f.write_str("block store is not encrypted"),
             Self::Encrypted => f.write_str("block store is encrypted and requires a key"),
+            Self::RollbackDetected => {
+                f.write_str("block store rollback detected against external anchor")
+            }
+            Self::AnchorMismatch => {
+                f.write_str("block store does not match the external rollback anchor")
+            }
         }
     }
 }

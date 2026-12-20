@@ -1,14 +1,15 @@
 # HyperDrive Desktop (Windows)
 
 Status: **IMPLEMENTED on Windows; partially verified.** The Rust workspace
-builds on Windows and all 338 workspace tests pass on the Windows host (see
+builds on Windows and all 364 workspace tests pass on the Windows host (see
 `../docs/TEST_RESULTS.md`), including 72 `hdp` tests, 16 `secure-transport`,
 20 `encryption`, 7 `control-api`, 5 connection runtime, 61 tests for the
-in-house loopback iSCSI target and 36 for the service. Release binaries
+in-house loopback iSCSI target, 55 for `android/storage-engine` (incl. format-v2
+anchors/rekey/fault injection), and 36 for the service. Release binaries
 `hyperdrive-service.exe` and `hyperdrive-desktop.exe` were built and
-smoke-tested (the latest 2026-12-20 control-server hardening rebuild passed
-tests/release build; desktop is unchanged from the heartbeat/reconnect build;
-the console/iSCSI smokes were run on the earlier 2,840,576-byte build; later
+smoke-tested (the latest 2026-12-20 format-v2 anchor/rekey/legacy-isolation
+rebuild passed tests/release build and rebuilt both binaries; the
+console/iSCSI smokes were run on the earlier 2,840,576-byte build; later
 rebuilds were not smoke-tested). The kernel driver package
 and installer/SCM path remain unverified. The loopback iSCSI target is verified
 locally only with in-house loopback initiators; in a user field run on
@@ -49,13 +50,17 @@ reproduced here — see below.
 - `encryption/` (`hyperdrive-encryption`): AES-256-GCM block engine with AAD
   binding (disk UUID, LBA, block length, key epoch, format version),
   domain-separated nonce derivation, journal nonce domain separation, Argon2id
-  password key derivation, key verifier (constant-time), key hierarchy/Vault,
-  and a toggle/rotation migration controller. Epoch keys use RFC 5869
+  password key derivation, key verifier (constant-time), and a toggle/rotation
+  migration controller. Legacy in-memory `KeyHierarchy`/`Vault`/HKDF helpers
+  moved to `windows/encryption/src/legacy.rs` and are exported only through
+  `hyperdrive_encryption::legacy::{KeyHierarchy, KeyHierarchyError, Vault}`
+  (no top-level re-export); `EncryptionEngine` and live format-v2 helpers
+  remain at the crate root. The legacy helpers derive epoch keys with RFC 5869
   HKDF-SHA256 (fixed salt `HDX-DATA-KEY-SALT-V1`, info
-  `HDX-DATA-KEY-V1 || epoch_le`), and `KeyHierarchy`/`Vault` implement
-  `ZeroizeOnDrop` (20 tests: unit 4 + 12 encryption + 4 migration). This
-  changes helper-derived epoch keys versus earlier SHA-256 builds; the helpers
-  are in-memory/legacy with no persisted derivation compatibility to preserve.
+  `HDX-DATA-KEY-V1 || epoch_le`) and implement `ZeroizeOnDrop`; this changes
+  helper-derived epoch keys versus earlier SHA-256 builds, and they are
+  in-memory/legacy with no persisted derivation compatibility to preserve.
+  (20 tests: unit 4 in the legacy module + 12 encryption + 4 migration.)
 - `dpapi/` (`hyperdrive-dpapi`): Windows current-user DPAPI `protect`/
   `unprotect` wrapper. 2 tests (Windows only).
 - `iscsi/` (`hyperdrive-iscsi`): zero-dependency, `forbid(unsafe_code)`
@@ -142,6 +147,10 @@ peers); valid tokens always pass, and no per-user authorization exists yet.
 Vault: single local format-v2 encrypted store; key from Argon2id password or a
 random 32-byte key wrapped with current-user DPAPI. Limits: 1 TiB max, 1024
 blocks per control I/O, default journal 4 MiB, default checkpoint slot 1 MiB.
+The storage core also exposes optional external rollback-anchor APIs
+(`RollbackAnchor`/reference `AnchorFile`) and whole-store rekey, but the vault
+does not wire them yet; whole-file rollback without a trusted external anchor
+remains a residual limitation.
 
 Driver bridge (`driver_bridge.rs` + `driver_ioctl.rs`): enabled with
 `--driver-bridge` or `config.json` `"driver_bridge": true`. In `--console` mode
@@ -183,25 +192,34 @@ connection diagnostics is the connect-time bootstrap snapshot, not live
 allocation (the field run showed 0 after ~1.46 GB written). See
 `../docs/ISCSI_TARGET.md`.
 
-Legacy API: `Service` in `windows/service/src/lib.rs` still combines the cache
-core with the in-memory `Vault` and is kept for API/test compatibility
-(`tests/service.rs` unchanged).
+Legacy API: `Service` moved to `windows/service/src/legacy.rs` and is exported
+only as `hyperdrive_service::legacy::Service`; it still combines the cache core
+with the legacy in-memory `hyperdrive_encryption::legacy::Vault` and is kept
+for API/test compatibility (`tests/service.rs` imports the legacy paths; live
+runtime/vault/control-server modules are unchanged).
 
 ## Verified on this host
 
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
-  warnings`, `cargo test --workspace`: PASS (338 tests, including 72 `hdp`, 16
+  warnings`, `cargo test --workspace`: PASS (364 tests, including 72 `hdp`, 16
   `secure-transport`, 20 `encryption`, 7 `control-api`, 5 connection, 61
-  `hyperdrive-iscsi`, 36 service, 11 desktop).
-- Release build of service and desktop (2026-12-20 control-server hardening
-  pass): PASS (`hyperdrive-service.exe` 2,895,872 bytes, SHA-256
-  `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`;
-  `hyperdrive-desktop.exe` unchanged from the heartbeat/reconnect build at
-  7,499,776 bytes, SHA-256
-  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`). The
+  `hyperdrive-iscsi`, 55 `hyperdrive-storage` incl. 13 unit + 4 service + 38
+  store tests, 36 service, 11 desktop; legacy helpers isolated in
+  `hyperdrive_encryption::legacy` and `hyperdrive_service::legacy` with counts
+  unchanged).
+- Release build of service and desktop (2026-12-20 format-v2
+  anchor/rekey/legacy-isolation pass): PASS (`hyperdrive-service.exe`
+  2,899,968 bytes, SHA-256
+  `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
+  `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
+  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; local host
+  JNI cdylib `target/release/hyperdrive_android.dll` 2,188,288 bytes, SHA-256
+  `79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`, not an
+  Android NDK `.so`). The
   console/iSCSI smoke rows below were run on the earlier 2,840,576-byte
   service build; the HDP-hardening, secret-hygiene/HKDF, heartbeat/reconnect,
-  and control-server hardening rebuilds passed fmt/clippy/tests/release build
+  control-server hardening, Android transport/JNI, and format-v2
+  anchor/rekey/legacy-isolation rebuilds passed fmt/clippy/tests/release build
   and their smokes were not repeated.
 - Service integration tests (`tests/runtime.rs`, 11 tests): transport-loss
   suspension and lazy `SESSION_RESET` reconnect preserving the session ID

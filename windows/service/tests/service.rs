@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use hyperdrive_cache::{Cache, CacheConfig};
-use hyperdrive_encryption::{KeyHierarchy, Vault};
-use hyperdrive_service::Service;
+use hyperdrive_encryption::legacy::{KeyHierarchy, Vault};
+use hyperdrive_service::legacy::Service;
 
 fn cache() -> Cache {
     let config = CacheConfig {

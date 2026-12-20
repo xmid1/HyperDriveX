@@ -304,10 +304,12 @@ impl StorageService {
             StoreError::Encryption(_)
             | StoreError::WrongKey
             | StoreError::NotEncrypted
-            | StoreError::Encrypted => (
+            | StoreError::Encrypted
+            | StoreError::RollbackDetected
+            | StoreError::AnchorMismatch => (
                 codes::INTEGRITY_ERROR,
                 0,
-                "block store encryption or key verification failed",
+                "block store encryption, key, or rollback verification failed",
             ),
         };
         StorageReply::Error(StorageErrorReply {

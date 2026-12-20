@@ -4,10 +4,15 @@ Status: **IMPLEMENTED and TESTED in `android/storage-engine` Rust tests (v1 and
 v2).** Format v2 is used by the Windows service local vault
 (`windows/service/src/vault.rs`). It is **not yet wired into** `android/jni`,
 `android/server`, or the Android app, and no Android device/power-cut test has
-been run. Power-cut tests in this environment use process exit and on-disk
-corruption simulation.
+been run. The storage core also provides optional external monotonic rollback
+anchor constructors (`RollbackAnchor` / `AnchorFile` reference), whole-store
+key-epoch rekey for format v2 (`rekey_with_key` / `rekey_with_password`),
+RAII cleanup of failed creation/rekey temp files, and test-only write/sync
+fault injection. Power-cut tests in this environment use process exit,
+fault-injection hooks, and on-disk corruption simulation; they are not device
+power-cut tests.
 
-Date: 2026-12-18
+Date: 2026-12-20 (earlier format notes dated 2026-12-18)
 
 ## 1. Scope and versions
 
@@ -25,22 +30,32 @@ The block store is a single sparse image file. It provides:
   checkpoints, with Argon2id password-derived keys or caller-supplied raw
   32-byte keys;
 - **format v2:** a persisted, keyed-MAC-authenticated monotonic nonce allocator
-  and a keyed-MAC-authenticated superblock.
+  and a keyed-MAC-authenticated superblock;
+- optional external monotonic rollback anchor integration (`RollbackAnchor`
+  trait, `AnchorFile` reference, and anchored create/open variants);
+- **format v2:** whole-store rekey to a new key epoch with a fresh salt/verifier
+  and a new nonce reservation, written to a same-directory temp file and
+  atomically renamed over the store file;
+- RAII cleanup of failed creation/rekey temporary files and test-only
+  write/sync fault injection.
 
 | Version | Creation | Open | At rest |
 | --- | --- | --- | --- |
-| 1 | `Store::create` | `Store::open` | plaintext |
-| 2 | `Store::create_encrypted(password, ...)` or `Store::create_encrypted_with_key(key, ...)` | `Store::open_encrypted(password, ...)` or `Store::open_encrypted_with_key(key, ...)` | AES-256-GCM |
+| 1 | `Store::create` or `create_with_anchor` | `Store::open` or `open_with_anchor` | plaintext |
+| 2 | `Store::create_encrypted(password, ...)` / `create_encrypted_with_key(key, ...)` and `create_encrypted_with_anchor` / `create_encrypted_with_key_and_anchor` | `Store::open_encrypted(password, ...)` / `open_encrypted_with_key(key, ...)` and `open_encrypted_with_anchor` / `open_encrypted_with_key_and_anchor` | AES-256-GCM |
 
 `Store::open` rejects a v2 file with `StoreError::Encrypted`;
 `Store::open_encrypted*` rejects a v1 file with `StoreError::NotEncrypted`.
 A wrong password/key fails the constant-time key-verifier check and returns
 `StoreError::WrongKey` before journal, checkpoint, or data decryption is
-attempted.
+attempted. Encrypted stores expose `rekey_with_key` and `rekey_with_password`
+to advance the key epoch atomically (section 7.4).
 
-Neither version provides key epoch rotation at runtime, online capacity growth,
-snapshots, SAF picker support, or multi-store aggregation. Version 1 layout is
-unchanged and remains readable.
+Neither version provides online capacity growth, snapshots, SAF picker support,
+format migration, or multi-store aggregation. Version 1 layout is unchanged and
+remains readable. The legacy in-memory `KeyHierarchy`/`Vault` helpers in
+`windows/encryption::legacy` use an unrelated HKDF-SHA256 epoch derivation for
+tests and are not part of this on-disk format.
 
 All integers are little-endian. All checksums are SHA-256 unless stated
 otherwise. Offsets and sizes are in bytes.
@@ -119,7 +134,7 @@ is considered (see section 8).
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
-| 144 | 8 | key epoch (nonzero; initial epoch is `1`) |
+| 144 | 8 | key epoch (nonzero; initial epoch is `1`, advances on rekey) |
 | 152 | 2 | algorithm ID (`ENCRYPTION_ALGORITHM_AES_256_GCM`, value `1`) |
 | 154 | 2 | reserved (zero) |
 | 156 | 32 | Argon2id salt (nonzero; random per store, 32 bytes) |
@@ -351,6 +366,13 @@ constant-time comparison). No custom cipher is used.
   `SHA-256("HDX-KEY-VERIFIER-V1" || key || disk_uuid || salt || key_epoch_le)`.
   It is compared in constant time; mismatch returns `WrongKey`. It detects a
   wrong key early; it is not a substitute for GCM/MAC authentication.
+- Rekey: `rekey_with_key` / `rekey_with_password` choose a fresh random 32-byte
+  salt, set `key_epoch = old_epoch + 1`, derive the new key (raw key, or
+  Argon2id from the new password and fresh salt), and compute a new verifier
+  bound to the disk UUID, fresh salt, and new epoch. Old-key opens of the
+  renamed store fail with `WrongKey`. The nonce sequence allocator continues
+  above the old persisted reservation high-water mark rather than resetting, so
+  the new epoch's key never reuses a `(epoch, sequence)` pair from the old key.
 
 ### 6.2 Nonces and AAD
 
@@ -409,21 +431,40 @@ Unwritten LBAs still read as all-zero bytes without touching the data region.
   in it encrypts data. Recovery resumes above the highest sequence observed in
   any authenticated superblock, either authenticated checkpoint slot, or any
   successfully decrypted journal payload (including discarded tails).
-- **Residual rollback limitation:** there is no trusted external monotonic
-  state. An attacker who can replace the *entire* file (both superblocks,
-  checkpoints, and journal) with an older coherent snapshot can roll the store
-  back to that snapshot, including its nonce state. Likewise, rolling back the
-  superblocks to generation `G` while an older generation-`G` journal is still
-  present can replay leftover journal records from that generation (existing
-  generation-tag behavior); this is bounded by what is present on disk and is
-  detected only insofar as it changes data. Full protection would require an
-  external anti-rollback anchor (TPM/secure storage or remote monotonic state).
-- No online rekeying, key rotation, or format migration path is implemented for
-  existing v2 files; all sequences advance monotonically under the initial key
-  epoch. Key rotation would require a new epoch, a new key, and a migration
-  path.
-- `create_internal` does not remove a partial file if creation fails midway;
-  some creation write steps are not individually `sync_data()`-separated.
+- **External rollback anchor (implemented as an optional API):** callers that
+  need whole-file rollback detection can pass a `RollbackAnchor` to the
+  `*_with_anchor` create/open constructors. The anchor stores an
+  `AnchorRecord { disk_uuid, generation, last_txn, nonce_high_water }` outside
+  the store file; on open, a missing anchor, a different disk UUID, or any
+  recovered field lower than the anchored field returns `AnchorMismatch` or
+  `RollbackDetected` (section 8), and forward progress updates the anchor to the
+  recovered tuple. `AnchorFile` is a reference file implementation (84-byte
+  `HDXANCH1` record with a SHA-256 checksum, temp-file write + `sync_all` +
+  rename), not a hardware root of trust: it only helps when the anchor file
+  itself is outside the attacker's rollback domain. Rolling back the store and
+  its anchor together remains undetected, and the Windows vault does not use an
+  anchor by default. TPM/secure-element/remote monotonic storage would be
+  required for a real hardware-rooted guarantee.
+- **Rekey updates the whole store image:** `rekey_with_key` /
+  `rekey_with_password` rewrite every mapped block and the checkpoint into a
+  fresh temp file under a new epoch/key/salt/verifier, sync it, and atomically
+  rename it over the store file (section 7.4). This is a whole-file operation
+  requiring free space in the same directory and exclusive ownership of the
+  store; it is not an in-place key-rotation record log, and it is not wired to
+  the Windows vault, Android JNI, server, or app. Format migration remains
+  unimplemented.
+- Leftover older-generation journal bytes after a superblock rollback remain
+  bounded by what is present on disk and by generation-tag checks: a rolled-back
+  generation-`G` superblock can replay leftover generation-`G` journal records
+  present on disk, and only changes to data expose that replay. There is no
+  hardware monotonic counter in the default deployment.
+- Failed creation and failed rekey cleanup: creation/rekey use a `PendingFile`
+  RAII guard that closes its file handle (required on Windows) and removes the
+  partial/temp file when an error occurs before the durable commit point; the
+  guard is disarmed only after durable creation writes (and anchor storage for
+  anchored creation) or after the rekey rename. Creation writes and syncs are
+  individually ordered (section 7). This is process-level cleanup, not an
+  on-disk recovery protocol for a power loss during creation.
 - `android/jni`, `android/server`, and `android/app` still open v1 stores; the
   v2 path is exercised by storage-engine tests and the Windows service vault.
 
@@ -432,26 +473,37 @@ Unwritten LBAs still read as all-zero bytes without touching the data region.
 Normal journal-durable write:
 
 0. Before any encryption, `reserve_nonces(2)` ensures the next two sequences are
-   covered by a durable reservation. If not, the superblocks are re-signed with
-   the new high-water mark and synced (A then B) before any ciphertext is
-   produced. On a freshly opened store, the allocator fails closed until this
-   first post-open reservation is persisted.
+   covered by a durable reservation. If not, both signed superblocks are written
+   and synced (`A` + `sync_data`, then `B` + `sync_data`) before any ciphertext
+   is produced; the in-memory reservation is raised only after both writes, and
+   an optional rollback anchor is updated. On a freshly opened store, the
+   allocator fails closed until this first post-open reservation is persisted.
 1. Validate alignment, range, and transaction size.
 2. If needed, checkpoint to make room.
 3. Build DATA/COMMIT payloads (encrypting each payload in v2 with its reserved
-   sequence). Write DATA, write COMMIT, `fsync` the journal.
-4. Acknowledge the transaction and expose the write through the in-memory
-   overlay.
+   sequence). Write DATA, write COMMIT, `sync_data` the journal.
+4. Apply the operations, expose the write through the in-memory overlay, and
+   update the optional external rollback anchor to the new transaction ID.
 
 FUA/data-durable write performs the same steps and then a checkpoint before
-returning.
+returning. Anchor storage errors are propagated to the caller; the store's
+journal/superblock update is already durable at that point, and the anchor stays
+behind only in the sense that a later operation or open forward-updates it.
 
-Create of a v2 store:
+Create of a plaintext/v1 or v2 store (all under a `PendingFile` cleanup guard):
 
-1. Reserve 65,536 sequences in memory and persist both signed superblocks with
-   `nonce_high_water = 65536` (A then B), then `sync_data`.
-2. Encrypt the seed checkpoint (consuming sequence 1) and write it to slot 0,
-   then `sync_all`.
+1. For anchored creation, load the anchor first and reject an already-present
+   record with `AnchorMismatch` before creating the store file.
+2. Open the target with `create_new`, acquire file and process locks, and set
+   the final image length. For v2, reserve 65,536 sequences in memory and
+   encrypt the seed checkpoint (consuming sequence 1).
+3. Write the seed checkpoint to slot 0, then `sync_data`.
+4. Write the signed superblock to A, then `sync_data`.
+5. Write the signed superblock to B, then `sync_all`.
+6. For anchored creation, store the initial anchor record `(generation=1,
+   last_txn=0, nonce_high_water)` and only then disarm the `PendingFile` guard.
+   Any earlier error closes the handle and removes the partial store file
+   (subject to OS/filesystem behavior; not a power-loss recovery protocol).
 
 Checkpoint ordering:
 
@@ -459,31 +511,83 @@ Checkpoint ordering:
    Overwrites of already-mapped LBAs reuse their established physical block.
 2. Serialize the runs, compute the projected checkpoint size, and verify it fits
    `C` (v2: `128 + 16 + runs * 24 + 16`).
-3. For v2, reserve `overlay.len() + 1` sequences. The reservation high-water is
-   persisted and synced in both signed superblocks before any sequence is used.
+3. For v2, reserve `overlay.len() + 1` sequences. Each signed superblock with
+   the new reservation high-water mark is written and synced (`A` + `sync_data`,
+   `B` + `sync_data`) before any sequence is used; the optional anchor is
+   updated.
 4. Write overlay data to the data region (plaintext 4096-byte slots in v1;
    encrypted 4120-byte slots in v2, consuming the first sequences of the
-   reservation) and `fsync`.
+   reservation) and `sync_data`.
 5. Encrypt the checkpoint last (so it consumes the highest sequence of the
-   reservation/generation), then write it to the inactive slot and `fsync`.
+   reservation/generation), then write it to the inactive slot and `sync_data`.
 6. Build both superblocks with generation `G+1`, the new `checkpoint_len`, the
    new `checkpoint_hash` (v2: SHA-256 of the full encrypted checkpoint image),
    and the reservation high-water mark; sign both superblocks (v2 HMAC), write
-   A then B, and `fsync`.
-7. Clear the in-memory overlay and reset the journal append offset to zero.
+   A + `sync_data`, then B + `sync_data`.
+7. Clear the in-memory overlay, reset the journal append offset to zero, and
+   update the optional external anchor to the new generation/high-water mark.
 
 Until step 6 is durable, the old superblock pair (with its lower high-water
 mark), old checkpoint, and journal remain sufficient to recover. Data overwritten
 in place during step 4 is still present in the committed journal. After step 6,
 older-generation journal bytes are ignored. A crash between the nonce-reservation
 write and the checkpoint leaves the high-water mark advanced, which only burns
-sequences and is safe.
+sequences and is safe. The test-only fault-injection hooks in `file_io.rs`
+(`fault::scope`, `push_write`, `fail_sync_data_after`, `fail_sync_all_after`)
+exercise failed/torn writes and failed syncs at these boundaries; they do not
+simulate real power loss.
+
+### 7.4 Rekey ordering (format v2)
+
+`rekey_with_key` / `rekey_with_password` rewrite the entire encrypted store
+image into a same-directory temp file and atomically rename it over the store:
+
+1. Preconditions: encrypted store (`NotEncrypted` for v1), valid 32-byte key
+   (`Encryption` before any state mutation), and a valid new password. Compute a
+   fresh 32-byte salt, `new_epoch = old_epoch + 1`, new key, and new verifier.
+2. Recompute the complete mapping from `mapping` plus overlay-only LBAs
+   (trimmed LBAs stay unmapped). Serialize runs and check the projected
+   checkpoint size against `C` (`MetadataFull` before touching disk). Allocate
+   any new physical blocks (`OutOfPhysicalSpace` if exhausted). Allocation is
+   outside the store file and disappears on failure.
+3. Prepare a new nonce context: sequences resume above the old persisted
+   reservation high-water mark (never reset), with a new reservation covering
+   `old_reserved_high + mapped_count + 1` rounded up to the 65,536-sequence
+   batch boundary (`new_high`). New data slots consume the first
+   `mapped_count` sequences and the new checkpoint consumes the next one, so
+   the checkpoint carries the highest sequence of the new generation.
+4. Create a new temp file in the same directory (`create_new`, name derived from
+   the store file name plus a temp suffix), acquire its file lock under a
+   `PendingFile` guard, and set the final image length.
+5. For every mapped LBA, take plaintext from the overlay when present, otherwise
+   read and decrypt the old slot with the old key; encrypt with the new key and
+   write to the mapped slot in the temp file. Then `sync_data` the temp file.
+6. Encrypt the checkpoint (generation `old_generation + 1`, `last_txn`
+   preserved, active slot 0) with the new key, check its length against `C`,
+   write it to slot 0, then `sync_data`.
+7. Build and sign both new superblocks (new header/epoch/salt/verifier,
+   `nonce_high_water = new_high`, slot 0), write A + `sync_data`, then B +
+   `sync_data`.
+8. Rename the temp file over the canonical store path (Windows rename-over-open
+   is exercised by tests), best-effort sync the parent directory on Unix, swap
+   the open handle and in-memory state (new mapping, generation, slot 0, empty
+   overlay, journal offset 0, clean flag), and update the optional anchor to the
+   new generation. If the anchor update fails after rename, the new file is
+   already active and the error is returned; a later open/open-with-anchor
+   forward-updates the older anchor.
+9. On any failure before step 8's rename, the RAII guard closes and removes the
+   temp file and the original store file and in-memory state are untouched.
+   Temp-file cleanup and atomic directory rename semantics are not yet tested on
+   a real Android device or under actual power loss.
 
 ## 8. Open and recovery
 
 1. Open the image read-write, acquire the process and OS exclusive lock, and
-   verify the minimum size. Decode every superblock (A and B) that passes the
-   unkeyed checksum/structure validation and record its format version.
+   verify the minimum size. If an external anchor was supplied, load it after
+   acquiring the locks; a missing record returns `AnchorMismatch` (an anchored
+   store cannot be opened without its anchor). Decode every superblock (A and B)
+   that passes the unkeyed checksum/structure validation and record its format
+   version.
 2. Select candidates matching the requested mode (v1 via `open`, v2 via
    `open_encrypted*`) and sort them by `(generation descending,
    nonce_high_water descending)`. If none match, return `Encrypted`,
@@ -522,9 +626,19 @@ sequences and is safe.
    uncommitted data.
 10. Report generation, recovered transaction count, replayed bytes, and tail
     status.
+11. If an external anchor was supplied, validate the recovered state against
+    its `AnchorRecord`: disk UUID mismatch returns `AnchorMismatch`; a recovered
+    `generation`, `last_txn`, or `nonce_high_water` lower than the anchored value
+    returns `RollbackDetected` (all three are checked; any lower field trips it).
+    If any field is ahead, store the recovered tuple forward to the anchor
+    before returning, so normal progress (including clean reopens after
+    journal replay or rekey) advances the anchor. An equal tuple performs no
+    anchor write. Anchor store failures are returned as errors.
 
 Recovery does not silently format, truncate the image, or claim uncommitted
-writes. A later flush checkpoints recovered journal state.
+writes. A later flush checkpoints recovered journal state. Anchored open
+detection only works while the anchor state itself is outside the store's
+rollback domain (section 6.4).
 
 ## 9. TRIM
 
@@ -550,7 +664,48 @@ filesystem.
 - v2 protects against tampering with individual metadata pieces (a forged
   superblock, checkpoint, or record is rejected), but cannot detect a complete
   coherent rollback of the whole image without an external trusted monotonic
-  counter. There is no key rotation/migration, and the Windows vault's DPAPI or
-  password key remains a single point of loss if forgotten.
+  counter. Optional anchored APIs and the `AnchorFile` reference exist, but the
+  reference is a checksummed file (not a hardware root of trust), the Windows
+  vault does not use an anchor by default, and no format migration path exists.
+  Key rotation exists as the whole-file atomic rekey in section 7.4; the Windows
+  vault's DPAPI or password key remains a single point of loss if forgotten.
 - Any incompatible layout change requires a new format version and migration
   plan.
+
+## 11. External rollback anchor reference
+
+`RollbackAnchor` is a `Debug + Send + Sync` trait with:
+
+```text
+fn load(&self) -> Result<Option<AnchorRecord>, StoreError>
+fn store(&self, record: &AnchorRecord) -> Result<(), StoreError>
+```
+
+Implementations must persist records atomically and durably. `load` returns
+`Ok(None)` only when no record has ever been stored. `AnchorRecord` carries
+`disk_uuid: [u8; 16]` (nonzero), `generation: u64` (nonzero), `last_txn: u64`,
+and `nonce_high_water: u64`.
+
+`AnchorFile` is the reference file implementation. Its record is exactly
+`ANCHOR_RECORD_LEN = 84` bytes:
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 8 | magic `HDXANCH1` |
+| 8 | 2 | version (`1`, LE u16) |
+| 10 | 2 | reserved (zero) |
+| 12 | 16 | disk UUID (nonzero) |
+| 28 | 8 | generation (nonzero, LE u64) |
+| 36 | 8 | last transaction ID (LE u64) |
+| 44 | 8 | `nonce_high_water` (LE u64) |
+| 52 | 32 | SHA-256 over bytes `0..52` |
+
+`AnchorFile::store` writes the encoded record to a uniquely named temp file in
+the anchor's parent directory (`create_new`), `sync_all`s it, renames it over
+the anchor path, and best-effort `sync_all`s the parent directory on Unix; a
+temp-path guard removes the temp file if writing fails before rename. Decoding
+rejects wrong length, magic, version, nonzero reserved bytes, all-zero disk
+UUID, zero generation, and checksum mismatch. Corruption or I/O errors propagate
+as `StoreError::Corrupt`/`StoreError::Io`. As noted in section 6.4, this file is
+a convenient reference and concurrency/rollback aid, not hardware-backed
+anti-rollback.
