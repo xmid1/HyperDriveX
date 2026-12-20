@@ -1234,7 +1234,9 @@ File Type: EXECUTABLE IMAGE
         4000 .text
         1000 INIT
 ```
-empty `SignerCertificate` for both `HyperDriveVmd.sys` and
+
+`Get-AuthenticodeSignature` returned `Status: NotSigned` with an empty
+`SignerCertificate` for both `HyperDriveVmd.sys` and
 `HyperDriveVmd.cat`. Its `StatusMessage` repeated generic PowerShell
 execution-policy boilerplate ("... is not digitally signed. You cannot run
 this script on the current system..."); that text is not a signature finding
@@ -1248,3 +1250,48 @@ installation, Driver Verifier run, or runtime test has been performed. Secure
 Boot remains enabled and test signing is not enabled. Next step: snapshot the
 disposable VM and confirm its Secure Boot/test-signing state before any
 signing or installation change.
+
+### 10.6 Pre-change VM boot state check (2026-12-20)
+
+After pulling `1f66671`, the VM operator ran:
+
+```powershell
+Set-Location C:\HyperDriveX
+git pull --ff-only
+git rev-parse --short HEAD
+Confirm-SecureBootUEFI
+bcdedit /enum "{current}"
+```
+
+`git rev-parse --short HEAD` printed `1f66671`.
+`Confirm-SecureBootUEFI` returned `True`. `bcdedit /enum "{current}"`
+printed:
+
+```text
+Windows Boot Loader
+-------------------
+identifier              {current}
+device                  partition=C:
+path                    \Windows\system32\winload.efi
+description             Windows 11
+locale                  en-US
+inherit                 {bootloadersettings}
+recoverysequence        {65d80d18-de86-11f1-aef6-7ced8de138dc}
+displaymessageoverride  Recovery
+recoveryenabled         No
+isolatedcontext         Yes
+allowedinmemorysettings 0x15000075
+osdevice                partition=C:
+systemroot              \Windows
+resumeobject            {65d80d14-de86-11f1-aef6-7ced8de138dc}
+nx                      OptIn
+bootmenupolicy          Standard
+bootstatuspolicy        IgnoreAllFailures
+ems                     Yes
+```
+
+No `testsigning` entry is present, so test signing remains off, and Secure
+Boot remains enabled. The operator had not yet reported snapshot completion
+or the hypervisor/platform type when this check was recorded. No Secure Boot
+change, test signing, catalog signing, driver installation, or Driver
+Verifier step has been performed; those steps wait for snapshot confirmation.
