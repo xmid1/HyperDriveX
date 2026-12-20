@@ -25,7 +25,10 @@ Heartbeat detection and `SESSION_RESET` reconnect are now implemented and
 loopback-tested in the Windows connection/service runtime and Android transport.
 Loopback validation, bounded concurrent connections, and invalid-token rate
 limits are also implemented and loopback-tested in `windows/service`'s
-`ControlServer`.**
+`ControlServer`. Android transport now has bounded concurrent workers,
+dual-stack wildcard binding, monotonic clocks, and cancellable TLS/pairing reads;
+`android/jni` wraps all 34 JNI exports in panic containment and serializes
+host close against transport start (loopback/host-tested only; no device/JVM run).**
 
 - **User-reported field run (2026-12-19, not reproduced here):** console-mode
   service (`%LOCALAPPDATA%\HyperDriveX-Dev`), 1 GiB phone store
@@ -45,18 +48,22 @@ limits are also implemented and loopback-tested in `windows/service`'s
 
 - **Rust workspace:** 19 crates; `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass
-  with **338 tests, 0 failures** (breakdown in section 3).
+  with **348 tests, 0 failures** (breakdown in section 3).
 - **Windows binaries:** `target/release/hyperdrive-service.exe` (2,895,872
-  bytes, SHA-256 `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`)
-  was rebuilt for the 2026-12-20 control-server hardening pass, and
+  bytes, SHA-256 `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`)
+  was rebuilt for the 2026-12-20 Android transport/JNI hardening pass, and
   `target/release/hyperdrive-desktop.exe` (7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) remains
   from the earlier heartbeat/reconnect build; both build in release mode on
-  this host. The binary smokes in section 4 used an earlier 2,840,576-byte
+  this host. The local host cdylib `target/release/hyperdrive_android.dll`
+  (2,185,216 bytes, SHA-256
+  `10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`) is a
+  Windows artifact, not an Android NDK `.so`; no Gradle/APK/JVM/device run was
+  performed. The binary smokes in section 4 used an earlier 2,840,576-byte
   service build; the HDP-hardening, 2026-12-20 secret-hygiene,
-  heartbeat/reconnect, and control-server hardening rebuilds passed
-  fmt/clippy/workspace tests/release build but their smokes were not repeated.
-  Local binaries are unsigned and unpublished.
+  heartbeat/reconnect, control-server hardening, and Android transport/JNI
+  rebuilds passed fmt/clippy/workspace tests/release build but their smokes
+  were not repeated. Local binaries are unsigned and unpublished.
 - **Windows service:** real `HyperDriveXService` SCM host + `--console` mode,
   DPAPI-protected identity, paired-server registry, pinned TLS 1.3 + HDP AUTH
   client, authenticated loopback control API, encrypted format-v2 local vault,
@@ -121,11 +128,16 @@ limits are also implemented and loopback-tested in `windows/service`'s
   TLS 1.3 transport/pairing, JNI boundary, and Compose app exist. Format-v2
   encryption is implemented/tested in the storage engine and used by the
   Windows vault, but is **not wired into** `android/jni`, `android/server`, or
-  the Android app. The debug APK was built in an earlier Linux environment and
+  the Android app. The transport now serves bounded concurrent connections
+  (cap 16), dual-stack wildcard binds, monotonic offer/host clocks, and
+  cancellable TLS/pairing reads; all 34 JNI exports catch Rust panics and host
+  close removes transports atomically under the lifecycle lock. The debug APK
+  was built in an earlier Linux environment and
   the user reports building the latest APK in GitHub Codespaces and running it
   on a physical phone (raw Gradle log not supplied); this host has no Android
-  SDK/NDK/Gradle evidence, and the latest Kotlin UI/service edits are
-  **uncompiled here**.
+  SDK/NDK/Gradle evidence, the latest Kotlin UI/service edits are
+  **uncompiled here**, and the Rust transport/JNI changes were not rebuilt as
+  an NDK `.so` or tested through a JVM/device.
 - **Foreign script quarantine:** the root `install.sh` was a 61,586-byte
   unrelated Polygate Linux installer (SHA-256
   `6A970DF5417C0ABFF624380BBA8C1D1E2577028ED7B1FB811278CBC2CB7DF8DA`). It was
@@ -143,8 +155,8 @@ limits are also implemented and loopback-tested in `windows/service`'s
 | Block store v1 (plaintext) | TESTED | 39 storage-engine tests total; Linux/Windows Rust tests only, no device power-cut test |
 | Block store v2 (AES-256-GCM) | TESTED (core) | 39 storage-engine tests total; encrypted data slots, journal payloads, and checkpoints; keyed HMAC-SHA256 superblocks; persisted monotonic nonce allocator with 65,536-sequence synced reservations and high-water recovery; Argon2id password KDF or raw/DPAPI key; used by Windows vault; not wired to Android JNI/app/server; whole-file rollback residual risk |
 | Android HDP server host + storage adapter | TESTED (host) | 5 server tests, 8 adapter tests; device runtime unverified |
-| Android TLS 1.3 transport + pairing | TESTED (loopback) | 5 tests; single-threaded server; first-frame dispatch: fresh `HELLO` starts a new session (counts `total_sessions`), matching `SESSION_RESET` resumes a suspended `ServerHost` session without a new session/AUTH; stray reset rejected; not tested on device |
-| Android JNI boundary | TESTED (host) | 4 host tests; no `Java_*` device tests; no `catch_unwind`; no workspace lints inherited |
+| Android TLS 1.3 transport + pairing | TESTED (loopback) | 13 tests (unit 3 + loopback 10); bounded concurrent workers (cap 16), dual-stack wildcard bind (IPv6 preferred, IPv4 same port, IPv4 fallback), monotonic offer/host clocks, cancellable TLS/pairing reads with prompt shutdown, `session_gate` for one active HDP session; first-frame dispatch: fresh `HELLO` starts a new session (counts `total_sessions`), matching `SESSION_RESET` resumes a suspended `ServerHost` session without a new session/AUTH; stray reset rejected; not tested on device |
+| Android JNI boundary | TESTED (host) | 6 tests (unit 2 + host 4); all 34 `extern "system"` exports wrapped in `guard_jni` panic containment (`IllegalStateException`, `native panic: ...`), host close atomic against transport start/registration, lints mirrored with `unsafe_code = "deny"` + wrapper-only `#[allow(unsafe_code)]`; no `Java_*` device/JVM tests |
 | Android Compose app / foreground service | IMPLEMENTED (user-reported build/run; uncompiled here) | MainActivity redesigned (edge-to-edge/`safeDrawingPadding`, custom palette, read-only forces TRIM off, worker-thread polling/actions, sensitive clipboard on API 33+, Gaming guidance card), `HyperDriveService` uses `allowTrim && !readOnly`, manifest `adjustResize`; user reports APK built in GitHub Codespaces and run on a physical phone (field-run log shows pairing + ACTIVE HDP connection over ADB forwarding; raw Gradle log/screenshots not supplied); no Gradle/Kotlin compile on this host |
 | Shared secure transport | TESTED | 16 tests: TLS 1.3 pinning, identity import key-match verification and zeroizing bundle, pairing offers/requests with private fields and redacted `Debug`, per-IP/global pairing failure limiter, malformed/unsupported-version TLS pairing accounting, exporter AUTH |
 | Shared frame I/O | TESTED | 2 tests |
@@ -168,15 +180,15 @@ limits are also implemented and loopback-tested in `windows/service`'s
 
 ## 3. Tests on this host
 
-`cargo test --workspace` on 2026-12-20: **338 passed, 0 failed** (31 test
-binaries with tests + 18 doc-test suites; 0 ignored; 0 doc tests; 43 test
-harness invocations including empty unit-test targets).
+`cargo test --workspace` on 2026-12-20: **348 passed, 0 failed** (43 test
+harness invocations: 34 test binaries with tests + 9 empty unit/test targets,
+and 18 doc-test suites; 0 ignored; 0 doc tests).
 
 | Suite | Tests |
 | --- | ---: |
 | `hdp` (unit 8, malformed 8, protocol 7, session 48, vectors 1) | 72 |
-| `hyperdrive-android` (JNI host) | 4 |
-| `hyperdrive-android-transport` | 5 |
+| `hyperdrive-android` (unit 2 + JNI host 4) | 6 |
+| `hyperdrive-android-transport` (unit 3 + loopback 10) | 13 |
 | `hyperdrive-storage` (unit 3 + service 4 + store 32) | 39 |
 | `hyperdrive-server` | 5 |
 | `hyperdrive-bridge` (adapter + bridge) | 19 |
@@ -193,7 +205,34 @@ harness invocations including empty unit-test targets).
 | `hyperdrive-windows-abi` | 8 |
 | `hyperdrive-windows-connection` | 5 |
 | `hyperdrive-desktop` | 11 |
-| **Total** | **338** |
+| **Total** | **348** |
+
+Coverage added in the 2026-12-20 Android transport/JNI hardening pass:
+
+- `android/transport` 13 (+8): 3 unit tests (monotonic offer epoch mapping and
+  saturation, monotonic offer expiry under `PAIRING_TTL_MS`, loopback wake
+  address mapping for unspecified IPv4/IPv6); 5 loopback tests (stalled TLS
+  handshake does not block pairing/shutdown, stalled post-TLS pairing request
+  does not block concurrent pairing/shutdown, active HDP session read while a
+  second client pairs, `0.0.0.0:0` and `[::]:0` wildcard IPv4/IPv6 pairing
+  probes, 16-connection cap saturation/rejection and recovery after stalled
+  clients close).
+- `android/jni` 6 (+2): panic payload formatting/`guard_jni` helper
+  (`&'static str`, `String`, boxed payload, non-string fallback, normal
+  passthrough) and deterministic host-close vs transport-start lifecycle race
+  (close blocked on lifecycle lock while host is hidden, transport inserted
+  during race removed/shut down by close, closed host rejects later starts).
+  Existing 4 host tests unchanged.
+- `shared/secure-transport` exports split pairing read/evaluate/write and
+  cancellation-aware TLS/pairing reads; existing 16 tests unchanged.
+- Behavior: bounded concurrent workers cap 16, IPv6-first dual-stack wildcard
+  bind with IPv4 same-port/fallback, loopback self-connect shutdown wake,
+  cancellable 100 ms polling slices under the 10 s I/O timeout, monotonic
+  `OfferClock` anchored to caller `now_ms` plus monotonic host elapsed since
+  start, pairing I/O outside the pair-lock, one active HDP session via
+  `session_gate`; AUTH only on fresh `HELLO` (not `SESSION_RESET`). JNI
+  `unsafe_code = "deny"` deviates from workspace `forbid` only by wrapper
+  `#[allow(unsafe_code)]` required for `#[no_mangle]` on rustc 1.97.1.
 
 Coverage added in the 2026-12-20 control-server hardening pass:
 
@@ -311,16 +350,20 @@ Verified on this host:
 
 - `cargo fmt --all -- --check` clean.
 - `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- `cargo test --workspace`: 338 passed, 0 failed (2026-12-20).
+- `cargo test --workspace`: 348 passed, 0 failed (2026-12-20).
 - `cargo build --workspace --release` succeeds (service 2,895,872 bytes,
-  SHA-256 `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`;
+  SHA-256 `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`;
   desktop 7,499,776 bytes, SHA-256
-  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`).
+  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; local
+  host JNI cdylib `hyperdrive_android.dll` 2,185,216 bytes, SHA-256
+  `10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`, not an
+  Android NDK `.so`).
 - Binary smokes below (iSCSI console, default console, driver-bridge missing
   device, desktop launch) were run on the earlier 2,840,576-byte service build;
   they were not repeated on the HDP-hardening (2,845,184-byte), secret-hygiene
-  (2,847,232-byte), heartbeat/reconnect (2,874,880-byte), or control-server
-  hardening (2,895,872-byte) rebuilds.
+  (2,847,232-byte), heartbeat/reconnect (2,874,880-byte), control-server
+  hardening (2,895,872-byte, SHA-256 `CBE8...`), or Android transport/JNI
+  hardening (2,895,872-byte, SHA-256 `0F4F...`) rebuilds.
 - Service iSCSI console smoke (`--console --data-dir <temp> --bind-addr
   127.0.0.1:0 --iscsi --iscsi-bind 127.0.0.1:0 --run-seconds 2`): exits 0,
   prints iSCSI listening banner, logs listener start/stop, keeps
@@ -398,12 +441,16 @@ Unverified (must not be claimed as verified on this host):
    start as LocalSystem, DPAPI custody under the service account, ACLs, and
    desktop-to-service control round-trip; verify the driver bridge against the
    real driver (IOCTL exchange) and benchmark Gaming Mode's yield tradeoff.
-4. Fix remaining open audit risks: Android single-threaded/IPv4-only/`SystemTime`
-   transport, JNI `catch_unwind`/race/lints, remaining Android
-   lifecycle/start-button/erase-UUID/`PairingStore` issues; independent
-   AUTH/pairing review and device tests. Per-user control authorization and
-   protection for a leaked valid token remain open (with loopback peers sharing
-   `127.0.0.1`, the per-peer limit is effectively host-wide). (The 2026-12-20
+4. Fix remaining open audit risks: remaining Android app
+   lifecycle/start-button/erase-UUID/`PairingStore` issues, uncompiled Kotlin,
+   format-v2 JNI wiring, and device tests; independent AUTH/pairing review.
+   Per-user control authorization and protection for a leaked valid token
+   remain open (with loopback peers sharing `127.0.0.1`, the per-peer limit is
+   effectively host-wide). (The 2026-12-20 Android transport/JNI pass closed
+   serial single-threaded/IPv4-only/`SystemTime` transport, bounded concurrent
+   workers/dual-stack/monotonic clocks/cancellation, JNI `guard_jni` panic
+   containment, host-close vs transport-start race, and workspace-mirrored
+   lints with wrapper-only `unsafe_code` allowance. The 2026-12-20
    heartbeat/reconnect pass closed live heartbeat enablement, idle maintenance
    polling, automatic `SESSION_RESET` reconnect with session/bootstrap
    preservation, honest in-flight failure semantics, and Android transport reset

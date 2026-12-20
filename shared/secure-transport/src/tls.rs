@@ -2,9 +2,9 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls13_signature, CryptoProvider, WebPkiSupportedAlgorithms};
@@ -26,6 +26,7 @@ use crate::pairing::{
 pub const ALPN_HDP_V1: &[u8] = b"hdp/1";
 const SERVER_NAME: &str = "hyperdrive.local";
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Transport setup, TLS, and pairing I/O errors.
 #[derive(Debug)]
@@ -337,11 +338,52 @@ impl TlsServer {
     }
 
     /// Completes the TLS 1.3 handshake on an accepted TCP stream.
-    pub fn accept(&self, mut stream: TcpStream) -> Result<ServerStream, TlsError> {
-        stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    pub fn accept(&self, stream: TcpStream) -> Result<ServerStream, TlsError> {
+        self.accept_cancellable(stream, || false)
+    }
+
+    /// Completes the TLS 1.3 handshake on an accepted TCP stream while polling
+    /// `should_stop` between short socket-read slices. The overall handshake
+    /// deadline remains `IO_TIMEOUT`; cancellation returns an `Interrupted`
+    /// I/O error.
+    pub fn accept_cancellable(
+        &self,
+        mut stream: TcpStream,
+        should_stop: impl Fn() -> bool,
+    ) -> Result<ServerStream, TlsError> {
+        let deadline = Instant::now() + IO_TIMEOUT;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         let mut connection = ServerConnection::new(Arc::clone(&self.config))?;
-        connection.complete_io(&mut stream)?;
+        loop {
+            if should_stop() {
+                return Err(cancelled_error("TLS handshake cancelled"));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(timed_out_error("TLS handshake timed out"));
+            }
+            stream.set_read_timeout(Some(remaining.min(CANCEL_POLL_INTERVAL)))?;
+            match connection.complete_io(&mut stream) {
+                Ok(_) => break,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(TlsError::Io(error)),
+            }
+        }
+        if connection.is_handshaking() {
+            return Err(TlsError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "TLS handshake did not complete",
+            )));
+        }
         if connection.alpn_protocol() != Some(ALPN_HDP_V1) {
             return Err(TlsError::AlpnMismatch);
         }
@@ -541,6 +583,13 @@ pub enum PairingAcceptance {
     Rejected(PairingStatus),
 }
 
+/// Result of reading one fixed-size pairing request from a TLS stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairingRequestRead {
+    Request(PairingRequest),
+    Rejected(PairingError),
+}
+
 fn peer_fingerprint(certificates: &[CertificateDer<'_>]) -> Result<[u8; 32], TlsError> {
     let leaf = certificates
         .first()
@@ -580,6 +629,95 @@ pub fn pair_as_client(
     Ok(response.status)
 }
 
+/// Reads the pairing request bytes without touching server pairing state.
+/// Callers that share state behind a lock can perform this network I/O before
+/// acquiring the lock and then call [`evaluate_pairing_request`] and
+/// [`write_pairing_response`].
+pub fn read_pairing_request(stream: &mut ServerStream) -> Result<PairingRequestRead, TlsError> {
+    read_pairing_request_cancellable(stream, || false)
+}
+
+/// Reads the fixed-size pairing request while polling `should_stop` between
+/// short socket-read slices. The overall read deadline remains `IO_TIMEOUT`;
+/// cancellation returns an `Interrupted` I/O error.
+pub fn read_pairing_request_cancellable(
+    stream: &mut ServerStream,
+    should_stop: impl Fn() -> bool,
+) -> Result<PairingRequestRead, TlsError> {
+    set_pair_timeout(stream)?;
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let mut request_bytes = [0_u8; 37];
+    let mut filled = 0;
+    while filled < request_bytes.len() {
+        if should_stop() {
+            return Err(cancelled_error("pairing request read cancelled"));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(timed_out_error("pairing request timed out"));
+        }
+        stream.set_read_timeout(Some(remaining.min(CANCEL_POLL_INTERVAL)))?;
+        match stream.read(&mut request_bytes[filled..]) {
+            Ok(0) => {
+                return Err(TlsError::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "connection closed during pairing request",
+                )));
+            }
+            Ok(count) => filled += count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(TlsError::Io(error)),
+        }
+    }
+    Ok(match decode_pairing_request(&request_bytes) {
+        Ok(request) => PairingRequestRead::Request(request),
+        Err(error) => PairingRequestRead::Rejected(error),
+    })
+}
+
+/// Applies a decoded pairing request to the server state and returns the
+/// response status to send. This operation does no network I/O.
+pub fn evaluate_pairing_request(
+    server_state: &mut PairingServer,
+    peer_ip: IpAddr,
+    peer_fingerprint: [u8; 32],
+    now_ms: u64,
+    request: PairingRequestRead,
+) -> PairingAcceptance {
+    match request {
+        PairingRequestRead::Request(request) => {
+            match server_state.accept(peer_ip, request.token(), peer_fingerprint, now_ms) {
+                Ok(device) => PairingAcceptance::Accepted(device),
+                Err(error) => PairingAcceptance::Rejected(PairingStatus::from(error)),
+            }
+        }
+        PairingRequestRead::Rejected(error) => PairingAcceptance::Rejected(
+            server_state.record_rejected_request(peer_ip, now_ms, &error),
+        ),
+    }
+}
+
+/// Sends the six-byte pairing response for a previously evaluated request.
+pub fn write_pairing_response(
+    stream: &mut ServerStream,
+    acceptance: &PairingAcceptance,
+) -> Result<(), TlsError> {
+    let status = match acceptance {
+        PairingAcceptance::Accepted(_) => PairingStatus::Accepted,
+        PairingAcceptance::Rejected(status) => *status,
+    };
+    send_pairing_status(stream, status)
+}
+
 /// Server side of the one-time-token pairing exchange. The peer certificate
 /// fingerprint is recorded only on success.
 pub fn accept_pairing_connection(
@@ -587,31 +725,20 @@ pub fn accept_pairing_connection(
     server_state: &mut PairingServer,
     now_ms: u64,
 ) -> Result<PairingAcceptance, TlsError> {
-    set_pair_timeout(stream)?;
     let peer_ip = stream.inner.sock.peer_addr()?.ip();
-    let mut request_bytes = [0_u8; 37];
-    stream.read_exact(&mut request_bytes)?;
-    let status = match decode_pairing_request(&request_bytes) {
-        Ok(request) => {
-            match server_state.accept(peer_ip, request.token(), *stream.peer_fingerprint(), now_ms)
-            {
-                Ok(device) => {
-                    write_pairing_response(stream, PairingStatus::Accepted)?;
-                    return Ok(PairingAcceptance::Accepted(device));
-                }
-                Err(error) => PairingStatus::from(error),
-            }
-        }
-        Err(error) => server_state.record_rejected_request(peer_ip, now_ms, &error),
-    };
-    write_pairing_response(stream, status)?;
-    Ok(PairingAcceptance::Rejected(status))
+    let request = read_pairing_request(stream)?;
+    let acceptance = evaluate_pairing_request(
+        server_state,
+        peer_ip,
+        *stream.peer_fingerprint(),
+        now_ms,
+        request,
+    );
+    write_pairing_response(stream, &acceptance)?;
+    Ok(acceptance)
 }
 
-fn write_pairing_response(
-    stream: &mut ServerStream,
-    status: PairingStatus,
-) -> Result<(), TlsError> {
+fn send_pairing_status(stream: &mut ServerStream, status: PairingStatus) -> Result<(), TlsError> {
     let response = PairingResponse {
         protocol_version: PAIRING_PROTOCOL_VERSION,
         status,
@@ -621,4 +748,12 @@ fn write_pairing_response(
     stream.inner.sock.set_read_timeout(None)?;
     stream.inner.sock.set_write_timeout(None)?;
     Ok(())
+}
+
+fn cancelled_error(message: &'static str) -> TlsError {
+    TlsError::Io(io::Error::new(io::ErrorKind::Interrupted, message))
+}
+
+fn timed_out_error(message: &'static str) -> TlsError {
+    TlsError::Io(io::Error::new(io::ErrorKind::TimedOut, message))
 }

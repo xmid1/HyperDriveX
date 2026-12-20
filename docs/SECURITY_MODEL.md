@@ -15,7 +15,10 @@ pairing fields with redacted `Debug`, and per-IP/global pairing failure
 limits; loopback-only token-authenticated control API with redacted `Debug`,
 in-server loopback bind validation, bounded concurrent connections, and
 per-peer/global invalid-token rate limits;
-versioned IOCTL ABI with validation; optional loopback-only,
+versioned IOCTL ABI with validation; Android transport bounded concurrent
+workers (cap 16), dual-stack wildcard binding, monotonic clocks, cancellable
+TLS/pairing reads, and JNI `guard_jni` panic containment/lifecycle-atomic close;
+optional loopback-only,
 unauthenticated (`AuthMethod=None`) iSCSI target whose in-house loopback tests
 pass and which a user reports using with the real Windows iSCSI Initiator in a
 2026-12-19 field run over ADB forwarding (`service.log` + diagnostics supplied;
@@ -223,6 +226,24 @@ reconnect that resumes the same suspended session with `SESSION_RESET` does not
 repeat the AUTH exchange and instead relies on the pinned mutual TLS 1.3
 transport (the Android server accepts a reset only from the already-pinned
 client certificate and a matching suspended session ID).
+
+The Android transport handles TLS handshakes, pairing requests, and active
+sessions in bounded per-connection workers (`MAX_CONCURRENT_CONNECTIONS = 16`)
+so a stalled peer cannot block the listener indefinitely; `session_gate` still
+allows one active HDP session at a time, with additional paired clients waiting
+and occupying connection slots. TLS and pairing reads are cancellable in 100 ms
+polling slices under the 10 s I/O timeout so shutdown joins workers promptly.
+Offer expiry, pairing failure windows, and `ServerHost` timestamps use
+monotonic `Instant` elapsed time anchored to the caller-supplied offer epoch,
+not wall-clock `SystemTime`. Every JNI `extern "system"` entry point (34 total)
+runs inside `guard_jni`/`catch_unwind` and converts Rust panics into Java
+`IllegalStateException` (`native panic: ...`) with safe default returns; host
+close is serialized against transport start/registration and removes matching
+transports atomically. Panic containment covers Rust unwinds only (not aborts,
+UB, or FFI misuse), and none of the 34 exports has been invoked through a real
+JVM or device here. `android/jni` uses `unsafe_code = "deny"` with
+`#[allow(unsafe_code)]` only on the JNI wrappers because rustc 1.97.1 rejects
+`#[no_mangle]` under `forbid(unsafe_code)`.
 `AuthKey`, `ClientAuth`, and `ServerAuth` implement `Zeroize`/`ZeroizeOnDrop`;
 `ClientAuth`/`ServerAuth` are no longer `Copy`, and the session engines borrow
 configured keys instead of moving or copying them. Because the wire format and
@@ -531,6 +552,16 @@ Diagnostic bundles and scrubbing do not exist yet.
   Android first-frame `HELLO` vs `SESSION_RESET` dispatch are covered by
   loopback host tests. A real phone/field disconnect/reconnect (including
   Wi-Fi/tethering and mid-mount Windows behavior) remains pending.
+- Android transport/JNI hardening tests: 13 `android/transport` tests (3 unit:
+  monotonic offer epoch mapping/saturation, monotonic expiry, loopback wake
+  mapping; 10 loopback: stalled TLS handshake and stalled pairing request do not
+  block pairing or prompt shutdown, concurrent pairing during an active HDP
+  session, wildcard IPv4/IPv6 pair probes, 16-slot connection cap rejection and
+  recovery, plus the existing reset/resumption/bad-proof cases) and 6
+  `android/jni` tests (2 unit: panic payload formatting and deterministic
+  close-vs-transport-start lifecycle race avoiding use-after-close; 4 host JNI
+  boundary tests). These are Rust host/loopback tests only — no real JVM
+  invocation, NDK build, APK, or device run.
 - Windows driver tests under Driver Verifier with hostile user-mode responses,
   short reads, duplicate completions, stale request IDs, timeout/cancel races,
   surprise removal, and power transitions — all pending a real WDK build in a
@@ -598,3 +629,8 @@ Diagnostic bundles and scrubbing do not exist yet.
     the target adds no at-rest encryption itself; the phone's v1 plaintext or
     v2 policy governs the exported image (v2 is not wired into the Android app
     yet). The Windows vault is separate from the exported phone disk.
+12. Android transport/JNI hardening is loopback/host-tested only: the 34 JNI
+    exports have not run through a real JVM/device, the Android app still opens
+    plaintext v1 stores, and panic containment catches Rust unwinds only.
+    `session_gate` serves one active HDP session at a time (extra paired clients
+    wait and occupy connection slots), and loopback peers share `127.0.0.1`.

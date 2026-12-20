@@ -610,6 +610,16 @@ Verified on this Windows host (2026-12-19):
 > desktop unchanged at 7,499,776 bytes. iSCSI-specific results below are
 > unchanged; smokes were not repeated on this rebuild, and real mid-mount
 > reconnect/per-user control authorization remain unverified/open.
+>
+> Later 2026-12-20 Android transport/JNI hardening pass: workspace total
+> **348 tests** (`android/transport` 13: 3 unit + 10 loopback; `android/jni` 6:
+> 2 unit + 4 host; other crates unchanged), service binary 2,895,872 bytes
+> (SHA-256
+> `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`),
+> desktop unchanged at 7,499,776 bytes, local host JNI cdylib 2,185,216 bytes
+> (SHA-256 `10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`,
+> not an NDK `.so`). iSCSI-specific results below are unchanged; smokes were
+> not repeated on this rebuild, and no Android JVM/device run exists here.
 
 - `cargo fmt --all -- --check`: clean (rerun after the last code edit; docs-only
   changes after that do not affect Rust formatting).

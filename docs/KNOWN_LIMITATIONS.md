@@ -230,7 +230,9 @@ exists.
   `android/storage-engine`, but is **not wired into** `android/jni`,
   `android/server`, or the Android app; Android still opens plaintext v1 stores
   and has no Keystore-wrapped volume key or encryption UI.
-- Known Android gaps from the audit remain unfixed in the source:
+- Android gaps remaining in the source (the 2026-12-20 transport/JNI pass
+  closed the serial-thread/IPv4-only/`SystemTime` and JNI panic/race/lint
+  items):
   - **The latest Kotlin UI/service edits are uncompiled on this host** (no
     Kotlin/Gradle/Android SDK): `MainActivity.kt` (edge-to-edge +
     `safeDrawingPadding`, custom light/dark palette, read-only forcing TRIM off,
@@ -239,13 +241,24 @@ exists.
     (`effectiveAllowTrim = allowTrim && !readOnly`), and `AndroidManifest.xml`
     (`adjustResize`). Treat them as written-but-unverified until Gradle builds
     and device tests pass.
-  - `android/transport` serves handshakes, pairing, and HDP sessions serially on
-    one thread, so a stalled peer can block others for 10–20 s; it listens on
-    IPv4 `0.0.0.0` only, uses `SystemTime` for pairing deadlines, and polls every
-    20 ms when idle.
-  - `android/jni` has no `std::panic::catch_unwind` around `extern "system"`
-    entry points, has a potential start/close race around native server
-    ownership, and does not inherit workspace lints.
+  - `android/transport` now uses bounded concurrent per-connection workers
+    (`MAX_CONCURRENT_CONNECTIONS = 16`), dual-stack wildcard binding (IPv6
+    preferred, IPv4 same port when available, else IPv4 fallback), monotonic
+    offer/host clocks, cancellable TLS/pairing reads, and prompt shutdown
+    wake/join. Residual: only one active HDP session is served at a time
+    (`session_gate`); additional paired clients wait and occupy connection
+    slots. All evidence is loopback only (13 Rust tests); no phone/network
+    validation exists here.
+  - `android/jni` wraps all 34 `extern "system"` exports (17 host + 17
+    transport) in `guard_jni`, converts Rust panics to Java
+    `IllegalStateException` (`native panic: ...`) with safe defaults, and
+    serializes host close against transport start/registration via the host
+    lifecycle lock (transport entries are removed and shut down atomically).
+    `android/jni` mirrors workspace lints with `unsafe_code = "deny"` and
+    explicit `#[allow(unsafe_code)]` on those 34 JNI wrappers only (rustc
+    1.97.1 rejects `#[no_mangle]` under `forbid(unsafe_code)`). Residual: no
+    real JVM/device invocation of any export, no NDK `.so`/APK rebuild here,
+    and panic containment covers Rust unwinds only (not aborts/UB/FFI misuse).
   - `HyperDriveService.kt` still performs some native calls on the main thread
     (`onStartCommand`/`openHost` path); the start button stays disabled when the
     capacity field is invalid even if an existing store could be opened;
@@ -378,14 +391,18 @@ exists.
 - No admin rights, WDK kernel headers, or Windows 11 VM on this host; no Android
   SDK/NDK/Gradle on this host. `cargo fmt`, `clippy`, workspace tests, release
   build, service/desktop/iSCSI console smoke, driver stub compile and the
-  327-check host harness are the verified local evidence (**338 Rust tests**,
+  327-check host harness are the verified local evidence (**348 Rust tests**,
   including 72 `hdp`, 20 `encryption`, 16 `secure-transport`, 7 `control-api`,
-  61 `windows/iscsi`, 5 `windows/connection`, and 36 service tests). The
-  2026-12-20 control-server hardening release rebuild
+  61 `windows/iscsi`, 5 `windows/connection`, 36 service, 13
+  `android/transport`, and 6 `android/jni` tests). The 2026-12-20 Android
+  transport/JNI hardening release rebuild
   (`hyperdrive-service.exe` 2,895,872 bytes, SHA-256
-  `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`;
+  `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`;
   `hyperdrive-desktop.exe` unchanged at 7,499,776 bytes, SHA-256
-  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) passed
+  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; local
+  host cdylib `target/release/hyperdrive_android.dll` 2,185,216 bytes, SHA-256
+  `10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147`, not an
+  Android NDK `.so`) passed
   fmt/clippy/tests/release,
   but the console/iSCSI/desktop smokes were last run on the earlier
   2,840,576-byte service build and were not repeated on the later rebuilds.

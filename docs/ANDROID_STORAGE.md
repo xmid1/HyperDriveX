@@ -12,7 +12,12 @@ physical phone, and the 2026-12-19 field-run `service.log` shows pairing + an
 `ACTIVE` HDP session over ADB forwarding (raw Gradle/APK log and device
 screenshots not supplied; not reproduced here). No Android device or emulator
 run is reproduced on this host, and QR/scanner pairing, discovery,
-per-computer permissions, or SAF picker does not exist yet. Format-v2
+per-computer permissions, or SAF picker does not exist yet. The 2026-12-20
+Android transport/JNI hardening pass (bounded concurrent workers, dual-stack
+binding, monotonic clocks, cancellable TLS/pairing reads, `guard_jni` panic
+containment, atomic close-vs-start lifecycle, workspace-mirrored lints with
+wrapper-only `unsafe_code` allowance) is covered only by Rust host/loopback
+tests here. Format-v2
 encryption is tested in
 `storage-engine` (and used by the Windows service vault), but is **not wired
 into** `android/jni`, `android/server`, or the app: Android Keystore-wrapped
@@ -149,10 +154,24 @@ shared logic with the Windows side. Current split:
   session ID, and whole nonzero 32-byte paired records), and byte arrays are
   copied at the boundary. `NativeHost::feed` accepts arbitrary byte chunks and
   returns concatenated encoded HDP frames. Handle registries are process-local;
-  removing a host stops its transports.
+  removing a host stops its transports. All 34 `extern "system"` exports (17
+  host + 17 transport) are wrapped in `guard_jni`, converting Rust panics into
+  Java `IllegalStateException` (`native panic: ...`) with safe default returns,
+  and host close is serialized against transport start/registration under the
+  host lifecycle lock so matching transports are removed and shut down
+  atomically. `android/jni` mirrors workspace lints with `unsafe_code = "deny"`
+  and `#[allow(unsafe_code)]` on those 34 JNI wrappers only (rustc 1.97.1
+  rejects `#[no_mangle]` under `forbid(unsafe_code)`).
 - **TLS termination (implemented in Rust):** the Android app calls into the Rust
   transport crate, which uses Rustls 1.3 with mutual certificate pinning and
-  exposes authenticated HDP frames to the server host. The device identity bundle
+  exposes authenticated HDP frames to the server host. The listener uses bounded
+  concurrent per-connection workers (cap 16), prefers a dual-stack IPv6 wildcard
+  bind with IPv4 on the same port or IPv4 fallback, maps offer/host timing to
+  monotonic `Instant` time, and uses cancellable TLS/pairing reads (100 ms
+  polling slices, 10 s overall I/O timeout). A `session_gate` still serves one
+  active HDP session at a time; first-frame `HELLO` starts a fresh session (with
+  AUTH when required) while a matching `SESSION_RESET` resumes a suspended
+  session without a new ID/AUTH. The device identity bundle
   is generated in Rust and encrypted at rest by Kotlin using Android Keystore
   AES-256-GCM, then loaded into Rust for TLS. This is not a non-exportable
   Keystore TLS key and has not been runtime-tested on a device on this host
@@ -366,11 +385,14 @@ manifest declares:
   API levels.
 
 Current evidence: on the Windows host (2026-12-20) the Rust workspace passes
-**338 tests** (0 failed), including **53 Android Rust tests**: 39
+**348 tests** (0 failed), including **63 Android Rust tests**: 39
 `hyperdrive-storage` tests (unit 3 + service 4 + store 32, v1 plaintext plus
-format-v2 encryption/checkpoint/superblock/nonce hardening), 4 JNI host boundary
-tests, 5 server-host tests, and 5 Android TLS transport loopback tests
-(including first-frame `SESSION_RESET` resumption of a suspended session); the
+format-v2 encryption/checkpoint/superblock/nonce hardening), 6 JNI boundary
+tests (2 unit panic/lifecycle race + 4 host), 5 server-host tests, and 13
+Android TLS transport tests (3 unit monotonic/offer/wake + 10 loopback including
+stalled-handshake/pairing concurrency, active-session pairing, wildcard
+IPv4/IPv6 probes, 16-slot connection cap, and first-frame `SESSION_RESET`
+resumption of a suspended session); the
 other 285 tests cover HDP (72, including the session-hardening and
 secret-hygiene passes), shared crates, and Windows crates (including the
 loopback iSCSI target, connection reconnect tests, control-server limit/

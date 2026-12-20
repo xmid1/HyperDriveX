@@ -19,12 +19,18 @@ Implemented modules:
 
 - `storage-engine/`: journaled sparse block-store core and HDP adapter (Rust).
 - `server/`: HDP server host wired to the storage service (Rust).
-- `transport/`: authoritative TLS 1.3 TCP listener, one-time pairing offers,
-  paired-client fingerprints, exporter-bound HDP AUTH, and session cleanup
-  (Rust; 3 loopback tests).
+- `transport/`: authoritative TLS 1.3 TCP listener, bounded concurrent
+  workers (cap 16), dual-stack wildcard binding, one-time pairing offers,
+  paired-client fingerprints, exporter-bound HDP AUTH, monotonic offer/host
+  clocks, cancellable TLS/pairing reads, and session cleanup (Rust; 13 tests:
+  3 unit + 10 loopback).
 - `jni/`: `hyperdrive-android-jni` crate producing `libhyperdrive_android.so`;
   exposes `NativeHost`, identity generation, transport lifecycle/pairing, and
-  `com.hyperdrive.mobile.NativeBridge`.
+  `com.hyperdrive.mobile.NativeBridge`. All 34 JNI exports are wrapped in
+  panic containment (`guard_jni` → Java `IllegalStateException`), host close
+  removes transports atomically under a lifecycle lock, and the crate mirrors
+  workspace lints with `unsafe_code = "deny"` plus wrapper-only
+  `#[allow(unsafe_code)]` (required for `#[no_mangle]` on rustc 1.97.1).
 - `app/`: Material 3 Compose control screen with custom storage sizing
   (1 MB–16 TB in MB/GB/TB, 10/30/64/128 GB presets, default 10 GB), dark/light
   theme, `connectedDevice` foreground service, persistent notification with
@@ -165,15 +171,19 @@ the historical APK/Gradle/JVM steps above are not reproduced here. The user
 reports building the latest APK in GitHub Codespaces and running it on a
 physical phone; the 2026-12-19 field-run `service.log` shows pairing and an
 `ACTIVE` HDP connection over ADB forwarding, but raw Gradle/APK output and
-device screenshots were not supplied. The Rust workspace passes **338 tests**
-on Windows (`docs/TEST_RESULTS.md`), including **53 Android Rust tests**:
-storage-engine 39 (unit 3 + service 4 + store 32), server host 5, JNI host 4,
-and transport loopback 5 (including first-frame `SESSION_RESET` resumption of
-a suspended session without a new session/AUTH and stray-reset rejection). The
+device screenshots were not supplied. The Rust workspace passes **348 tests**
+on Windows (`docs/TEST_RESULTS.md`), including **63 Android Rust tests**:
+storage-engine 39 (unit 3 + service 4 + store 32), server host 5, JNI 6
+(2 unit + 4 host), and transport 13 (3 unit + 10 loopback, including
+first-frame `SESSION_RESET` resumption of a suspended session without a new
+session/AUTH, stray-reset rejection, stalled TLS/pairing concurrency, active
+session pairing, wildcard IPv4/IPv6 probing, and the 16-connection cap). The
 2026-12-20 passes updated Android transport/JNI sources for the private pairing
 accessors, `Zeroizing` identity bundle (JNI helper is generic over
-`AsRef<[u8]>`), and heartbeat/reconnect session resumption, but they were not
-rebuilt or run on Android here. The latest Kotlin UI/service edits (`MainActivity.kt`,
+`AsRef<[u8]>`), heartbeat/reconnect session resumption, concurrent bounded
+workers, dual-stack binding, monotonic clocks, cancellable reads, and JNI
+panic/lifecycle hardening, but they were not rebuilt as an NDK `.so` or run
+through a JVM/device here. The latest Kotlin UI/service edits (`MainActivity.kt`,
 `HyperDriveService.kt`, `AndroidManifest.xml`: edge-to-edge + `safeDrawingPadding`,
 custom light/dark palette, read-only forcing TRIM off, worker-thread
 polling/actions, sensitive clipboard on API 33+, Gaming guidance card,

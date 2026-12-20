@@ -10,7 +10,11 @@ publish = false
 name = "hyperdrive_android"
 crate-type = ["cdylib", "rlib"]
 
+# Mirrors the workspace lints, except `unsafe_code` is `deny` rather than
+# `forbid`: JNI exports require `#[no_mangle]`, which is explicitly allowed on
+# those wrapper functions only. All other code in this crate stays safe.
 [lints.rust]
+unsafe_code = "deny"
 missing_debug_implementations = "warn"
 unused_must_use = "deny"
 

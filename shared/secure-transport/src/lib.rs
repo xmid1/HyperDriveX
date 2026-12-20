@@ -19,6 +19,8 @@ pub use pairing::{
     PairingResponse, PairingServer, PairingStatus, PAIRING_TTL_MS,
 };
 pub use tls::{
-    accept_pairing_connection, accept_server, connect_client, pair_as_client, ClientStream,
-    PairingAcceptance, ServerStream, TlsClient, TlsError, TlsServer, ALPN_HDP_V1,
+    accept_pairing_connection, accept_server, connect_client, evaluate_pairing_request,
+    pair_as_client, read_pairing_request, read_pairing_request_cancellable, write_pairing_response,
+    ClientStream, PairingAcceptance, PairingRequestRead, ServerStream, TlsClient, TlsError,
+    TlsServer, ALPN_HDP_V1,
 };

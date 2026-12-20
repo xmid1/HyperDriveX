@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
-use std::io::Write;
-use std::net::TcpStream;
+use std::io::{Read, Write};
+use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,7 @@ use hdp::{
     BlockReadResponse, BlockWriteResponse, Flags, Frame, MessageType, SessionReset,
     MAX_PAYLOAD_LEN, SESSION_FLAG_ALLOW_TRIM, WRITE_FLAG_FUA,
 };
-use hyperdrive_android_transport::{TransportConfig, TransportServer};
+use hyperdrive_android_transport::{TransportConfig, TransportServer, MAX_CONCURRENT_CONNECTIONS};
 use hyperdrive_hdp_io::{write_frame, FrameReader};
 use hyperdrive_secure_transport::{
     connect_client, pair_as_client, DeviceIdentity, PairingOffer, PairingStatus, TlsClient,
@@ -114,6 +114,10 @@ struct RunningServer {
 }
 
 fn start_server() -> RunningServer {
+    start_server_with_bind("127.0.0.1:0")
+}
+
+fn start_server_with_bind(bind_addr: &str) -> RunningServer {
     let file = TestFile::new("server");
     let (store, report) = Store::create(&file.path, &store_config()).expect("create store");
     let service = StorageService::new(store, report, device_info(), StoragePolicy::default())
@@ -127,7 +131,7 @@ fn start_server() -> RunningServer {
         transport_identity,
         host,
         TransportConfig {
-            bind_addr: "127.0.0.1:0".parse().expect("bind address"),
+            bind_addr: bind_addr.parse().expect("bind address"),
             require_auth: true,
             paired_clients: Vec::new(),
         },
@@ -603,4 +607,309 @@ fn rejects_unpaired_connection_when_no_pairing_offer_is_active() {
     let snapshot = running.transport.snapshot();
     assert_eq!(snapshot.paired_clients, 0);
     assert_eq!(snapshot.total_sessions, 0);
+}
+
+#[test]
+fn stalled_tls_handshake_does_not_block_pairing_or_shutdown() {
+    let mut running = start_server();
+    let client_identity = DeviceIdentity::generate().expect("client identity");
+    let encoded = running
+        .transport
+        .create_pairing_offer("127.0.0.1", unix_ms())
+        .expect("pairing offer");
+    let offer = PairingOffer::decode(&encoded).expect("decode offer");
+
+    let stalled = TcpStream::connect(offer.endpoint()).expect("stalled TCP connection");
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().active_connections == 1
+    });
+
+    let mut pairing_stream = connect_tls(
+        &client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
+    let status = pair_as_client(&mut pairing_stream, offer.token()).expect("pairing");
+    assert_eq!(status, PairingStatus::Accepted);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().paired_clients == 1
+    });
+
+    let started = Instant::now();
+    running.transport.shutdown().expect("shutdown");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "shutdown waited on stalled TLS handshake: {elapsed:?}"
+    );
+    let snapshot = running.transport.snapshot();
+    assert!(!snapshot.running);
+    assert_eq!(snapshot.active_connections, 0);
+    drop(stalled);
+    drop(pairing_stream);
+}
+
+#[test]
+fn stalled_pairing_request_does_not_block_concurrent_pairing() {
+    let mut running = start_server();
+    let stalled_identity = DeviceIdentity::generate().expect("stalled identity");
+    let pairing_identity = DeviceIdentity::generate().expect("pairing identity");
+    let encoded = running
+        .transport
+        .create_pairing_offer("127.0.0.1", unix_ms())
+        .expect("pairing offer");
+    let offer = PairingOffer::decode(&encoded).expect("decode offer");
+
+    let stalled = connect_tls(
+        &stalled_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().active_connections == 1
+    });
+    // Let the stalled worker enter the pairing request read before the second
+    // client connects.
+    thread::sleep(Duration::from_millis(100));
+
+    let mut pairing_stream = connect_tls(
+        &pairing_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
+    let status = pair_as_client(&mut pairing_stream, offer.token()).expect("pairing");
+    assert_eq!(status, PairingStatus::Accepted);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().paired_clients == 1
+    });
+    let snapshot = running.transport.snapshot();
+    assert_eq!(snapshot.total_pairings, 1);
+    assert_eq!(snapshot.paired_clients, 1);
+
+    let started = Instant::now();
+    running.transport.shutdown().expect("shutdown");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "shutdown waited on stalled pairing request: {elapsed:?}"
+    );
+    let snapshot = running.transport.snapshot();
+    assert!(!snapshot.running);
+    assert_eq!(snapshot.active_connections, 0);
+    drop(pairing_stream);
+    drop(stalled);
+}
+
+#[test]
+fn active_hdp_session_does_not_block_another_client_pairing() {
+    let running = start_server();
+    let active_identity = DeviceIdentity::generate().expect("active client identity");
+    let first_offer = establish_pairing(&running.transport, &active_identity);
+
+    let mut stream = connect_tls(
+        &active_identity,
+        *first_offer.server_fingerprint(),
+        first_offer.endpoint(),
+    );
+    let mut exporter = [0_u8; 32];
+    stream
+        .export_keying_material(&mut exporter, AUTH_TLS_EXPORTER_LABEL, None)
+        .expect("TLS exporter");
+    let mut session = ClientSession::new(client_config())
+        .expect("client session")
+        .with_auth(ClientAuth::tls_exporter(exporter));
+    let mut reader = FrameReader::new();
+    pump_handshake(&mut stream, &mut reader, &mut session);
+    assert_eq!(session.state(), SessionState::Active);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().active_sessions == 1
+    });
+
+    let other_identity = DeviceIdentity::generate().expect("other client identity");
+    let encoded = running
+        .transport
+        .create_pairing_offer("127.0.0.1", unix_ms())
+        .expect("second pairing offer");
+    let second_offer = PairingOffer::decode(&encoded).expect("decode second offer");
+    let mut second_stream = connect_tls(
+        &other_identity,
+        *second_offer.server_fingerprint(),
+        second_offer.endpoint(),
+    );
+    let status = pair_as_client(&mut second_stream, second_offer.token()).expect("second pairing");
+    assert_eq!(status, PairingStatus::Accepted);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().paired_clients == 2
+    });
+    let snapshot = running.transport.snapshot();
+    assert_eq!(snapshot.total_pairings, 2);
+    assert_eq!(snapshot.total_sessions, 1);
+    assert_eq!(snapshot.active_sessions, 1);
+    assert!(!snapshot.pairing_active);
+
+    let read = session
+        .begin_read(0, 1, 0, 2_000_000)
+        .expect("read during active session");
+    write_frame(&mut stream, &read.frame).expect("write read frame");
+    stream.flush().expect("flush read frame");
+    let response = reader
+        .read_frame(&mut stream)
+        .expect("read response")
+        .expect("response present");
+    let output = session
+        .on_frame(response, 2_000_001)
+        .expect("process read response");
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        ClientEvent::Response {
+            response: ResponsePayload::BlockRead(BlockReadResponse {
+                lba: 0,
+                block_count: 1,
+                status: 0,
+                ..
+            }),
+            ..
+        }
+    )));
+    assert_eq!(session.state(), SessionState::Active);
+
+    drop(second_stream);
+    drop(stream);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().active_sessions == 0
+    });
+}
+
+fn ipv6_loopback_available() -> bool {
+    TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).is_ok()
+}
+
+#[test]
+fn unspecified_bind_serves_ipv4_and_ipv6_pairing() {
+    let ipv6 = ipv6_loopback_available();
+    for bind_addr in ["0.0.0.0:0", "[::]:0"] {
+        let running = start_server_with_bind(bind_addr);
+        let port = running.transport.port();
+        assert_ne!(port, 0, "assigned port for {bind_addr}");
+
+        let v4_identity = DeviceIdentity::generate().expect("IPv4 client identity");
+        let encoded = running
+            .transport
+            .create_pairing_offer("127.0.0.1", unix_ms())
+            .expect("IPv4 offer");
+        let v4_offer = PairingOffer::decode(&encoded).expect("decode IPv4 offer");
+        assert_eq!(v4_offer.endpoint(), format!("127.0.0.1:{port}"));
+        let mut v4_stream = connect_tls(
+            &v4_identity,
+            *v4_offer.server_fingerprint(),
+            v4_offer.endpoint(),
+        );
+        let status = pair_as_client(&mut v4_stream, v4_offer.token()).expect("IPv4 pairing");
+        assert_eq!(status, PairingStatus::Accepted, "IPv4 pair for {bind_addr}");
+        wait_for(Duration::from_secs(3), || {
+            running.transport.snapshot().paired_clients == 1
+        });
+        drop(v4_stream);
+
+        let expected_pairs = if ipv6 {
+            let v6_identity = DeviceIdentity::generate().expect("IPv6 client identity");
+            let encoded = running
+                .transport
+                .create_pairing_offer("::1", unix_ms())
+                .expect("IPv6 offer");
+            let v6_offer = PairingOffer::decode(&encoded).expect("decode IPv6 offer");
+            assert_eq!(v6_offer.endpoint(), format!("[::1]:{port}"));
+            let mut v6_stream = connect_tls(
+                &v6_identity,
+                *v6_offer.server_fingerprint(),
+                v6_offer.endpoint(),
+            );
+            let status = pair_as_client(&mut v6_stream, v6_offer.token()).expect("IPv6 pairing");
+            assert_eq!(status, PairingStatus::Accepted, "IPv6 pair for {bind_addr}");
+            wait_for(Duration::from_secs(3), || {
+                running.transport.snapshot().paired_clients == 2
+            });
+            drop(v6_stream);
+            2
+        } else {
+            1
+        };
+        let snapshot = running.transport.snapshot();
+        assert_eq!(snapshot.paired_clients, expected_pairs);
+        assert_eq!(
+            snapshot.total_pairings,
+            u64::try_from(expected_pairs).unwrap()
+        );
+        assert!(!snapshot.pairing_active);
+    }
+}
+
+#[test]
+fn connection_cap_rejects_cleanly_and_recovers_after_stalled_clients_close() {
+    let running = start_server();
+    let client_identity = DeviceIdentity::generate().expect("client identity");
+    let encoded = running
+        .transport
+        .create_pairing_offer("127.0.0.1", unix_ms())
+        .expect("pairing offer");
+    let offer = PairingOffer::decode(&encoded).expect("decode offer");
+    let cap = usize::try_from(MAX_CONCURRENT_CONNECTIONS).unwrap();
+
+    let mut stalled = Vec::with_capacity(cap);
+    for _ in 0..cap {
+        stalled.push(TcpStream::connect(offer.endpoint()).expect("stalled TCP connection"));
+    }
+    wait_for(Duration::from_secs(5), || {
+        running.transport.snapshot().active_connections == MAX_CONCURRENT_CONNECTIONS
+    });
+
+    let mut rejected = TcpStream::connect(offer.endpoint()).expect("extra TCP connection");
+    rejected
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("rejected read timeout");
+    wait_for(Duration::from_secs(3), || {
+        let snapshot = running.transport.snapshot();
+        snapshot.failed_connections >= 1
+            && snapshot
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("connection limit reached"))
+    });
+    let mut byte = [0_u8; 1];
+    match rejected.read(&mut byte) {
+        Ok(0) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::UnexpectedEof
+            ) => {}
+        other => panic!("expected rejected connection to close cleanly, got {other:?}"),
+    }
+    let saturated = running.transport.snapshot();
+    assert_eq!(saturated.active_connections, MAX_CONCURRENT_CONNECTIONS);
+    assert!(saturated.total_connections >= (cap + 1) as u64);
+
+    drop(rejected);
+    drop(stalled);
+    wait_for(Duration::from_secs(5), || {
+        running.transport.snapshot().active_connections == 0
+    });
+
+    let mut pairing_stream = connect_tls(
+        &client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
+    let status =
+        pair_as_client(&mut pairing_stream, offer.token()).expect("pairing after recovery");
+    assert_eq!(status, PairingStatus::Accepted);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().paired_clients == 1
+    });
+    let recovered = running.transport.snapshot();
+    assert_eq!(recovered.total_pairings, 1);
+    assert!(!recovered.pairing_active);
+    drop(pairing_stream);
 }

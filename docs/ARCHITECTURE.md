@@ -8,7 +8,7 @@ installed and launched from the disk; kernel driver, SCM service install,
 elevated installer, Android device runtime reproduction here,
 Wi-Fi/USB-tethering sessions, TRIM/UNMAP, real mid-mount reconnect, raw Disk
 Management/NTFS output, and performance remain unverified.**
-Implemented and tested in the Rust workspace (338 tests on this
+Implemented and tested in the Rust workspace (348 tests on this
 Windows host): HDP v1 wire codec and sans-I/O session engines (bounded pinned
 duplicate cache, `BlockWrite + BUSY` retry, handshake `ERROR`/request-ID checks,
 AUTH feature/replay validation, negotiated `max_payload` on reassembled
@@ -16,7 +16,9 @@ AUTH feature/replay validation, negotiated `max_payload` on reassembled
 types), journaled sparse block store with
 plaintext v1 and hardened AES-256-GCM format v2 (encrypted checkpoints, keyed
 superblock MAC, persisted monotonic nonce high-water), HDP server host, Android
-TLS 1.3 transport/pairing runtime, JNI boundary, shared secure transport and
+TLS 1.3 transport/pairing runtime (bounded concurrent workers, dual-stack
+wildcard binding, monotonic clocks, cancellable TLS/pairing reads), JNI boundary
+with panic containment and lifecycle/close race handling, shared secure transport and
 frame I/O (key-match identity validation, zeroizing identity bundles, private
 redacted pairing values, per-IP/global pairing failure limits), Windows storage
 translator, blocking pinned-TLS connection runtime with heartbeat maintenance
@@ -152,12 +154,12 @@ not implemented yet.
 | HDP wire codec | Header, payloads, framing, validation, test vectors | Implemented, tested (72 tests in `protocol/hdp`: unit 8, malformed 8, protocol 7, session 48, vectors 1) |
 | HDP session engine | Handshake, requests, retry/dedup, cancellation, close/reset, health, proposed AUTH, bounded PARTIAL reassembly | Sans-I/O, implemented/tested; pinned duplicate cache bounded with `BUSY` backpressure and `BlockWrite + BUSY` retry fixed (audit #2/#3); 2026-12-19 HDP pass adds handshake `ERROR`/request-ID handling, AUTH feature/replay validation, `session_id`/sequence/terminal-state checks, negotiated `max_payload` on logical PARTIAL payloads, transient-error non-caching, and SUSPENDED-only reset; 2026-12-20 pass adds `ZeroizeOnDrop` non-`Copy` AUTH key types and borrowed auth key use; independent AUTH review remains |
 | Kotlin/JVM conformance | Independent vector parse/re-encode with JVM CRC32C | Implemented; run earlier on Linux, not on this host |
-| Android HDP server host | Serve authorized sessions over the storage adapter | Rust server host tested (5 tests); JNI/TLS loopback-tested; device pending |
+| Android HDP server host | Serve authorized sessions over the storage adapter | Rust server host tested (5 tests); JNI boundary tested (6 tests: unit 2 + host 4, guarded exports/lifecycle, no JVM/device run) and TLS loopback-tested; device pending |
 | Android storage engine | Sparse 4 KiB block mapping, journal, checksums, v1 plaintext and hardened v2 AES-256-GCM | Core implemented/tested (39 tests); v2 not wired to JNI/server/app; device/power-cut pending |
 | Block-store HDP adapter | Maps server requests to store operations, policy, error codes | Implemented/tested (8 tests); wired to server host/JNI |
 | Shared secure transport | TLS 1.3 mutual pinning, device identity, pairing offers, exporter material | Implemented/tested (16 tests); key-match import validation, zeroizing identity bundles, private/redacted pairing values with per-IP/global failure limits; used by Android transport and Windows connection |
 | Shared frame I/O | Bounded blocking frame read/write over byte streams | Implemented/tested (2 tests) |
-| Android TLS transport | Listener, pairing server, paired fingerprints, exporter AUTH, session cleanup, first-frame `HELLO`/`SESSION_RESET` dispatch | Implemented/loopback-tested (5 tests); single-threaded; discovery/device runtime pending |
+| Android TLS transport | Listener, pairing server, paired fingerprints, exporter AUTH, session cleanup, first-frame `HELLO`/`SESSION_RESET` dispatch | Implemented/loopback-tested (13 tests: unit 3 + loopback 10); bounded concurrent workers (cap 16), dual-stack wildcard bind, monotonic offer/host clocks, cancellable TLS/pairing reads, one active HDP session gate; discovery/device runtime pending |
 | Windows connection runtime | TCP + pinned TLS 1.3 + HDP AUTH client driving the translator, heartbeat maintenance, lazy `SESSION_RESET` reconnect | Implemented/loopback-tested (5 tests); one in-flight operation, no pipelining; reconnect is lazy on next I/O/maintenance and reset rejection is terminal |
 | HDP translator | Windows storage operation to HDP and back | Implemented/tested against mock server (8 tests); wired into service connection |
 | Adaptive transport control | Weighted bearer selection, hysteresis, chunk sizing, migration state machine | Sans-I/O core tested (11 tests); not wired to service; single pinned TLS/TCP path used instead |
@@ -566,7 +568,7 @@ tests/            Reserved for integration/fault-injection/benchmarks (none yet)
 | --- | --- | --- |
 | 1 | Architecture, repo, HDP v1 spec, codec tests | Implemented and tested |
 | 2 | Session/auth/retry state machine, cross-language HDP tests | Session layer implemented/tested incl. bounded pinned dedup + `BlockWrite + BUSY` retry fixes (audit #2/#3), handshake `ERROR`/AUTH/PARTIAL hardening, and zeroizing non-`Copy` AUTH key types (`hdp` 72 tests); JVM vectors/fuzz smoke run earlier on Linux; independent AUTH review pending |
-| 3 | Android block storage engine + app | v1/v2 hardened core (39 tests), adapter, server host, JNI, TLS transport/pairing implemented and loopback/host tested; latest Kotlin UI uncompiled here; user reports debug APK built in GitHub Codespaces and run on a physical phone (field log shows pairing + active HDP connection; raw Gradle log not supplied); device power-cut, v2 JNI wiring pending |
+| 3 | Android block storage engine + app | v1/v2 hardened core (39 tests), adapter, server host, JNI boundary (6 tests: panic containment/lifecycle/lints), TLS transport/pairing (13 tests: bounded concurrency/dual-stack/monotonic/cancellation) implemented and loopback/host tested; latest Kotlin UI uncompiled here; user reports debug APK built in GitHub Codespaces and run on a physical phone (field log shows pairing + active HDP connection; raw Gradle log not supplied); device power-cut, v2 JNI wiring pending |
 | 4 | Windows client, translator, service, desktop | Translator, connection, service runtime (Gaming Mode/bridge telemetry, loopback iSCSI target + backend, hardened control server), control API (`set_iscsi`), hardened v2 vault, driver bridge, redesigned desktop (seven sections incl. iSCSI Target, 11 unit tests), and binaries built/tested on Windows; user-reported field run shows real Windows iSCSI Initiator login/logout + SCSI I/O over ADB forwarding and reports GPT/NTFS + CS 1.6 (not reproduced here). SCM install, real driver bridge exchange, raw Disk Management/NTFS output, TRIM, reconnect, Wi-Fi/tethering, and reproduction remain pending |
 | 5 | Adaptive transports and failover | Sans-I/O control core tested; single pinned TLS/TCP path in use; discovery/multi-bearer/failover integration pending |
 | 6 | Windows driver in isolated VM | 0.3.0 64-slot multi-queue source, ABI, INF, project, scripts, VM plan written; stub compile + 327-check host harness; real WDK build, signing, install, and VM tests unverified |

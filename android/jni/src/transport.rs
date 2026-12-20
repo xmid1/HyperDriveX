@@ -11,12 +11,19 @@ use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_FALSE};
 use jni::JNIEnv;
 
-use super::{bool_to_jboolean, host_arc, NativeError};
+use super::{bool_to_jboolean, guard_jni, host_entry, NativeError};
 
 #[derive(Debug)]
-struct TransportEntry {
+pub(crate) struct TransportEntry {
     host_handle: u64,
     server: Mutex<TransportServer>,
+}
+
+impl TransportEntry {
+    #[cfg(test)]
+    pub(crate) fn snapshot_for_test(&self) -> Option<TransportSnapshot> {
+        self.server.lock().ok().map(|server| server.snapshot())
+    }
 }
 
 static NEXT_TRANSPORT_HANDLE: AtomicU64 = AtomicU64::new(1);
@@ -26,7 +33,10 @@ fn transports() -> &'static Mutex<HashMap<u64, Arc<TransportEntry>>> {
     TRANSPORTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn insert_transport(host_handle: u64, server: TransportServer) -> Result<u64, NativeError> {
+pub(crate) fn insert_transport(
+    host_handle: u64,
+    server: TransportServer,
+) -> Result<u64, NativeError> {
     let handle = NEXT_TRANSPORT_HANDLE.fetch_add(1, Ordering::Relaxed);
     let mut registry = transports()
         .lock()
@@ -41,7 +51,7 @@ fn insert_transport(host_handle: u64, server: TransportServer) -> Result<u64, Na
     Ok(handle)
 }
 
-fn transport_entry(handle: u64) -> Result<Arc<TransportEntry>, NativeError> {
+pub(crate) fn transport_entry(handle: u64) -> Result<Arc<TransportEntry>, NativeError> {
     let registry = transports()
         .lock()
         .map_err(|_| NativeError::RegistryPoisoned)?;
@@ -70,9 +80,11 @@ fn remove_transport(handle: u64) -> Result<Option<Arc<TransportEntry>>, NativeEr
     Ok(registry.remove(&handle))
 }
 
-/// Stops and removes every transport that shares a host handle.
-pub(crate) fn stop_for_host(host_handle: u64) {
-    let entries: Vec<Arc<TransportEntry>> = match transports().lock() {
+/// Atomically removes every transport registered for a host handle. The caller
+/// holds that host's lifecycle lock and passes the returned entries to
+/// [`shutdown_transports`] after releasing the lifecycle lock.
+pub(crate) fn remove_for_host(host_handle: u64) -> Vec<Arc<TransportEntry>> {
+    match transports().lock() {
         Ok(mut registry) => {
             let handles: Vec<u64> = registry
                 .iter()
@@ -85,12 +97,23 @@ pub(crate) fn stop_for_host(host_handle: u64) {
                 .collect()
         }
         Err(_) => Vec::new(),
-    };
-    for entry in entries {
-        if let Ok(mut server) = entry.server.lock() {
-            let _ = server.shutdown();
-        }
     }
+}
+
+pub(crate) fn shutdown_transports(entries: Vec<Arc<TransportEntry>>) {
+    for entry in entries {
+        let _ = lock_and_shutdown(&entry);
+    }
+}
+
+fn lock_and_shutdown(entry: &TransportEntry) -> Result<(), String> {
+    let mut server = entry
+        .server
+        .lock()
+        .map_err(|_| "transport lock is poisoned".to_owned())?;
+    server
+        .shutdown()
+        .map_err(|error| format!("transport stop failed: {error}"))
 }
 
 fn parse_paired_fingerprints(bytes: &[u8]) -> Result<Vec<PairedClient>, String> {
@@ -147,7 +170,7 @@ fn snapshot(handle: jlong) -> Result<TransportSnapshot, String> {
     with_transport(handle, TransportServer::snapshot).map_err(|error| error.to_string())
 }
 
-fn start_transport_inner(
+pub(crate) fn start_transport_inner(
     host_handle: jlong,
     identity_bundle: &[u8],
     bind_port: jint,
@@ -159,11 +182,19 @@ fn start_transport_inner(
     let identity = DeviceIdentity::from_bundle(identity_bundle)
         .map_err(|error| format!("identity bundle rejected: {error}"))?;
     let paired_clients = parse_paired_fingerprints(paired_fingerprints)?;
-    let host = host_arc(host_handle).map_err(|error| error.to_string())?;
+    let entry = host_entry(host_handle).map_err(|error| error.to_string())?;
+    let lifecycle = entry
+        .lifecycle
+        .lock()
+        .map_err(|_| NativeError::HostLockPoisoned.to_string())?;
+    if lifecycle.closed {
+        return Err(NativeError::UnknownHandle(host_handle).to_string());
+    }
     let server_host = {
-        let host = host
+        let host = entry
+            .host
             .lock()
-            .map_err(|_| "native server host lock is poisoned".to_owned())?;
+            .map_err(|_| NativeError::HostLockPoisoned.to_string())?;
         host.server_host()
     };
     let config = TransportConfig {
@@ -174,23 +205,28 @@ fn start_transport_inner(
     let server = TransportServer::start(identity, server_host, config)
         .map_err(|error| format!("transport start failed: {error}"))?;
     let handle = insert_transport(host_handle, server).map_err(|error| error.to_string())?;
+    drop(lifecycle);
     jlong::try_from(handle).map_err(|_| "transport handle overflow".to_owned())
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeGenerateIdentity<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jbyteArray {
-    let result = DeviceIdentity::generate()
-        .map(|identity| identity.to_bundle())
-        .map_err(|error| error.to_string());
-    byte_array_or_throw(&mut env, result)
+    guard_jni(env, std::ptr::null_mut(), |env| {
+        let result = DeviceIdentity::generate()
+            .map(|identity| identity.to_bundle())
+            .map_err(|error| error.to_string());
+        byte_array_or_throw(env, result)
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeStartTransport<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     host_handle: jlong,
     identity_bundle: JByteArray<'local>,
@@ -198,317 +234,338 @@ pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeStartTransp
     require_auth: jboolean,
     paired_fingerprints: JByteArray<'local>,
 ) -> jlong {
-    let result = (|| -> Result<jlong, String> {
-        let identity_bundle = env
-            .convert_byte_array(&identity_bundle)
-            .map_err(|error| error.to_string())?;
-        let paired_fingerprints = env
-            .convert_byte_array(&paired_fingerprints)
-            .map_err(|error| error.to_string())?;
-        start_transport_inner(
-            host_handle,
-            &identity_bundle,
-            bind_port,
-            require_auth != JNI_FALSE,
-            &paired_fingerprints,
-        )
-    })();
-    match result {
-        Ok(handle) => handle,
-        Err(message) => {
-            throw_error(&mut env, message);
-            0
+    guard_jni(env, 0, |env| {
+        let result = (|| -> Result<jlong, String> {
+            let identity_bundle = env
+                .convert_byte_array(&identity_bundle)
+                .map_err(|error| error.to_string())?;
+            let paired_fingerprints = env
+                .convert_byte_array(&paired_fingerprints)
+                .map_err(|error| error.to_string())?;
+            start_transport_inner(
+                host_handle,
+                &identity_bundle,
+                bind_port,
+                require_auth != JNI_FALSE,
+                &paired_fingerprints,
+            )
+        })();
+        match result {
+            Ok(handle) => handle,
+            Err(message) => {
+                throw_error(env, message);
+                0
+            }
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeStopTransport<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jboolean {
-    let result = (|| -> Result<bool, String> {
-        let handle = jlong_to_u64(handle, "transport handle")?;
-        let entry = remove_transport(handle).map_err(|error| error.to_string())?;
-        let Some(entry) = entry else {
-            return Ok(false);
-        };
-        let mut server = entry
-            .server
-            .lock()
-            .map_err(|_| "transport lock is poisoned".to_owned())?;
-        server
-            .shutdown()
-            .map_err(|error| format!("transport stop failed: {error}"))?;
-        Ok(true)
-    })();
-    match result {
-        Ok(true) => bool_to_jboolean(true),
-        Ok(false) => JNI_FALSE,
-        Err(message) => {
-            throw_error(&mut env, message);
-            JNI_FALSE
+    guard_jni(env, JNI_FALSE, |env| {
+        let result = (|| -> Result<bool, String> {
+            let handle = jlong_to_u64(handle, "transport handle")?;
+            let entry = remove_transport(handle).map_err(|error| error.to_string())?;
+            let Some(entry) = entry else {
+                return Ok(false);
+            };
+            lock_and_shutdown(&entry)?;
+            Ok(true)
+        })();
+        match result {
+            Ok(true) => bool_to_jboolean(true),
+            Ok(false) => JNI_FALSE,
+            Err(message) => {
+                throw_error(env, message);
+                JNI_FALSE
+            }
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportPort<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jint {
-    match snapshot(handle) {
+    guard_jni(env, 0, |env| match snapshot(handle) {
         Ok(snapshot) => jint::from(snapshot.port),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             0
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeCreatePairingOffer<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
     advertised_host: JString<'local>,
     now_ms: jlong,
 ) -> jstring {
-    let result = (|| -> Result<String, String> {
-        let handle = jlong_to_u64(handle, "transport handle")?;
-        let now_ms = jlong_to_u64(now_ms, "now_ms")?;
-        let advertised_host: String = env
-            .get_string(&advertised_host)
+    guard_jni(env, std::ptr::null_mut(), |env| {
+        let result = (|| -> Result<String, String> {
+            let handle = jlong_to_u64(handle, "transport handle")?;
+            let now_ms = jlong_to_u64(now_ms, "now_ms")?;
+            let advertised_host: String = env
+                .get_string(&advertised_host)
+                .map_err(|error| error.to_string())?
+                .into();
+            with_transport(handle, |server| {
+                server.create_pairing_offer(&advertised_host, now_ms)
+            })
             .map_err(|error| error.to_string())?
-            .into();
-        with_transport(handle, |server| {
-            server.create_pairing_offer(&advertised_host, now_ms)
-        })
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
-    })();
-    match result {
-        Ok(code) => match env.new_string(code) {
-            Ok(value) => value.into_raw(),
-            Err(error) => {
-                throw_error(&mut env, error);
+            .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(code) => match env.new_string(code) {
+                Ok(value) => value.into_raw(),
+                Err(error) => {
+                    throw_error(env, error);
+                    std::ptr::null_mut()
+                }
+            },
+            Err(message) => {
+                throw_error(env, message);
                 std::ptr::null_mut()
             }
-        },
-        Err(message) => {
-            throw_error(&mut env, message);
-            std::ptr::null_mut()
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeCancelPairingOffer<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) {
-    let result = (|| -> Result<(), String> {
-        let handle = jlong_to_u64(handle, "transport handle")?;
-        with_transport(handle, TransportServer::cancel_pairing_offer)
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())
-    })();
-    if let Err(message) = result {
-        throw_error(&mut env, message);
-    }
+    guard_jni(env, (), |env| {
+        let result = (|| -> Result<(), String> {
+            let handle = jlong_to_u64(handle, "transport handle")?;
+            with_transport(handle, TransportServer::cancel_pairing_offer)
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())
+        })();
+        if let Err(message) = result {
+            throw_error(env, message);
+        }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativePairedFingerprints<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jbyteArray {
-    let result = (|| -> Result<Vec<u8>, String> {
-        let handle = jlong_to_u64(handle, "transport handle")?;
-        let clients = with_transport(handle, TransportServer::paired_clients)
-            .map_err(|error| error.to_string())?;
-        let mut bytes = Vec::with_capacity(clients.len() * 32);
-        for client in clients {
-            bytes.extend_from_slice(&client.fingerprint);
-        }
-        Ok(bytes)
-    })();
-    byte_array_or_throw(&mut env, result)
+    guard_jni(env, std::ptr::null_mut(), |env| {
+        let result = (|| -> Result<Vec<u8>, String> {
+            let handle = jlong_to_u64(handle, "transport handle")?;
+            let clients = with_transport(handle, TransportServer::paired_clients)
+                .map_err(|error| error.to_string())?;
+            let mut bytes = Vec::with_capacity(clients.len() * 32);
+            for client in clients {
+                bytes.extend_from_slice(&client.fingerprint);
+            }
+            Ok(bytes)
+        })();
+        byte_array_or_throw(env, result)
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportRunning<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jboolean {
-    match snapshot(handle) {
+    guard_jni(env, JNI_FALSE, |env| match snapshot(handle) {
         Ok(snapshot) => bool_to_jboolean(snapshot.running),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             JNI_FALSE
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportAuthRequired<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jboolean {
-    match snapshot(handle) {
+    guard_jni(env, JNI_FALSE, |env| match snapshot(handle) {
         Ok(snapshot) => bool_to_jboolean(snapshot.auth_required),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             JNI_FALSE
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportPairingActive<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jboolean {
-    match snapshot(handle) {
+    guard_jni(env, JNI_FALSE, |env| match snapshot(handle) {
         Ok(snapshot) => bool_to_jboolean(snapshot.pairing_active),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             JNI_FALSE
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportPairedCount<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jint {
-    match snapshot(handle) {
+    guard_jni(env, 0, |env| match snapshot(handle) {
         Ok(snapshot) => jint::try_from(snapshot.paired_clients).unwrap_or(jint::MAX),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             0
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportActiveSessions<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jint {
-    match snapshot(handle) {
+    guard_jni(env, 0, |env| match snapshot(handle) {
         Ok(snapshot) => jint::try_from(snapshot.active_sessions).unwrap_or(jint::MAX),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             0
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportTotalConnections<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jlong {
-    match snapshot(handle) {
+    guard_jni(env, 0, |env| match snapshot(handle) {
         Ok(snapshot) => jlong::try_from(snapshot.total_connections).unwrap_or(jlong::MAX),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             0
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportTotalSessions<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jlong {
-    match snapshot(handle) {
+    guard_jni(env, 0, |env| match snapshot(handle) {
         Ok(snapshot) => jlong::try_from(snapshot.total_sessions).unwrap_or(jlong::MAX),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             0
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportTotalPairings<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jlong {
-    match snapshot(handle) {
+    guard_jni(env, 0, |env| match snapshot(handle) {
         Ok(snapshot) => jlong::try_from(snapshot.total_pairings).unwrap_or(jlong::MAX),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             0
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportFailedConnections<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jlong {
-    match snapshot(handle) {
+    guard_jni(env, 0, |env| match snapshot(handle) {
         Ok(snapshot) => jlong::try_from(snapshot.failed_connections).unwrap_or(jlong::MAX),
         Err(message) => {
-            throw_error(&mut env, message);
+            throw_error(env, message);
             0
         }
-    }
+    })
 }
 
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeTransportLastError<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> jstring {
-    let result = snapshot(handle).map(|snapshot| snapshot.last_error.unwrap_or_default());
-    match result {
-        Ok(message) => match env.new_string(message) {
-            Ok(value) => value.into_raw(),
-            Err(error) => {
-                throw_error(&mut env, error);
+    guard_jni(env, std::ptr::null_mut(), |env| {
+        let result = snapshot(handle).map(|snapshot| snapshot.last_error.unwrap_or_default());
+        match result {
+            Ok(message) => match env.new_string(message) {
+                Ok(value) => value.into_raw(),
+                Err(error) => {
+                    throw_error(env, error);
+                    std::ptr::null_mut()
+                }
+            },
+            Err(message) => {
+                throw_error(env, message);
                 std::ptr::null_mut()
             }
-        },
-        Err(message) => {
-            throw_error(&mut env, message);
-            std::ptr::null_mut()
         }
-    }
+    })
 }

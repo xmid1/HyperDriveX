@@ -9,6 +9,7 @@
 > **تحديث المتابعة السادس (2026-12-20 — نظافة الأسرار، HKDF، وتحقق النقل الآمن):** أُضيف Zeroize/ZeroizeOnDrop لأنواع AUTH ومفاتيح الخزنة، وتحويل اشتقاق مفاتيح الحقب إلى RFC 5869 HKDF-SHA256، وتصفير حزم الهوية، وتحقق تطابق مفتاح `DeviceIdentity` مع الشهادة، وإخفاء حقول الاقتران مع حدّ فشل لكل IP، وتصفير بيانات `RemoteReadResult`/`VaultReadResult` في `Debug`. النتيجة المحلية: **324 اختبار Rust ناجحاً** (`hdp` 72، `encryption` 20، `control-api` 7، `secure-transport` 16) مع fmt/clippy/release؛ ثنائيات release محلية جديدة غير موقّعة وغير منشورة، ولم تُعَد اختبارات الدخان عليها. التفاصيل في **القسم 13**.
 > **تحديث المتابعة السابع (2026-12-20 — نبضات HDP وإعادة الاتصال بـ`SESSION_RESET`):** فُعّلت النبضات في عميل Windows (2 ث/10 ث)، وأُضيف `maintain()` و`ensure_ready()` وإعادة اتصال كسولة مع TLS مثبّت و`SESSION_RESET` + bootstrap تحافظ على الجلسة، وربط الخدمة بدورة الصيانة دون تعطيل حلقة الخدمة، وتوزيع أول إطار في نقل أندرويد بين `HELLO` الجديد و`SESSION_RESET` للجلسة المعلّقة. الفشل أثناء العملية الجارية يُبلَّغ بصدق دون إعادة إرسال خفية، ورفض إعادة الضبط نهائي. النتيجة المحلية: **330 اختبار Rust ناجحاً** (`android/transport` 5، `windows/connection` 5، `windows/service` 28 منها 8 runtime) مع fmt/clippy/release؛ خدمة `hyperdrive-service.exe` = 2,874,880 بايت. التفاصيل في **القسم 14**.
 > **تحديث المتابعة الثامن (2026-12-20 — تقوية Control Server):** أُضيف رفض عناوين non-loopback داخل `ControlServer::start_with_config` قبل bind، وحدّ للاتصالات المتزامنة/الخيوط (16 افتراضياً) مع رد busy وإغلاق عند التشبع، ومحدّد معدّل ثابت النافذة للتوكنات الخاطئة لكل IP/عام (5 لكل IP و32 عام لكل 60 ثانية، بحد أقصى 64 IP متتبع) مع استعادة بعد النافذة. التوكن الصحيح يُقبل دائماً ولا يُعيد ضبط النافذة، وJSON المصادقة المشوّه لا يُحسب. النتيجة المحلية: **338 اختبار Rust ناجحاً** (`windows/service` 36: وحدة 19 منها 5 control-server + `iscsi` 5 + runtime 11 + legacy 1) مع fmt/clippy/release؛ `hyperdrive-service.exe` = 2,895,872 بايت (SHA-256 `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`)، ولم تُعَد اختبارات الدخان. التفاصيل في **القسم 15**.
+> **تحديث المتابعة التاسع (2026-12-20 — تقوية نقل أندرويد وحدود JNI):** أُنشئت عمال اتصال متزامنة bounded (سقف 16) مع ربط wildcard مزدوج IPv6/IPv4، وساعات `Instant` أحادية للعروض/المضيف، وقراءات TLS/اقتران قابلة للإلغاء، وحماية `guard_jni` لكل صادرات JNI الـ34، وترتيب دورة حياة يمنع سباق الإغلاق/بدء النقل، ولينتات تعكس مساحة العمل مع `unsafe_code = "deny"` و`#[allow(unsafe_code)]` على أغلفة JNI فقط. النتيجة المحلية: **348 اختبار Rust ناجحاً** (`android/transport` 13: وحدة 3 + loopback 10؛ `android/jni` 6: وحدة 2 + host 4) مع fmt/clippy/release؛ `hyperdrive-service.exe` = 2,895,872 بايت (SHA-256 `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`)، و`hyperdrive_android.dll` المحلي 2,185,216 بايت (ليس `.so` أندرويد)، ولم تُعَد اختبارات الدخان. التفاصيل في **القسم 16**.
 
 ---
 
@@ -209,7 +210,7 @@
 | `protocol/jvm-conformance` | 28 vector (تاريخي على Linux) | فحص payloads وأعلام `PARTIAL`/`RETRANSMIT`/`URGENT` |
 | **الإجمالي** | **198 Rust على Windows + 7 JUnit + 28 JVM vector تاريخياً على Linux** | *(الرقم القديم في التوثيق السابق كان 157)* |
 
-> **ملاحظة (تحديث 2026-12-20):** الجدول أعلاه سجل تاريخي لتحديث 2026-12-18 (198 اختباراً). الأعداد الحالية بعد تحديثات iSCSI وHDP ونظافة الأسرار/HKDF وإعادة الاتصال وتقوية control server هي **338 اختباراً** موزعة في `docs/TEST_RESULTS.md` و**الأقسام 13.2 و14.2 و15.2** أدناه.
+> **ملاحظة (تحديث 2026-12-20):** الجدول أعلاه سجل تاريخي لتحديث 2026-12-18 (198 اختباراً). الأعداد الحالية بعد تحديثات iSCSI وHDP ونظافة الأسرار/HKDF وإعادة الاتصال وتقوية control server بلغت **338 اختباراً**، ثم رفعها تحديث نقل أندرويد/JNI إلى **348 اختباراً** موزعة في `docs/TEST_RESULTS.md` و**الأقسام 13.2 و14.2 و15.2 و16.2** أدناه.
 
 *(تم تشغيل `cargo test --workspace` فعلياً في تحديث المتابعة: 198 passed / 0 failed، مع fmt وclippy وبناء release وsmoke للخدمة وسطح المكتب؛ التفاصيل في `docs/TEST_RESULTS.md`.)*
 
@@ -505,3 +506,41 @@
 - **التوكن الصحيح يتجاوز المحدد:** المحاولات الصحيحة لا تُحدَّد ولا تُعيد ضبط النافذة، لذا توكن مسرّب/مقروء محلياً يظل فعّالاً؛ الحالة in-memory وتُصفَّر عند إعادة تشغيل الخدمة.
 - **العناوين المحلية تشترك في `127.0.0.1`:** حدّ «لكل IP» فعلياً حدّ لكل مضيف في نشر loopback؛ رفض التشبع/المعدل مُختبر بعملاء TCP محليين فقط، وليس مع Desktop حقيقي أو خدمة SCM أو عدة مستخدمين.
 - ما زالت بنود 13.3/14.3 الأخرى مفتوحة: فجوات أندرويد (transport أحادي الخيط/IPv4/`SystemTime`، JNI `catch_unwind`/سباقات/لينتات، دورة حياة/زر البدء/`eraseStore`/`PairingStore`/`dataExtractionRules`/release-R8)، ربط v2 بتطبيق أندرويد، عزل `KeyHierarchy`/`Vault` أو rekey، CI، اختبارات جهاز/SCM/WDK/VM، fuzzing مطوّل، والقياسات الحقيقية، والمراجعة الأمنية المستقلة.
+
+---
+
+## 16. تحديث المتابعة التاسع (2026-12-20): تقوية نقل أندرويد وحدود JNI
+
+> يُغلق هذا القسم بنود نقل أندرويد وحدود JNI المذكورة في 13.3/14.3/15.3 (التسلسل الأحادي، IPv4 فقط، `SystemTime`، غياب `catch_unwind`/معالجة السباق/اللينتات). لا يتضمن نشر أصول جديدة على GitHub Release: الثنائيات المبنية محلياً غير موقّعة وغير منشورة. كل الاختبارات الجديدة loopback على المضيف أو اختبارات وحدة Rust؛ لم يُبنَ NDK `.so` أو APK هنا، ولم تُستدعَ صادرات JNI الـ34 عبر JVM حقيقي أو جهاز.
+
+### 16.1 ما أُصلح
+- **`shared/secure-transport`:** فصل دالة الاقتران إلى `read_pairing_request` و`evaluate_pairing_request` و`write_pairing_response` مع `PairingRequestRead`، وإضافة `TlsServer::accept_cancellable` و`read_pairing_request_cancellable` (استطلاع `should_stop` كل 100ms مع مهلة إجمالية 10s وإرجاع `Interrupted` عند الإلغاء)؛ أُبقيت `accept_pairing_connection` و`read_pairing_request` بسلوكها السابق.
+- **`android/transport`:**
+  - خيوط قبول متعددة + عامل bounded لكل اتصال بسقف `MAX_CONCURRENT_CONNECTIONS = 16`؛ سجل اتصالات يتتبع نسخ `TcpStream` ومقابض العمال، حراسة RAII للمقاعد، وتنظيف العمال المنتهين.
+  - ربط wildcard مزدوج المكدس: يفضّل IPv6 (`[::]`) ثم IPv4 على المنفذ نفسه عند توفره، وإلا يرجع إلى IPv4 (`0.0.0.0`)؛ الإيقاف يوقظ المستقبلات عبر اتصال loopback ذاتي ثم يغلق التدفقات ويجمع الخيوط.
+  - `OfferClock` يحوّل الزمن الأحادي `Instant` إلى حقبة العرض المقدمة من المستدعي (`now_ms`) لانتهاء العروض ونوافذ الفشل و`paired_at_ms`، وطوابع `ServerHost` تستخدم الزمن الأحادي المنقضي منذ `started_at`؛ تغيّر ساعة الحائط لا يمدّد/يقصّر العروض.
+  - قراءة طلب الاقتران تتم خارج قفل حالة الاقتران؛ قراءة TLS/الاقتران قابلة للإلغاء؛ `session_gate` يبقي جلسة HDP نشطة واحدة فقط.
+  - أُبقيت دلالات الإطار الأول: `HELLO` جديد يبدأ جلسة `ServerHost` جديدة ويزيد `total_sessions`، و`SESSION_RESET` يُقبل فقط لجلسة `SUSPENDED` مطابقة فيستأنفها دون جلسة/معرّف جديد أو AUTH جديد؛ AUTH يُجرى عند فتح جلسة جديدة فقط، وإعادة الضبط الشاردة تُرفض.
+- **`android/jni`:**
+  - `HostEntry { host, lifecycle }` و`HostLifecycle { closed }`؛ `with_host` وبدء النقل يفحصان `closed` تحت قفل دورة الحياة؛ `nativeCloseServer` يزيل المضيف من السجل ثم يعلّم الإغلاق ويزيل نقلاته المطابقة ذرّياً تحت قفل دورة الحياة، ثم يغلق النقلات خارج القفل؛ بدء النقل يحتفظ بقفل دورة الحياة عبر البدء والإدراج ويرفض المضيف المغلق.
+  - `guard_jni`/`catch_panic`/`panic_payload_message` يغلّف كل نقاط دخول `extern "system"` الـ34 (17 جذرية + 17 نقل)؛ أي panic يتحول إلى `java/lang/IllegalStateException` برسالة `native panic: ...` مع إرجاع افتراضي آمن. أُبقيت السلوكيات العامة لـ`NativeOpenConfig`/`NativeError`/`NativeHost`.
+  - `android/jni/Cargo.toml` يعكس لينتات مساحة العمل مع `unsafe_code = "deny"` بدل `forbid` و`#[allow(unsafe_code)]` على أغلفة JNI الـ34 فقط؛ rustc 1.97.1 يرفض `#[no_mangle]` (وحتى `#[unsafe(no_mangle)]`) تحت `forbid(unsafe_code)` (تحقق باختبار مصغّر)، و`clippy` يمر.
+- **`android/transport/tests/transport.rs` و`android/jni/src/tests.rs`:** اختبارات تكامل/وحدة جديدة (أدناه). `vs/` بقي غير متتبع ولم يُلمس.
+
+### 16.2 الاختبارات والتحقق (2026-12-20)
+- `cargo fmt --all -- --check`: ناجح.
+- `cargo clippy --workspace --all-targets -- -D warnings`: ناجح.
+- `cargo test --workspace`: **348 ناجحاً، 0 فاشل، 0 متجاهل** (43 استدعاء harness: 34 ثنائي اختبار غير فارغ + 9 أهداف وحدة/اختبار فارغة، و18 مجموعة doc-test بصفر اختبارات doc؛ السجل في `$env:TEMP\opencode\test-workspace.log` بحجم 68,384 بايت و61 سطر نتيجة):
+  - `android/transport`: **13** (وحدة 3 + `transport` loopback 10؛ صافي +8) — اختبارات الوحدة: `offer_clock_maps_monotonic_elapsed_to_offer_epoch`، `offer_clock_expires_pairing_offer_by_monotonic_elapsed`، `wake_addr_targets_loopback_for_unspecified_bind_addresses`؛ اختبارات loopback الخمسة الجديدة: `stalled_tls_handshake_does_not_block_pairing_or_shutdown`، `stalled_pairing_request_does_not_block_concurrent_pairing`، `active_hdp_session_does_not_block_another_client_pairing`، `unspecified_bind_serves_ipv4_and_ipv6_pairing`، `connection_cap_rejects_cleanly_and_recovers_after_stalled_clients_close`.
+  - `android/jni`: **6** (وحدة 2 + `host` 4؛ صافي +2) — `catch_panic_formats_payloads_and_preserves_normal_values` و`close_blocks_on_lifecycle_and_removes_transports_inserted_during_race`.
+  - بقية الحزم بلا تغيير في أعدادها: `hdp` 72، `storage` 39، `iscsi` 61، `service` 36، `bridge` 19، `encryption` 20، `secure-transport` 16، `windows/transport` 11، `desktop` 11، `translator` 8، `windows-abi` 8، `control-api` 7، `cache` 7، `windows/connection` 5، `server` 5، `dpapi` 2، `hdp-io` 2.
+- `cargo build --workspace --release`: ناجح؛ `hyperdrive-service.exe` = 2,895,872 بايت، SHA-256 `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`؛ `hyperdrive-desktop.exe` = 7,499,776 بايت، SHA-256 `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130` (لم يُعَد بناؤه)؛ و`target/release/hyperdrive_android.dll` المحلي = 2,185,216 بايت، SHA-256 `10D67D0213A6CF13E1E3548DB8011AF17D7B55E1D829B08AA617F9435B768147` (cdylib لويندوز وليس `.so` أندرويد).
+- **اختبارات الدخان:** لم تُعَد على الثنائي الجديد؛ آخر اختبارات دخان (console/iSCSI/desktop) استخدمت بناء الخدمة الأقدم 2,840,576 بايت.
+- **الإصدار المنشور:** `v0.1.0-test.1` (id `489124813`، prerelease، tag `e5734c9`) أقدم من هذه التغييرات.
+
+### 16.3 ما بقي مفتوحاً
+- **لا تحقق على جهاز/JVM/NDK هنا:** 34 نقطة JNI لم تُستدعَ عبر JVM حقيقي؛ اختبارات الحماية من panic/دورة الحياة والسباق هي اختبارات وحدة Rust فقط؛ لم يُبنَ `.so` أندرويد أو APK ولم يُختبر جهاز/محاكي، ولا إعادة اتصال هاتف/شبكة حقيقية.
+- **حد الجلسة:** النقل يسمح بجلسة HDP نشطة واحدة؛ العملاء المقترنون الإضافيون ينتظرون على `session_gate` ويحتلون مقاعد الاتصال؛ العناوين المحلية تشترك في `127.0.0.1`؛ حد الاقتران ما زال يتأثر بخمسة عناوين مختلفة ويتتبع 64 عنواناً.
+- **حدود `guard_jni`:** يلتقط unwinds Rust فقط (وليس abort/UB/سوء استخدام FFI)، ويحوّل panic إلى استثناء Java؛ السجلات process-local.
+- **تطبيق أندرويد لم يُصلَح في هذه الدفعة:** ما زال يفتح مخازن v1 النصية، أحدث تعديلات Kotlin غير مترجمة هنا، `IdentityStore`/Keystore يلفّ حزمة الهوية فقط، وتبقى فجوات دورة الحياة/زر البدء/`eraseStore` (عدم تدوير UUID)/`PairingStore` (`paired_at_ms=0`)/الرجوع الصامت للتخزين الداخلي/`dataExtractionRules`/release-R8.
+- **الباقي الأوسع:** ربط format v2 بـJNI/الخادم/التطبيق مع مفاتيح حجم ملفوفة بـKeystore؛ عزل `KeyHierarchy`/`Vault` القديمين أو إضافة rekey؛ مرتكز أحادي خارجي مضاد للتراجع؛ مراجعة أمنية مستقلة لـAUTH/pairing؛ اختبارات جهاز/SCM/WDK/VM؛ fuzzing مطوّل؛ قياسات أداء حقيقية؛ وCI.

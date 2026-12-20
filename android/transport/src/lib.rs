@@ -5,31 +5,43 @@
 //! lifecycle layered over `ServerHost`. HDP AUTH is enabled with the proposed
 //! TLS-exporter binding whenever `require_auth` is set; the client must derive
 //! the same exporter value from the TLS 1.3 connection.
+//!
+//! Connections are handled by bounded per-connection workers so a stalled TLS
+//! handshake, pairing request, or active HDP session cannot stop another peer
+//! from pairing or connecting. A session gate still permits only one active HDP
+//! session at a time over the single-writer storage host. Pairing offer
+//! deadlines and host liveness clocks are based on monotonic `Instant` time.
+//! On an unspecified bind address the transport prefers a dual-stack IPv6
+//! listener and also binds IPv4 on the same port when available.
 
 #![forbid(unsafe_code)]
 
 use std::fmt;
 use std::io::{self, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use hdp::session::{ServerAuth, SessionState, AUTH_TLS_EXPORTER_LABEL};
 use hdp::MessageType;
 use hyperdrive_hdp_io::{write_frames, FrameIoError, FrameReader};
 use hyperdrive_secure_transport::{
-    accept_pairing_connection, DeviceIdentity, PairingAcceptance, PairingError, PairingOffer,
-    PairingServer, ServerStream, TlsError, TlsServer,
+    evaluate_pairing_request, read_pairing_request_cancellable, write_pairing_response,
+    DeviceIdentity, PairingAcceptance, PairingError, PairingOffer, PairingServer, ServerStream,
+    TlsError, TlsServer,
 };
 use hyperdrive_server::{HostError, ServerHost};
 use subtle::ConstantTimeEq;
 
-const ACCEPT_IDLE_SLEEP: Duration = Duration::from_millis(20);
+/// Maximum number of accepted TCP connections handled concurrently.
+pub const MAX_CONCURRENT_CONNECTIONS: u32 = 16;
 const SESSION_READ_TIMEOUT: Duration = Duration::from_millis(200);
 const SESSION_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(20);
+const WAKE_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// A computer identity retained in the server pin set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +76,7 @@ pub struct TransportSnapshot {
     pub auth_required: bool,
     pub paired_clients: usize,
     pub pairing_active: bool,
+    pub active_connections: u32,
     pub active_sessions: u32,
     pub total_connections: u64,
     pub total_sessions: u64,
@@ -147,11 +160,66 @@ impl From<FrameIoError> for TransportError {
     }
 }
 
+/// Maps monotonic elapsed time onto the caller-supplied epoch used by pairing
+/// offers. Wall-clock changes after an offer is registered cannot shorten or
+/// extend its lifetime.
+#[derive(Clone, Copy, Debug)]
+struct OfferClock {
+    epoch_ms: u64,
+    started_at: Instant,
+}
+
+impl OfferClock {
+    fn new(epoch_ms: u64) -> Self {
+        Self {
+            epoch_ms,
+            started_at: Instant::now(),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.now_at(Instant::now())
+    }
+
+    fn now_at(&self, now: Instant) -> u64 {
+        let elapsed = now.saturating_duration_since(self.started_at);
+        self.epoch_ms.saturating_add(duration_ms(elapsed))
+    }
+}
+
 #[derive(Debug)]
 struct PairingState {
     paired: Vec<PairedClient>,
     server: PairingServer,
     active_offer_until_ms: Option<u64>,
+    clock: OfferClock,
+}
+
+impl PairingState {
+    fn new(paired: Vec<PairedClient>) -> Self {
+        Self {
+            paired,
+            server: PairingServer::new(),
+            active_offer_until_ms: None,
+            clock: OfferClock::new(0),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    fn pairing_active(&self, now_ms: u64) -> bool {
+        self.active_offer_until_ms
+            .is_some_and(|until| now_ms <= until)
+            && self.server.has_active_offer(now_ms)
+    }
+}
+
+#[derive(Debug, Default)]
+struct ConnectionRegistry {
+    streams: std::collections::HashMap<u64, TcpStream>,
+    workers: std::collections::HashMap<u64, JoinHandle<()>>,
 }
 
 #[derive(Debug)]
@@ -160,9 +228,15 @@ struct Shared {
     host: Arc<Mutex<ServerHost>>,
     require_auth: bool,
     port: u16,
+    listener_addrs: Vec<SocketAddr>,
+    started_at: Instant,
     stop: AtomicBool,
     running: AtomicBool,
     pairing: Mutex<PairingState>,
+    session_gate: Mutex<()>,
+    active_connections: AtomicU32,
+    next_connection_id: AtomicU64,
+    connections: Mutex<ConnectionRegistry>,
     active_sessions: AtomicU32,
     total_connections: AtomicU64,
     total_sessions: AtomicU64,
@@ -171,37 +245,55 @@ struct Shared {
     last_error: Mutex<Option<String>>,
 }
 
-/// Running listener and its accept/session thread.
+impl Shared {
+    fn host_now_ms(&self) -> u64 {
+        duration_ms(self.started_at.elapsed())
+    }
+}
+
+#[derive(Debug)]
+struct BoundListeners {
+    listeners: Vec<TcpListener>,
+    addrs: Vec<SocketAddr>,
+    port: u16,
+}
+
+/// Running listener and its accept/connection threads.
 #[derive(Debug)]
 pub struct TransportServer {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    accept_threads: Vec<JoinHandle<()>>,
 }
 
 impl TransportServer {
-    /// Binds the listener and starts accepting connections on a background
-    /// thread. Only one paired HDP session is served at a time to preserve the
-    /// single-writer storage policy.
+    /// Binds the listener and starts accepting connections on background
+    /// threads. Only one paired HDP session is served at a time to preserve the
+    /// single-writer storage policy, while TLS handshakes and pairing remain
+    /// concurrent within the connection cap.
     pub fn start(
         identity: DeviceIdentity,
         host: Arc<Mutex<ServerHost>>,
         config: TransportConfig,
     ) -> Result<Self, TransportError> {
-        let listener = TcpListener::bind(config.bind_addr)?;
-        listener.set_nonblocking(true)?;
-        let port = listener.local_addr()?.port();
+        let BoundListeners {
+            listeners,
+            addrs: listener_addrs,
+            port,
+        } = bind_listeners(config.bind_addr)?;
         let shared = Arc::new(Shared {
             identity: Arc::new(identity),
             host,
             require_auth: config.require_auth,
             port,
+            listener_addrs,
+            started_at: Instant::now(),
             stop: AtomicBool::new(false),
             running: AtomicBool::new(true),
-            pairing: Mutex::new(PairingState {
-                paired: config.paired_clients,
-                server: PairingServer::new(),
-                active_offer_until_ms: None,
-            }),
+            pairing: Mutex::new(PairingState::new(config.paired_clients)),
+            session_gate: Mutex::new(()),
+            active_connections: AtomicU32::new(0),
+            next_connection_id: AtomicU64::new(1),
+            connections: Mutex::new(ConnectionRegistry::default()),
             active_sessions: AtomicU32::new(0),
             total_connections: AtomicU64::new(0),
             total_sessions: AtomicU64::new(0),
@@ -209,13 +301,28 @@ impl TransportServer {
             failed_connections: AtomicU64::new(0),
             last_error: Mutex::new(None),
         });
-        let thread_shared = Arc::clone(&shared);
-        let thread = thread::Builder::new()
-            .name("hyperdrive-transport".to_owned())
-            .spawn(move || accept_loop(listener, thread_shared))?;
+        let mut accept_threads = Vec::with_capacity(listeners.len());
+        for (index, listener) in listeners.into_iter().enumerate() {
+            let thread_shared = Arc::clone(&shared);
+            let spawned = thread::Builder::new()
+                .name(format!("hyperdrive-transport-{index}"))
+                .spawn(move || accept_loop(listener, thread_shared));
+            match spawned {
+                Ok(handle) => accept_threads.push(handle),
+                Err(error) => {
+                    shared.stop.store(true, Ordering::Release);
+                    wake_acceptors(&shared);
+                    for handle in accept_threads.drain(..) {
+                        let _ = handle.join();
+                    }
+                    shared.running.store(false, Ordering::Release);
+                    return Err(error.into());
+                }
+            }
+        }
         Ok(Self {
             shared,
-            thread: Some(thread),
+            accept_threads,
         })
     }
 
@@ -240,6 +347,7 @@ impl TransportServer {
             .pairing
             .lock()
             .map_err(|_| TransportError::LockPoisoned)?;
+        state.clock = OfferClock::new(now_ms);
         state.server.register_offer(&offer);
         state.active_offer_until_ms = Some(expires_at_ms);
         Ok(encoded)
@@ -267,19 +375,13 @@ impl TransportServer {
 
     #[must_use]
     pub fn snapshot(&self) -> TransportSnapshot {
-        let now = unix_ms();
         let (paired_clients, pairing_active) = self
             .shared
             .pairing
             .lock()
             .map(|state| {
-                (
-                    state.paired.len(),
-                    state.server.has_active_offer(now)
-                        && state
-                            .active_offer_until_ms
-                            .is_some_and(|until| now <= until),
-                )
+                let now_ms = state.now_ms();
+                (state.paired.len(), state.pairing_active(now_ms))
             })
             .unwrap_or((0, false));
         let last_error = self
@@ -294,6 +396,7 @@ impl TransportServer {
             auth_required: self.shared.require_auth,
             paired_clients,
             pairing_active,
+            active_connections: self.shared.active_connections.load(Ordering::Acquire),
             active_sessions: self.shared.active_sessions.load(Ordering::Acquire),
             total_connections: self.shared.total_connections.load(Ordering::Acquire),
             total_sessions: self.shared.total_sessions.load(Ordering::Acquire),
@@ -305,14 +408,23 @@ impl TransportServer {
 
     pub fn shutdown(&mut self) -> Result<(), TransportError> {
         self.shared.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            if thread.join().is_err() {
-                self.shared.running.store(false, Ordering::Release);
-                return Err(TransportError::ThreadPanicked);
+        wake_acceptors(&self.shared);
+        let mut panicked = false;
+        for handle in self.accept_threads.drain(..) {
+            if handle.join().is_err() {
+                panicked = true;
             }
         }
+        shutdown_connections(&self.shared);
+        if join_workers(&self.shared) {
+            panicked = true;
+        }
         self.shared.running.store(false, Ordering::Release);
-        Ok(())
+        if panicked {
+            Err(TransportError::ThreadPanicked)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -322,41 +434,257 @@ impl Drop for TransportServer {
     }
 }
 
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn bind_listeners(bind_addr: SocketAddr) -> io::Result<BoundListeners> {
+    if bind_addr.ip().is_unspecified() {
+        return bind_wildcard(bind_addr.port());
+    }
+    let listener = TcpListener::bind(bind_addr)?;
+    let local = listener.local_addr()?;
+    Ok(BoundListeners {
+        port: local.port(),
+        addrs: vec![local],
+        listeners: vec![listener],
+    })
+}
+
+fn bind_wildcard(requested_port: u16) -> io::Result<BoundListeners> {
+    let v6_addr = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), requested_port);
+    let Ok(v6_listener) = TcpListener::bind(v6_addr) else {
+        let v4_listener = TcpListener::bind(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            requested_port,
+        ))?;
+        let local = v4_listener.local_addr()?;
+        return Ok(BoundListeners {
+            port: local.port(),
+            addrs: vec![local],
+            listeners: vec![v4_listener],
+        });
+    };
+    let v6_local = v6_listener.local_addr()?;
+    let port = v6_local.port();
+    let mut listeners = vec![v6_listener];
+    let mut addrs = vec![v6_local];
+    if let Ok(v4_listener) =
+        TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))
+    {
+        if let Ok(v4_local) = v4_listener.local_addr() {
+            addrs.push(v4_local);
+            listeners.push(v4_listener);
+        }
+    }
+    Ok(BoundListeners {
+        listeners,
+        addrs,
+        port,
+    })
+}
+
+fn wake_addr(listener_addr: SocketAddr) -> SocketAddr {
+    let ip = match listener_addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        other => other,
+    };
+    SocketAddr::new(ip, listener_addr.port())
+}
+
+fn wake_listener(listener_addr: SocketAddr) {
+    let target = wake_addr(listener_addr);
+    let _ = TcpStream::connect_timeout(&target, WAKE_CONNECT_TIMEOUT);
+}
+
+fn wake_acceptors(shared: &Shared) {
+    for addr in &shared.listener_addrs {
+        wake_listener(*addr);
+    }
+}
+
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     while !shared.stop.load(Ordering::Acquire) {
+        prune_finished_workers(&shared);
         match listener.accept() {
-            Ok((stream, _peer)) => {
+            Ok((stream, peer)) => {
+                if shared.stop.load(Ordering::Acquire) {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    break;
+                }
                 shared.total_connections.fetch_add(1, Ordering::AcqRel);
-                // On Windows, sockets accepted from a non-blocking listener
-                // inherit non-blocking mode. Session and pairing handlers use
-                // blocking I/O with explicit timeouts.
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
-                if let Err(error) = handle_connection(stream, &shared) {
-                    record_error(&shared, error.to_string());
+                if !reserve_connection_slot(&shared) {
+                    shared.failed_connections.fetch_add(1, Ordering::AcqRel);
+                    record_error(
+                        &shared,
+                        "connection limit reached; rejecting connection".to_owned(),
+                    );
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
                 }
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(ACCEPT_IDLE_SLEEP);
+                let connection_id = shared.next_connection_id.fetch_add(1, Ordering::Relaxed);
+                let watcher = match stream.try_clone() {
+                    Ok(watcher) => watcher,
+                    Err(error) => {
+                        release_connection_slot(&shared);
+                        shared.failed_connections.fetch_add(1, Ordering::AcqRel);
+                        record_error(&shared, format!("connection setup failed: {error}"));
+                        let _ = stream.shutdown(Shutdown::Both);
+                        continue;
+                    }
+                };
+                let registered = match shared.connections.lock() {
+                    Ok(mut connections) => {
+                        connections.streams.insert(connection_id, watcher);
+                        true
+                    }
+                    Err(_) => false,
+                };
+                if !registered {
+                    release_connection_slot(&shared);
+                    shared.failed_connections.fetch_add(1, Ordering::AcqRel);
+                    record_error(&shared, "connection registry lock is poisoned".to_owned());
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                }
+                let worker_shared = Arc::clone(&shared);
+                let spawned = thread::Builder::new()
+                    .name(format!("hyperdrive-conn-{connection_id}"))
+                    .spawn(move || run_connection(stream, peer, worker_shared, connection_id));
+                match spawned {
+                    Ok(worker) => {
+                        let stored = match shared.connections.lock() {
+                            Ok(mut connections) => {
+                                connections.workers.insert(connection_id, worker);
+                                Ok(())
+                            }
+                            Err(_) => Err(worker),
+                        };
+                        if let Err(worker) = stored {
+                            record_error(
+                                &shared,
+                                "connection registry lock is poisoned".to_owned(),
+                            );
+                            let _ = worker.join();
+                        }
+                    }
+                    Err(error) => {
+                        if let Ok(mut connections) = shared.connections.lock() {
+                            connections.streams.remove(&connection_id);
+                        }
+                        release_connection_slot(&shared);
+                        shared.failed_connections.fetch_add(1, Ordering::AcqRel);
+                        record_error(&shared, format!("connection worker spawn failed: {error}"));
+                    }
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => {
+                if shared.stop.load(Ordering::Acquire) {
+                    break;
+                }
                 record_error(&shared, format!("accept failed: {error}"));
-                thread::sleep(ACCEPT_IDLE_SLEEP);
+                thread::sleep(ACCEPT_ERROR_BACKOFF);
             }
         }
     }
-    shared.running.store(false, Ordering::Release);
 }
 
-fn handle_connection(stream: TcpStream, shared: &Arc<Shared>) -> Result<(), TransportError> {
-    let now = unix_ms();
+fn reserve_connection_slot(shared: &Shared) -> bool {
+    let mut current = shared.active_connections.load(Ordering::Acquire);
+    loop {
+        if current >= MAX_CONCURRENT_CONNECTIONS {
+            return false;
+        }
+        match shared.active_connections.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+fn release_connection_slot(shared: &Shared) {
+    shared.active_connections.fetch_sub(1, Ordering::AcqRel);
+}
+
+fn prune_finished_workers(shared: &Shared) {
+    let finished: Vec<JoinHandle<()>> = match shared.connections.lock() {
+        Ok(mut connections) => {
+            let mut ready = Vec::new();
+            for (id, handle) in &connections.workers {
+                if handle.is_finished() {
+                    ready.push(*id);
+                }
+            }
+            ready
+                .into_iter()
+                .filter_map(|id| connections.workers.remove(&id))
+                .collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    for worker in finished {
+        if worker.join().is_err() {
+            record_error(shared, "connection worker panicked".to_owned());
+        }
+    }
+}
+
+fn shutdown_connections(shared: &Shared) {
+    if let Ok(connections) = shared.connections.lock() {
+        for stream in connections.streams.values() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn join_workers(shared: &Shared) -> bool {
+    let workers: Vec<JoinHandle<()>> = match shared.connections.lock() {
+        Ok(mut connections) => connections
+            .workers
+            .drain()
+            .map(|(_, handle)| handle)
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let mut panicked = false;
+    for worker in workers {
+        if worker.join().is_err() {
+            panicked = true;
+        }
+    }
+    panicked
+}
+
+fn run_connection(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>, connection_id: u64) {
+    let _guard = ConnectionGuard::new(Arc::clone(&shared), connection_id);
+    if let Err(error) = handle_connection(stream, peer, &shared) {
+        if !shared.stop.load(Ordering::Acquire) {
+            record_error(&shared, error.to_string());
+        }
+    }
+}
+
+fn handle_connection(
+    stream: TcpStream,
+    peer: SocketAddr,
+    shared: &Arc<Shared>,
+) -> Result<(), TransportError> {
     let (paired, pairing_active) = {
         let state = shared
             .pairing
             .lock()
             .map_err(|_| TransportError::LockPoisoned)?;
-        (state.paired.clone(), state.server.has_active_offer(now))
+        let now_ms = state.now_ms();
+        (state.paired.clone(), state.pairing_active(now_ms))
     };
     let tls_server = if pairing_active {
         TlsServer::new_pairing(&shared.identity)?
@@ -371,17 +699,21 @@ fn handle_connection(stream: TcpStream, shared: &Arc<Shared>) -> Result<(), Tran
         let pins: Vec<[u8; 32]> = paired.iter().map(|client| client.fingerprint).collect();
         TlsServer::new_pinned_many(&shared.identity, &pins)?
     };
-    let mut stream = match tls_server.accept(stream) {
-        Ok(stream) => stream,
-        Err(error) => {
-            shared.failed_connections.fetch_add(1, Ordering::AcqRel);
-            return Err(error.into());
-        }
-    };
-    if find_paired(&paired, stream.peer_fingerprint()).is_some() {
+    let mut stream =
+        match tls_server.accept_cancellable(stream, || shared.stop.load(Ordering::Acquire)) {
+            Ok(stream) => stream,
+            Err(error) => {
+                if !shared.stop.load(Ordering::Acquire) {
+                    shared.failed_connections.fetch_add(1, Ordering::AcqRel);
+                }
+                return Err(error.into());
+            }
+        };
+    let peer_fingerprint = *stream.peer_fingerprint();
+    if find_paired(&paired, &peer_fingerprint).is_some() {
         serve_hdp_session(&mut stream, shared)
     } else if pairing_active {
-        handle_pairing(&mut stream, shared)
+        handle_pairing(&mut stream, peer, shared)
     } else {
         shared.failed_connections.fetch_add(1, Ordering::AcqRel);
         record_error(shared, "unpaired client certificate rejected".to_owned());
@@ -389,31 +721,56 @@ fn handle_connection(stream: TcpStream, shared: &Arc<Shared>) -> Result<(), Tran
     }
 }
 
-fn handle_pairing(stream: &mut ServerStream, shared: &Arc<Shared>) -> Result<(), TransportError> {
-    let now = unix_ms();
-    let mut state = shared
-        .pairing
-        .lock()
-        .map_err(|_| TransportError::LockPoisoned)?;
-    match accept_pairing_connection(stream, &mut state.server, now)? {
-        PairingAcceptance::Accepted(device) => {
-            if find_paired(&state.paired, &device.computer_fingerprint).is_none() {
-                state.paired.push(PairedClient {
-                    fingerprint: device.computer_fingerprint,
-                    paired_at_ms: device.paired_at_ms,
-                });
+fn handle_pairing(
+    stream: &mut ServerStream,
+    peer: SocketAddr,
+    shared: &Arc<Shared>,
+) -> Result<(), TransportError> {
+    // Read the request outside the pairing lock so a stalled peer cannot block
+    // another pairing attempt or status snapshot.
+    let request = read_pairing_request_cancellable(stream, || shared.stop.load(Ordering::Acquire))?;
+    let peer_fingerprint = *stream.peer_fingerprint();
+    let acceptance = {
+        let mut state = shared
+            .pairing
+            .lock()
+            .map_err(|_| TransportError::LockPoisoned)?;
+        let now_ms = state.now_ms();
+        let acceptance = evaluate_pairing_request(
+            &mut state.server,
+            peer.ip(),
+            peer_fingerprint,
+            now_ms,
+            request,
+        );
+        match &acceptance {
+            PairingAcceptance::Accepted(device) => {
+                if find_paired(&state.paired, &device.computer_fingerprint).is_none() {
+                    state.paired.push(PairedClient {
+                        fingerprint: device.computer_fingerprint,
+                        paired_at_ms: device.paired_at_ms,
+                    });
+                }
+                state.active_offer_until_ms = None;
             }
-            state.active_offer_until_ms = None;
+            PairingAcceptance::Rejected(_) => {
+                if !state.server.has_active_offer(now_ms) {
+                    state.active_offer_until_ms = None;
+                }
+            }
+        }
+        acceptance
+    };
+    match &acceptance {
+        PairingAcceptance::Accepted(_) => {
             shared.total_pairings.fetch_add(1, Ordering::AcqRel);
         }
         PairingAcceptance::Rejected(status) => {
             shared.failed_connections.fetch_add(1, Ordering::AcqRel);
-            if !state.server.has_active_offer(now) {
-                state.active_offer_until_ms = None;
-            }
             record_error(shared, format!("pairing rejected: {status:?}"));
         }
     }
+    write_pairing_response(stream, &acceptance)?;
     Ok(())
 }
 
@@ -421,11 +778,18 @@ fn serve_hdp_session(
     stream: &mut ServerStream,
     shared: &Arc<Shared>,
 ) -> Result<(), TransportError> {
+    let _session_gate = shared
+        .session_gate
+        .lock()
+        .map_err(|_| TransportError::LockPoisoned)?;
+    if shared.stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let _guard = ActiveSessionGuard::enter(shared);
     let result = run_hdp_session(stream, shared);
     if let Ok(mut host) = shared.host.lock() {
         if !host.state().is_terminal() {
-            let _ = host.on_transport_lost(unix_ms());
+            let _ = host.on_transport_lost(shared.host_now_ms());
         }
     }
     result
@@ -523,7 +887,7 @@ fn run_hdp_session(stream: &mut ServerStream, shared: &Arc<Shared>) -> Result<()
                             .host
                             .lock()
                             .map_err(|_| TransportError::LockPoisoned)?;
-                        let output = host.poll(unix_ms())?;
+                        let output = host.poll(shared.host_now_ms())?;
                         (output, host.state())
                     };
                     if !output.frames.is_empty() {
@@ -546,7 +910,7 @@ fn run_hdp_session(stream: &mut ServerStream, shared: &Arc<Shared>) -> Result<()
                 .host
                 .lock()
                 .map_err(|_| TransportError::LockPoisoned)?;
-            match host.on_frame(frame, unix_ms()) {
+            match host.on_frame(frame, shared.host_now_ms()) {
                 Ok(output) => {
                     let state = host.state();
                     (output, state)
@@ -627,11 +991,28 @@ fn random_nonzero_u64() -> Result<u64, TransportError> {
     }
 }
 
-fn unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
+#[derive(Debug)]
+struct ConnectionGuard {
+    shared: Arc<Shared>,
+    connection_id: u64,
+}
+
+impl ConnectionGuard {
+    fn new(shared: Arc<Shared>, connection_id: u64) -> Self {
+        Self {
+            shared,
+            connection_id,
+        }
+    }
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut connections) = self.shared.connections.lock() {
+            connections.streams.remove(&self.connection_id);
+        }
+        release_connection_slot(&self.shared);
+    }
 }
 
 struct ActiveSessionGuard {
@@ -650,5 +1031,73 @@ impl ActiveSessionGuard {
 impl Drop for ActiveSessionGuard {
     fn drop(&mut self) {
         self.shared.active_sessions.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    use hyperdrive_secure_transport::PAIRING_TTL_MS;
+
+    use super::*;
+
+    #[test]
+    fn offer_clock_maps_monotonic_elapsed_to_offer_epoch() {
+        let base = Instant::now();
+        let clock = OfferClock {
+            epoch_ms: 1_700_000_000_000,
+            started_at: base,
+        };
+        assert_eq!(clock.now_at(base), 1_700_000_000_000);
+        assert_eq!(
+            clock.now_at(base + Duration::from_millis(1234)),
+            1_700_000_001_234
+        );
+        let saturated = OfferClock {
+            epoch_ms: u64::MAX - 1,
+            started_at: base,
+        };
+        assert_eq!(saturated.now_at(base + Duration::from_millis(10)), u64::MAX);
+    }
+
+    #[test]
+    fn offer_clock_expires_pairing_offer_by_monotonic_elapsed() {
+        let anchor_ms = 2_000_000_u64;
+        let offer = PairingOffer::new("127.0.0.1:9", [0x44; 32], anchor_ms).expect("offer");
+        let expires_at_ms = offer.expires_at_ms();
+        let base = Instant::now();
+        let clock = OfferClock {
+            epoch_ms: anchor_ms,
+            started_at: base,
+        };
+        let mut server = PairingServer::new();
+        server.register_offer(&offer);
+        let before = clock.now_at(base + Duration::from_millis(PAIRING_TTL_MS - 1));
+        assert!(server.has_active_offer(before));
+        let after = clock.now_at(base + Duration::from_millis(PAIRING_TTL_MS + 1));
+        assert_eq!(after, expires_at_ms + 1);
+        assert!(!server.has_active_offer(after));
+        let result = server.accept(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            offer.token(),
+            [0x55; 32],
+            after,
+        );
+        assert!(matches!(result, Err(PairingError::Expired)));
+    }
+
+    #[test]
+    fn wake_addr_targets_loopback_for_unspecified_bind_addresses() {
+        assert_eq!(
+            wake_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 4000)),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4000)
+        );
+        assert_eq!(
+            wake_addr(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 4001)),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 4001)
+        );
+        let explicit = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 4002);
+        assert_eq!(wake_addr(explicit), explicit);
     }
 }
