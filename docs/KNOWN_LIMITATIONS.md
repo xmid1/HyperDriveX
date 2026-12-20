@@ -211,9 +211,16 @@ exists.
   `TargetPlatformVersion_CO`: PowerShell 5.1 stripped the trailing backslash
   from the passed `WDKContentRoot`, so `WindowsDriver.Default.props` was
   skipped. The script now passes a doubled trailing backslash (verified only
-  with a local PowerShell 5.1 + MSBuild argument probe, not a full build), and
-  the corrected script has not been rerun on the VM. There is still no real
-  WDK-linked `.sys`, no Inf2Cat `.cat`, and no install/test evidence.
+  with a local PowerShell 5.1 + MSBuild argument probe, not a full build). A
+  third VM run after `d916fab` imported the WDK props but failed in
+  `ValidateDriverProperties` claiming no WDK for target version `10.0.26100.0`,
+  because the project's shorthand `WindowsTargetPlatformVersion=10.0` made the
+  `MatchingWdkPresent` header check look under `Include\10.0\km\` before VS
+  expanded the version. The stale property was removed from
+  `HyperDriveVmd.vcxproj` so the WDK resolves the full installed SDK/WDK pair
+  (ordering verified only with local MSBuild probes of the official WDK props),
+  and the corrected project has not been rerun on the VM. There is still no
+  real WDK-linked `.sys`, no Inf2Cat `.cat`, and no install/test evidence.
 - **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage

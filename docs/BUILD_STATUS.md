@@ -568,7 +568,16 @@ Unverified (must not be claimed as verified on this host):
   parser checks and an MSBuild argument probe (no local WDK toolset). The
   corrected script has not been rerun on the VM yet, so no
   `.sys`/`.inf`/`.cat` exists and the driver build remains unverified (details
-  in `TEST_RESULTS.md` section 10.1).
+  in `TEST_RESULTS.md` section 10.1). A third VM run (after `d916fab`) passed
+  the props import but failed in `ValidateDriverProperties` with "A WDK
+  corresponding to target version '10.0.26100.0' was not found" because the
+  project's shorthand `WindowsTargetPlatformVersion=10.0` made the WDK
+  `MatchingWdkPresent` check look for `Include\10.0\km\ntddk.h` before VS
+  expanded the version to `10.0.26100.0`. The stale property was removed from
+  `HyperDriveVmd.vcxproj` so the WDK resolves the full installed SDK/WDK pair
+  (local MSBuild probes of the ordering only). The corrected project has not
+  been rebuilt on the VM yet; still no driver artifacts, signing, install, or
+  runtime evidence (`TEST_RESULTS.md` section 10.2).
 
 ## 5. Remaining high-priority work
 

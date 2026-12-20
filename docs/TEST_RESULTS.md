@@ -964,3 +964,42 @@ WDK build. Secure Boot remains enabled, test signing is not enabled, and no
 driver has been signed, installed, or run. This section will be updated with
 the full build output, artifact sizes, SHA-256 hashes, and
 `dumpbin /imports` results after the rerun.
+
+### 10.2 Third VM build attempt and WindowsTargetPlatformVersion fix (2026-12-20)
+
+After pulling `d916fab`, the VM reran the same command. The
+`WindowsDriver.Default.props` import now succeeded (no `MSB4086`), and the
+build failed later in `ValidateDriverProperties`:
+
+```text
+C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\WindowsDriver.common.targets(259,5): error : A WDK corresponding to target version '10.0.26100.0' was not found. Please install this WDK version before building. [C:\HyperDriveX\driver\HyperDriveVmd.vcxproj]
+```
+
+Root cause: `driver/HyperDriveVmd.vcxproj` set the shorthand
+`<WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>`. In the
+imported WDK `WindowsDriver.Default.props`, that value is copied to
+`TargetPlatformVersion` (`10.0`) before `MatchingWdkPresent` is evaluated via
+`Exists('$(WDKContentRoot)\Include\$(TargetPlatformVersion)\km\ntddk.h')`,
+which checks the nonexistent `Include\10.0\km\ntddk.h` and leaves
+`MatchingWdkPresent` empty. Later, `Microsoft.Cpp.WindowsSDK.props` expands
+`WindowsTargetPlatformVersion=10.0` into the latest installed SDK version
+(`10.0.26100.0`) for `TargetPlatformVersion`, so the error names
+`10.0.26100.0` even though the WDK is installed. Local MSBuild probes with the
+extracted official WDK `10.0.26100.0` props reproduced the ordering:
+
+- With `WindowsTargetPlatformVersion=10.0`, `TargetPlatformVersion` was `10.0`
+  and `MatchingWdkPresent` was empty at the check, then became `10.0.26100.0`
+  after the VC WindowsSDK normalization.
+- With `WindowsTargetPlatformVersion` unset, WDK `Default.props` selected the
+  full installed SDK version (`10.0.22621.0` on this host) and set
+  `MatchingWdkPresent` to true when a temporary probe header was present at
+  that path.
+
+Microsoft's WDK sample `.vcxproj` files omit `WindowsTargetPlatformVersion`.
+The stale `10.0` setting was removed from `driver/HyperDriveVmd.vcxproj`
+(Globals) so WDK `Default.props` resolves the full installed SDK/WDK pair
+before its matching checks. The VM has not yet rerun the build with this fix,
+so no `.sys`, `.inf`, or `.cat` artifact exists yet; Secure Boot remains
+enabled, test signing is not enabled, and no driver has been signed,
+installed, or run. The next rerun output will be recorded here with artifact
+sizes, SHA-256 hashes, and `dumpbin /imports`.

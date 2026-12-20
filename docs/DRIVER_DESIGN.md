@@ -362,7 +362,9 @@ tests exercise its telemetry path. It has never exchanged an IOCTL with a real
   `%12%\HyperDriveVmd.sys`). Service name and binary are `HyperDriveVmd`,
   `ServiceType=1`, `StartType=3`, `ErrorControl=1`, `LoadOrderGroup=SCSI
   Miniport`, `PnpInterface "5"=1`.
-- `HyperDriveVmd.vcxproj`: `WindowsTargetPlatformVersion=10.0`,
+- `HyperDriveVmd.vcxproj`: `WindowsTargetPlatformVersion` is intentionally left
+  unset so the WDK resolves the latest installed SDK/WDK pair (setting the
+  literal `10.0` breaks the WDK `MatchingWdkPresent` check),
   `WindowsKernelModeDriver10.0`, `ConfigurationType=Driver`, `DriverType=WDM`,
   `TargetVersion=Windows10`, `SignMode=Off`, `EnableInf2cat=true`,
   `Inf2CatUseLocalTime=true`, output `..\artifacts\driver\$(Configuration)\$(Platform)\`,

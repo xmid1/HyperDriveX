@@ -23,7 +23,11 @@
     <Keyword>Win32Proj</Keyword>
     <RootNamespace>HyperDriveVmd</RootNamespace>
     <ProjectName>HyperDriveVmd</ProjectName>
-    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <!-- WindowsTargetPlatformVersion is intentionally unset: WDK Default.props
+         resolves it to the latest installed SDK (capped by the WDK) before it
+         checks Include\<version>\km\ntddk.h. Setting the literal "10.0" makes
+         that check look for Include\10.0\km\ntddk.h and fail even when the
+         matching WDK is installed. -->
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
