@@ -1094,3 +1094,72 @@ SHA-256 hashes, or `dumpbin /imports` output have been captured. Secure Boot
 remains enabled, test signing is not enabled, and no driver has been signed,
 installed, or run. The next VM rerun output will be recorded here with full
 artifact hashes and import-table inspection.
+
+### 10.4 Fifth VM build attempt: clean unsigned package build (2026-12-20)
+
+After pulling `90d749d`, the VM ran
+`.\driver\build-driver.ps1 -Configuration Release -Platform x64`. The script
+selected
+`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\amd64\MSBuild.exe`,
+found `storport.h` under `Include\10.0.26100.0\km`, found `storport.lib`, the
+WDK build folder `10.0.26100.0`, and the `WindowsKernelModeDriver10.0`
+toolset. The script exited 0 and reported:
+
+```text
+==> Building HyperDriveVmd (Release|x64)
+
+  Building 'HyperDriveVmd' with toolset 'WindowsKernelModeDriver10.0' and the 'Desktop' target platform.
+  Stamping C:\HyperDriveX\driver\..\artifacts\obj\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.inf
+  driver.c
+  scsi.c
+  service.c
+  Generating Code...
+  HyperDriveVmd.vcxproj -> C:\HyperDriveX\artifacts\driver\Release\x64\HyperDriveVmd.sys
+  ........................
+  Signability test complete.
+
+  Errors:
+  None
+
+  Warnings:
+  None
+
+  Catalog generation complete.
+  C:\HyperDriveX\artifacts\driver\Release\x64\HyperDriveVmd\hyperdrivevmd.cat
+  Set catalog attribute.
+  WdkVersion: 10.0.26100.0
+  Set catalog attribute.
+  WdkAssemblyVersion: 10.0.26100.6584
+
+==> Checking driver package artifacts
+
+==> Build complete (UNSIGNED package)
+Package directory: C:\HyperDriveX\artifacts\driver\Release\x64\HyperDriveVmd
+  HyperDriveVmd.sys           22528 bytes  SHA256 077425E07B53D39548BC6A92541C50689CA07B84FE0B262E969DC7DD1D88FEE2
+  HyperDriveVmd.inf            2413 bytes  SHA256 FCA49D89859275169A1BAD6C9CE8B35816F63D6086E6E336D657DD542CA3B494
+  HyperDriveVmd.cat            1322 bytes  SHA256 0B5460D27A33261A40A370A383C7C1F43BB1394AD8DCFA5FAAE8689FC19AA952
+```
+
+The MSBuild log did not contain `INF verification exception`, so the amd64
+MSBuild loader and INF verification completed without the previous
+`x86\InfVerif.dll` error. Compiled/linked artifacts are recorded as:
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `HyperDriveVmd.sys` | 22528 | `077425E07B53D39548BC6A92541C50689CA07B84FE0B262E969DC7DD1D88FEE2` |
+| `HyperDriveVmd.inf` | 2413 | `FCA49D89859275169A1BAD6C9CE8B35816F63D6086E6E336D657DD542CA3B494` |
+| `HyperDriveVmd.cat` | 1322 | `0B5460D27A33261A40A370A383C7C1F43BB1394AD8DCFA5FAAE8689FC19AA952` |
+
+The preflight toolset probe in `90d749d` printed the ARM64 toolset directory
+because it selected the first recursive `WindowsKernelModeDriver10.0` match;
+MSBuild still built the x64 project using the x64 platform toolset import. A
+local follow-up to `build-driver.ps1` now prefers
+`Platforms\<Platform>\PlatformToolsets\WindowsKernelModeDriver10.0` for the
+preflight output (syntax/dry-run validated locally, not yet rerun on the VM).
+
+This is an **unsigned** package (`SignMode=Off`): no catalog signing, test
+signing, Secure Boot change, driver installation, Driver Verifier run, or
+runtime test has been performed. Secure Boot remains enabled and test signing
+is not enabled. Next evidence to capture: `dumpbin /headers` and
+`/imports` on the `.sys` (confirm x64 machine and kernel/storport-only
+imports), then a VM snapshot before any test-signing/installation step.

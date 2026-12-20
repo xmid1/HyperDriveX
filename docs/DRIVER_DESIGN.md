@@ -380,7 +380,11 @@ tests exercise its telemetry path. It has never exchanged an IOCTL with a real
   `MSBuild.exe` (WDK 10.0.26100 no longer ships `x86\InfVerif.dll` for the
   32-bit MSBuild path), verifies the WDK `PackageDir` artifacts, and falls
   back to direct Inf2Cat with `/os:10_x64` or `/os:Server10_arm64`. See
-  `driver\vm-test-plan.md`.
+  `driver\vm-test-plan.md`. A 2026-12-20 disposable VM run completed this
+  unsigned x64 build cleanly (exit 0): `HyperDriveVmd.sys` 22528 bytes,
+  `HyperDriveVmd.inf` 2413 bytes, `HyperDriveVmd.cat` 1322 bytes under
+  `artifacts\driver\Release\x64\HyperDriveVmd\` (`TEST_RESULTS.md` section
+  10.4). Signing, installation, and runtime verification remain pending.
 - Install: `driver\install-driver.ps1` — `pnputil /add-driver <inf> /install`
   plus `newdev.dll!UpdateDriverForPlugAndPlayDevicesW` with
   `INSTALLFLAG_FORCE|INSTALLFLAG_NONINTERACTIVE` (`0x5`) so the root-enumerated

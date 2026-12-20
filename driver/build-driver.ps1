@@ -192,6 +192,7 @@ if (-not $inf2cat) {
 
 Write-Step "Checking the Visual Studio 'WindowsKernelModeDriver10.0' build toolset"
 $toolsetFound = $null
+$toolsetCandidates = @()
 $searchRoots = @()
 foreach ($root in $vsRoots) {
     $searchRoots += (Join-Path $root "MSBuild\Microsoft\VC")
@@ -199,13 +200,18 @@ foreach ($root in $vsRoots) {
 $searchRoots += (Join-Path $kitsRoot "build")
 foreach ($root in $searchRoots) {
     if (Test-Path -LiteralPath $root) {
-        $toolset = Get-ChildItem -LiteralPath $root -Recurse -Directory -Filter "WindowsKernelModeDriver10.0" -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-        if ($toolset) {
-            $toolsetFound = $toolset.FullName
-            break
-        }
+        $toolsetCandidates += @(Get-ChildItem -LiteralPath $root -Recurse -Directory -Filter "WindowsKernelModeDriver10.0" -ErrorAction SilentlyContinue)
     }
+}
+# Prefer the toolset directory for the active Platform so the preflight output
+# does not report the ARM64 copy while building x64 (or vice versa).
+$platformToolsetPattern = "\\Platforms\\" + [regex]::Escape($Platform) + "\\PlatformToolsets\\WindowsKernelModeDriver10\.0$"
+$toolset = $toolsetCandidates | Where-Object { $_.FullName -match $platformToolsetPattern } | Select-Object -First 1
+if (-not $toolset) {
+    $toolset = $toolsetCandidates | Select-Object -First 1
+}
+if ($toolset) {
+    $toolsetFound = $toolset.FullName
 }
 if (-not $toolsetFound) {
     Stop-Build @"

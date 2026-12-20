@@ -278,11 +278,14 @@ does not enable test signing or reboot. `install-driver.ps1` accepts
 fallback `Remove-PnpDevice`) and the staged driver package.
 
 Production distribution requires a Microsoft-signed package (attestation or
-HLK); none exists. The driver has not yet completed a clean recorded VM
-build/packaging pass: the fourth VM attempt compiled, linked, and generated an
-Inf2Cat catalog, but `build-driver.ps1` exited 1 on packaging-path/InfVerif
-issues (`docs/TEST_RESULTS.md` section 10.3); no driver has been signed,
-installed, or run. While the driver is absent, the
+HLK); none exists. On 2026-12-20 a disposable Windows 11 VM completed a clean
+unsigned WDK build/package pass (Release|x64): `HyperDriveVmd.sys` (22528
+bytes), stamped `HyperDriveVmd.inf` (2413 bytes), and Inf2Cat-generated
+`HyperDriveVmd.cat` (1322 bytes) under
+`artifacts\driver\Release\x64\HyperDriveVmd\`; exact hashes are in
+`docs/TEST_RESULTS.md` section 10.4. The package has not been signed,
+installed, or run, and its import table is still to be captured. While the
+driver is absent, the
 service's driver bridge logs the missing device and retries; pairing, remote
 disk I/O, and the encrypted vault work without the driver (the 2026-12-19
 field-run log + diagnostics, not reproduced here, show pairing and an active

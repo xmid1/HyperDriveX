@@ -234,7 +234,19 @@ exists.
   packages with sibling `.sys`/`.cat`. The corrected scripts have not been
   rerun on the VM, so clean build exit, recorded artifact hashes, signing,
   installation, and runtime tests remain unverified (`TEST_RESULTS.md` section
-  10.3).
+  10.3). A fifth VM run after `90d749d` completed the unsigned Release|x64
+  build with exit 0: amd64 MSBuild logged no `INF verification exception`,
+  Inf2Cat reported `Signability test complete. Errors: None Warnings: None`,
+  and the package under `artifacts\driver\Release\x64\HyperDriveVmd\` was
+  `HyperDriveVmd.sys` 22528 bytes SHA256
+  `077425E07B53D39548BC6A92541C50689CA07B84FE0B262E969DC7DD1D88FEE2`,
+  stamped `HyperDriveVmd.inf` 2413 bytes SHA256
+  `FCA49D89859275169A1BAD6C9CE8B35816F63D6086E6E336D657DD542CA3B494`,
+  `HyperDriveVmd.cat` 1322 bytes SHA256
+  `0B5460D27A33261A40A370A383C7C1F43BB1394AD8DCFA5FAAE8689FC19AA952`.
+  The package is unsigned; `dumpbin /imports`/headers capture, test signing,
+  Secure Boot changes, installation, Driver Verifier, and runtime tests remain
+  unverified (`TEST_RESULTS.md` section 10.4).
 - **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage

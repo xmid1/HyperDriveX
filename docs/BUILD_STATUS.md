@@ -600,7 +600,24 @@ Unverified (must not be claimed as verified on this host):
   rerun on the VM. There is still no clean script exit, recorded artifact
   sizes/SHA-256, or `dumpbin /imports` evidence, and no signing, install, or
   runtime evidence; Secure Boot remains enabled and test signing is not
-  enabled (`TEST_RESULTS.md` section 10.3).
+  enabled (`TEST_RESULTS.md` section 10.3). A fifth VM run after `90d749d`
+  completed the documented unsigned Release|x64 build cleanly (exit 0): amd64
+  MSBuild logged no `INF verification exception`, compiled and linked the
+  driver, Inf2Cat reported `Signability test complete. Errors: None Warnings:
+  None` and generated the catalog, and the script verified and hashed the
+  package files under `artifacts\driver\Release\x64\HyperDriveVmd\`:
+  `HyperDriveVmd.sys` 22528 bytes SHA256
+  `077425E07B53D39548BC6A92541C50689CA07B84FE0B262E969DC7DD1D88FEE2`,
+  `HyperDriveVmd.inf` 2413 bytes SHA256
+  `FCA49D89859275169A1BAD6C9CE8B35816F63D6086E6E336D657DD542CA3B494`,
+  `HyperDriveVmd.cat` 1322 bytes SHA256
+  `0B5460D27A33261A40A370A383C7C1F43BB1394AD8DCFA5FAAE8689FC19AA952`.
+  The toolset preflight probe was then tightened locally to prefer the active
+  Platform's toolset directory. Still unverified: `dumpbin /imports` and
+  headers capture, test-signing the catalog, disabling Secure Boot/enabling
+  test signing, driver installation, Driver Verifier, and runtime behavior
+  (`TEST_RESULTS.md` section 10.4). The artifacts are unsigned; Secure Boot
+  remains enabled and test signing is not enabled.
 
 ## 5. Remaining high-priority work
 
