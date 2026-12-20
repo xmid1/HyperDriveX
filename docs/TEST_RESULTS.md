@@ -1314,3 +1314,26 @@ type is a one-way operation on the same VM
 Confirm Azure control-plane access, whether the VM is dedicated/disposable,
 its current security profile, and a restore-point/snapshot or rebuild path
 before changing firmware or boot security settings.
+
+### 10.8 Azure VM security profile captured from portal screenshot (2026-12-20)
+
+The operator supplied an Azure portal screenshot for the VM showing:
+
+| Setting | Value |
+| --- | --- |
+| `Availability zone` | `1` |
+| `Zone Resiliency (Preview)` | `Disabled` |
+| `Security type` | `Trusted launch` |
+| `Enable secure boot` | `Enabled` |
+| `Enable vTPM` | `Enabled` |
+| `Integrity monitoring` | `Disabled` |
+| `Health monitoring` | `Not enabled` |
+
+This confirms Azure portal visibility of the VM configuration but does not
+supply a resource group/VM name, a restore point or managed-disk snapshot, or
+confirmation that the VM is dedicated and disposable. No Azure security
+profile, Secure Boot, test-signing, signing, installation, or Driver Verifier
+change has been made. When proceeding, the intended minimal platform change is
+to keep `Security type` as `Trusted launch` and disable only `Enable secure
+boot` (not switch to the one-way `Standard` security type), after confirming a
+restore/snapshot path and disposable-VM status.
