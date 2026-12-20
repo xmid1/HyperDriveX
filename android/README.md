@@ -165,13 +165,15 @@ the historical APK/Gradle/JVM steps above are not reproduced here. The user
 reports building the latest APK in GitHub Codespaces and running it on a
 physical phone; the 2026-12-19 field-run `service.log` shows pairing and an
 `ACTIVE` HDP connection over ADB forwarding, but raw Gradle/APK output and
-device screenshots were not supplied. The Rust workspace passes **324 tests**
-on Windows (`docs/TEST_RESULTS.md`), including **51 Android Rust tests**:
+device screenshots were not supplied. The Rust workspace passes **330 tests**
+on Windows (`docs/TEST_RESULTS.md`), including **53 Android Rust tests**:
 storage-engine 39 (unit 3 + service 4 + store 32), server host 5, JNI host 4,
-and transport loopback 3. The 2026-12-20 pass updated Android transport/JNI
-sources for the private pairing accessors and `Zeroizing` identity bundle (JNI
-helper is generic over `AsRef<[u8]>`), but they were not rebuilt or run on
-Android here. The latest Kotlin UI/service edits (`MainActivity.kt`,
+and transport loopback 5 (including first-frame `SESSION_RESET` resumption of
+a suspended session without a new session/AUTH and stray-reset rejection). The
+2026-12-20 passes updated Android transport/JNI sources for the private pairing
+accessors, `Zeroizing` identity bundle (JNI helper is generic over
+`AsRef<[u8]>`), and heartbeat/reconnect session resumption, but they were not
+rebuilt or run on Android here. The latest Kotlin UI/service edits (`MainActivity.kt`,
 `HyperDriveService.kt`, `AndroidManifest.xml`: edge-to-edge + `safeDrawingPadding`,
 custom light/dark palette, read-only forcing TRIM off, worker-thread
 polling/actions, sensitive clipboard on API 33+, Gaming guidance card,

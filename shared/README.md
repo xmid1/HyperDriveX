@@ -2,7 +2,7 @@
 
 Shared, platform-neutral building blocks used by the Android and Windows
 components. All four crates are implemented and covered by tests in the
-workspace (324 Rust tests total on the Windows host).
+workspace (330 Rust tests total on the Windows host).
 
 | Crate | Purpose | Tests |
 | --- | --- | --- |

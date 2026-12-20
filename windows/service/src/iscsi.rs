@@ -75,11 +75,17 @@ impl ServiceIscsiBackend {
         let Some(active) = guard.as_mut() else {
             return Err(BackendError::NotConnected);
         };
-        if active.connection.session_state() != SessionState::Active {
-            return Err(BackendError::NotConnected);
+        if let Err(error) = active.connection.ensure_ready() {
+            if active.connection.session_state().is_terminal() {
+                let _ = guard.take();
+            }
+            return Err(map_connection_error(error));
         }
         let limits = {
-            let ready = active.connection.ready_info();
+            let ready = active
+                .connection
+                .ready_info()
+                .ok_or(BackendError::NotConnected)?;
             RemoteLimits::from_active(
                 ready.block_size,
                 ready.total_blocks,
@@ -89,7 +95,11 @@ impl ServiceIscsiBackend {
                 self.read_only,
             )?
         };
-        operation(&mut active.connection, limits)
+        let result = operation(&mut active.connection, limits);
+        if active.connection.session_state().is_terminal() {
+            let _ = guard.take();
+        }
+        result
     }
 }
 
@@ -105,7 +115,9 @@ impl BlockBackend for ServiceIscsiBackend {
         if active.connection.session_state() != SessionState::Active {
             return disconnected_geometry(self.read_only);
         }
-        let ready = active.connection.ready_info();
+        let Some(ready) = active.connection.ready_info() else {
+            return disconnected_geometry(self.read_only);
+        };
         if ready.block_size == 0 {
             return disconnected_geometry(self.read_only);
         }
@@ -307,6 +319,7 @@ fn map_connection_error(error: ConnectionError) -> BackendError {
     match error {
         ConnectionError::ConnectionClosed
         | ConnectionError::HandshakeFailed(_)
+        | ConnectionError::ResetRejected(_)
         | ConnectionError::InvalidEndpoint
         | ConnectionError::Tls(_) => BackendError::NotConnected,
         ConnectionError::Translator(translator) => map_translator_error(translator),
@@ -441,9 +454,13 @@ mod tests {
 
     #[test]
     fn connection_errors_map_to_scsi_backend_errors() {
-        let cases: [(ConnectionError, BackendError); 14] = [
+        let cases: [(ConnectionError, BackendError); 15] = [
             (
                 ConnectionError::ConnectionClosed,
+                BackendError::NotConnected,
+            ),
+            (
+                ConnectionError::ResetRejected(codes::INTEGRITY_ERROR),
                 BackendError::NotConnected,
             ),
             (ConnectionError::InvalidEndpoint, BackendError::NotConnected),

@@ -14,8 +14,8 @@ use hdp::session::{
     SessionState, Timeouts, AUTH_TLS_EXPORTER_LABEL,
 };
 use hdp::{
-    BlockReadResponse, BlockWriteResponse, Frame, MAX_PAYLOAD_LEN, SESSION_FLAG_ALLOW_TRIM,
-    WRITE_FLAG_FUA,
+    BlockReadResponse, BlockWriteResponse, Flags, Frame, MessageType, SessionReset,
+    MAX_PAYLOAD_LEN, SESSION_FLAG_ALLOW_TRIM, WRITE_FLAG_FUA,
 };
 use hyperdrive_android_transport::{TransportConfig, TransportServer};
 use hyperdrive_hdp_io::{write_frame, FrameReader};
@@ -375,6 +375,187 @@ fn pairs_rejects_bad_token_then_serves_authenticated_storage_and_session_reset()
     assert_eq!(snapshot.paired_clients, 1);
     assert_eq!(snapshot.total_pairings, 1);
     assert_eq!(snapshot.failed_connections, 1);
+}
+
+#[test]
+fn session_reset_resumes_suspended_hdp_session_without_new_session_id() {
+    let running = start_server();
+    let client_identity = DeviceIdentity::generate().expect("client identity");
+    let offer = establish_pairing(&running.transport, &client_identity);
+
+    let mut stream = connect_tls(
+        &client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
+    let mut exporter = [0_u8; 32];
+    stream
+        .export_keying_material(&mut exporter, AUTH_TLS_EXPORTER_LABEL, None)
+        .expect("TLS exporter");
+    let mut session = ClientSession::new(client_config())
+        .expect("client session")
+        .with_auth(ClientAuth::tls_exporter(exporter));
+    let mut reader = FrameReader::new();
+    pump_handshake(&mut stream, &mut reader, &mut session);
+    assert_eq!(session.state(), SessionState::Active);
+    let original_session_id = session.session_id();
+    assert_ne!(original_session_id, 0);
+
+    let data: Vec<u8> = (0..BLOCK_SIZE)
+        .map(|index| (index as u8).wrapping_mul(9).wrapping_add(1))
+        .collect();
+    let write = session
+        .begin_write(0, 1, WRITE_FLAG_FUA, data.clone(), 2_000_000)
+        .expect("write request");
+    write_frame(&mut stream, &write.frame).expect("write request frame");
+    stream.flush().expect("flush write");
+    let response = reader
+        .read_frame(&mut stream)
+        .expect("read write response")
+        .expect("write response present");
+    let output = session
+        .on_frame(response, 2_000_001)
+        .expect("write response on frame");
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        ClientEvent::Response {
+            response: ResponsePayload::BlockWrite(BlockWriteResponse {
+                lba: 0,
+                block_count: 1,
+                status: 0,
+                ..
+            }),
+            ..
+        }
+    )));
+
+    // Losing the TLS connection suspends the Android-side HDP session without
+    // discarding its state or counting a new session.
+    drop(stream);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().active_sessions == 0
+    });
+    let before = running.transport.snapshot();
+    assert_eq!(before.total_sessions, 1);
+    assert_eq!(before.active_sessions, 0);
+
+    // The same ClientSession reconnects with SESSION_RESET instead of a fresh
+    // HELLO/AUTH handshake.
+    let lost = session
+        .on_transport_lost(2_000_002)
+        .expect("client transport lost");
+    assert_eq!(session.state(), SessionState::Suspended);
+    assert!(lost
+        .events
+        .iter()
+        .any(|event| matches!(event, ClientEvent::Suspended { .. })));
+
+    let mut resumed_stream = connect_tls(
+        &client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
+    let last_committed_sequence = session.last_committed_sequence();
+    let reset = session
+        .begin_reset(last_committed_sequence, 2_000_003)
+        .expect("begin SESSION_RESET");
+    assert_eq!(session.state(), SessionState::ResetSent);
+    write_frame(&mut resumed_stream, &reset.frame).expect("write SESSION_RESET");
+    resumed_stream.flush().expect("flush SESSION_RESET");
+    let mut resumed_reader = FrameReader::new();
+    let response = resumed_reader
+        .read_frame(&mut resumed_stream)
+        .expect("read SESSION_RESET_ACK")
+        .expect("SESSION_RESET_ACK present");
+    let output = session
+        .on_frame(response, 2_000_004)
+        .expect("process SESSION_RESET_ACK");
+    assert_eq!(session.state(), SessionState::Active);
+    assert_eq!(session.session_id(), original_session_id);
+    assert!(output
+        .events
+        .iter()
+        .any(|event| matches!(event, ClientEvent::ResetComplete { .. })));
+
+    // The resumed association can use the negotiated limits again and sees the
+    // data written before the transport loss.
+    let read = session
+        .begin_read(0, 1, 0, 2_000_005)
+        .expect("read after reset");
+    write_frame(&mut resumed_stream, &read.frame).expect("write read frame");
+    resumed_stream.flush().expect("flush read");
+    let response = resumed_reader
+        .read_frame(&mut resumed_stream)
+        .expect("read response")
+        .expect("read response present");
+    let output = session
+        .on_frame(response, 2_000_006)
+        .expect("process read response");
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        ClientEvent::Response {
+            response: ResponsePayload::BlockRead(BlockReadResponse {
+                lba: 0,
+                block_count: 1,
+                status: 0,
+                data: actual,
+            }),
+            ..
+        } if actual == &data
+    )));
+
+    drop(resumed_stream);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().active_sessions == 0
+    });
+    let snapshot = running.transport.snapshot();
+    assert_eq!(snapshot.total_sessions, 1);
+    assert_eq!(snapshot.paired_clients, 1);
+    assert_eq!(snapshot.total_pairings, 1);
+}
+
+#[test]
+fn stray_session_reset_without_suspended_session_is_rejected() {
+    let running = start_server();
+    let client_identity = DeviceIdentity::generate().expect("client identity");
+    let offer = establish_pairing(&running.transport, &client_identity);
+    let mut stream = connect_tls(
+        &client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
+    let payload = SessionReset {
+        last_committed_sequence: 0,
+    }
+    .encode()
+    .expect("reset payload");
+    let frame = Frame::new(
+        MessageType::SessionReset,
+        Flags::REQUEST,
+        11,
+        0xDEAD_BEEF,
+        1,
+        payload,
+    )
+    .expect("reset frame");
+    write_frame(&mut stream, &frame).expect("write stray SESSION_RESET");
+    stream.flush().expect("flush stray SESSION_RESET");
+    let mut reader = FrameReader::new();
+    assert!(
+        !matches!(reader.read_frame(&mut stream), Ok(Some(_))),
+        "server must not answer a stray SESSION_RESET"
+    );
+    drop(stream);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().active_sessions == 0
+    });
+    let snapshot = running.transport.snapshot();
+    assert_eq!(snapshot.total_sessions, 0);
+    assert!(snapshot
+        .last_error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("SESSION_RESET rejected"));
 }
 
 #[test]

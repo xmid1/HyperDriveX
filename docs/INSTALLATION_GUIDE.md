@@ -63,7 +63,7 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-Expected: 324 tests pass, 0 failures; release binaries at
+Expected: 330 tests pass, 0 failures; release binaries at
 `target\release\hyperdrive-service.exe` and
 `target\release\hyperdrive-desktop.exe`. See `TEST_RESULTS.md` for the full
 breakdown and evidence.
@@ -318,11 +318,11 @@ See `installer/quarantine/README.md`.
 
 ## 8. What is verified vs not
 
-Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 324 tests including
-72 `hdp`, 16 `secure-transport`, 20 `encryption`, 7 `control-api`, 61
-`windows/iscsi` and 27 service tests, release build dated 2026-12-20:
-`hyperdrive-service.exe` 2,847,232 bytes, SHA-256
-`07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`;
+Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 330 tests including
+72 `hdp`, 16 `secure-transport`, 20 `encryption`, 7 `control-api`, 5
+`windows/connection`, 61 `windows/iscsi` and 28 service tests, release build
+dated 2026-12-20: `hyperdrive-service.exe` 2,874,880 bytes, SHA-256
+`51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`;
 `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
 `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; service
 `--console` smoke with file creation and clean exit, iSCSI-enabled console smoke
@@ -330,9 +330,10 @@ printing the listener banner on an ephemeral loopback port without persisting
 `iscsi_enabled`, default disabled smoke, earlier driver-bridge missing-device
 smoke, desktop window launch/close smoke, PowerShell parse + non-admin guards,
 stub-header C syntax compile). The console/desktop smokes ran on the earlier
-2,840,576-byte service build; the HDP-hardening and 2026-12-20
-secret-hygiene/HKDF rebuilds passed fmt/clippy/tests/release build and their
-smokes were not repeated.
+2,840,576-byte service build; the HDP-hardening, 2026-12-20 secret-hygiene/HKDF,
+and heartbeat/reconnect rebuilds passed fmt/clippy/tests/release build and their
+smokes were not repeated. Heartbeat detection and lazy `SESSION_RESET` reconnect
+are loopback-tested only; real disconnect recovery remains unverified.
 
 Not verified here: in-house loopback tests of the iSCSI target and
 `ServiceIscsiBackend` cover correctness only. The user-reported field run on

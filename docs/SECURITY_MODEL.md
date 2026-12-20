@@ -65,7 +65,7 @@ Date: 2026-12-20
 
 | Asset | Protection today | Gaps / notes |
 | --- | --- | --- |
-| Block data and journal in transit | TLS 1.3 with mutual certificates, client certificate fingerprint allow-list on Android, HDP AUTH over TLS exporter; AUTH key types zeroize on drop and engines borrow configured keys | AUTH profile unreviewed; no device/two-machine verification here |
+| Block data and journal in transit | TLS 1.3 with mutual certificates, client certificate fingerprint allow-list on Android, HDP AUTH over TLS exporter; AUTH key types zeroize on drop and engines borrow configured keys | AUTH profile unreviewed; no device/two-machine verification here; AUTH runs only on a fresh session open, while `SESSION_RESET` reconnect relies on pinned mutual TLS 1.3 |
 | Block data and journal at rest | Format v2 AES-256-GCM for data slots, journal payloads, and checkpoints; HMAC-SHA256-authenticated superblocks with a persisted monotonic nonce allocator (Windows vault uses it; Android engine supports it but Android JNI/app still open v1) | Whole-file rollback to an older coherent snapshot is not detectable without trusted external state; no rekey/key-rotation path; not wired into Android app |
 | Android device identity bundle | AES-256-GCM wrapped by Android Keystore key in app-private preferences; `to_bundle()` returns `Zeroizing<Vec<u8>>` and `from_der` verifies the private key matches the certificate | Key is not a non-exportable Keystore TLS key; untested on device; Keystore not always hardware-backed |
 | Android volume key | None | No Keystore-wrapped volume key or encryption UI |
@@ -73,7 +73,7 @@ Date: 2026-12-20
 | Windows control token | `control.token` (64 hex), compared in constant time; server validates loopback bind; client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. No per-user auth, rate limiting, or connection cap |
 | Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`); `KeyHierarchy`/`Vault` helpers use RFC 5869 HKDF-SHA256 epoch derivation and implement `ZeroizeOnDrop` | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; helper epoch keys changed vs older SHA-256 builds and helpers are in-memory/legacy with no persisted derivation compatibility to preserve |
 | Paired records (Android/Wnd) | Android: in app-private preferences; Windows: `paired_servers.json` (fingerprints, endpoints, names, timestamps) | No integrity binding or per-computer permissions |
-| Session state | Memory only; random IDs; expiration on Android session engine | Service heartbeat disabled; no automatic reconnect |
+| Session state | Memory only; random IDs; expiration on Android session engine; Windows heartbeats enabled (2 s / 10 s) and lazy reconnect resumes the same suspended session with `SESSION_RESET` + bootstrap | Reconnect relies on pinned mutual TLS 1.3 (AUTH is not repeated on reset); in-flight operation errors are not retried silently; reset rejection is terminal; loopback-tested only, not field/device verified |
 | HDP traffic | TLS 1.3 confidentiality/integrity | — |
 | Driver control interface | Kernel IOCTL validation in `service.c`; device accessible only through Storport-owned device object | No restrictive custom security descriptor; default device ACL not verified; driver not yet built/run |
 | Loopback iSCSI target (`windows/iscsi`) | Bound to loopback only (config validation + server validation); off by default (`iscsi_enabled=false`); optional forced `iscsi_read_only`; CRC-32C header/data digests; bounded connections/logins/text/deferred bytes/remote payload; malformed PDUs rejected or connection closed; SCSI commands still gated by the phone's negotiated policy over the pinned HDP connection | **No iSCSI authentication (`AuthMethod=None`, no CHAP):** any local process/user that can connect to `127.0.0.1:3260` while enabled can log in and issue SCSI commands within phone/read-only policy. CRC-32C is not authentication. No persistent reservations/MPIO/iSER/boot; real Microsoft iSCSI Initiator behavior is user-reported in one 2026-12-19 field run (not reproduced here; raw Disk Management/NTFS output, TRIM/`unmaps=0`, reconnect, and benchmarks unverified); keep disabled when not in use |
@@ -215,6 +215,11 @@ in the sans-I/O session engine:
 
 The TLS-exporter method is wired into the Android transport and Windows
 connection/service. The pairing-key HMAC method has no transport custody path.
+AUTH is performed when a fresh HDP session is opened after `HELLO`; a transport
+reconnect that resumes the same suspended session with `SESSION_RESET` does not
+repeat the AUTH exchange and instead relies on the pinned mutual TLS 1.3
+transport (the Android server accepts a reset only from the already-pinned
+client certificate and a matching suspended session ID).
 `AuthKey`, `ClientAuth`, and `ServerAuth` implement `Zeroize`/`ZeroizeOnDrop`;
 `ClientAuth`/`ServerAuth` are no longer `Copy`, and the session engines borrow
 configured keys instead of moving or copying them. Because the wire format and
@@ -245,9 +250,19 @@ tested end-to-end on target devices.
   duplicate detection; handshake `ERROR` and AUTH request-ID/replay validation
   are enforced. AUTH key types now zeroize on drop and configured keys are
   borrowed; independent AUTH transcript review remains open.
-- On Windows, heartbeats are disabled in the live client configuration
-  (`heartbeat_interval_ms = 0`, `heartbeat_timeout_ms = 0`), and the connection
-  runtime has no reconnect helper. A silently dead link is noticed only on I/O.
+- On Windows, the live client enables heartbeats (`Timeouts::default()`: 2 s
+  interval / 10 s timeout) and the service loop calls
+  `Runtime::maintain_connection()` on each tick. Transport loss or heartbeat
+  timeout sets the HDP session to `SUSPENDED`; the next operation or maintenance
+  pass opens a fresh pinned TLS 1.3 stream and performs `SESSION_RESET` +
+  bootstrap (`DEVICE_INFO` + `GET_CAPACITY`) before permitting new I/O. The
+  reconnect reuses the same HDP session ID and is not a new session open, so
+  HDP AUTH is not repeated there; it relies on the pinned mutual TLS 1.3
+  transport. An operation already in flight during failure returns an honest
+  error without hidden resubmission; a server-rejected reset
+  (`ConnectionError::ResetRejected`) is terminal and reported as disconnected.
+  Loopback tests cover these paths; real field/device reconnect remains
+  unverified.
 
 ## 7. At-rest encryption
 
@@ -354,6 +369,8 @@ Implemented in `windows/encryption` and `android/storage-engine`
   DPAPI instead of returning a validation error; `ControlServer::start` does
   not itself re-check `is_loopback` (config validation does); the control server
   still spawns unbounded connection threads and has no bad-token rate limit.
+  Heartbeat/reconnect is now implemented (lazy on next I/O/maintenance; single
+  in-flight; services still not field-tested for disconnect recovery).
 - **Gaming Mode:** a runtime setting persisted in `config.json` and toggled via
   the token-authenticated `set_gaming_mode` control command (reported as
   `StatusReport.gaming_mode`). It has no effect on authentication, encryption,
@@ -496,6 +513,12 @@ Diagnostic bundles and scrubbing do not exist yet.
   journal corruption, key loss, interrupted migration, and Android integration
   tests for v2 encryption. Whole-file rollback to an older coherent snapshot is
   a documented residual risk (no external anti-rollback anchor).
+- Reconnect tests: heartbeat timeout detection, suspension on transport loss,
+  `SESSION_RESET` resumption preserving session ID and bootstrap geometry,
+  honest in-flight failure without resubmission, terminal reset rejection, and
+  Android first-frame `HELLO` vs `SESSION_RESET` dispatch are covered by
+  loopback host tests. A real phone/field disconnect/reconnect (including
+  Wi-Fi/tethering and mid-mount Windows behavior) remains pending.
 - Windows driver tests under Driver Verifier with hostile user-mode responses,
   short reads, duplicate completions, stale request IDs, timeout/cancel races,
   surprise removal, and power transitions — all pending a real WDK build in a

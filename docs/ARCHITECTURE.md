@@ -6,9 +6,9 @@ here) shows real Windows iSCSI Initiator login/logout and SCSI I/O over ADB
 forwarding and reports Disk Management/GPT/NTFS plus Counter-Strike 1.6
 installed and launched from the disk; kernel driver, SCM service install,
 elevated installer, Android device runtime reproduction here,
-Wi-Fi/USB-tethering sessions, TRIM/UNMAP, reconnect, raw Disk Management/NTFS
-output, and performance remain unverified.**
-Implemented and tested in the Rust workspace (324 tests on this
+Wi-Fi/USB-tethering sessions, TRIM/UNMAP, real mid-mount reconnect, raw Disk
+Management/NTFS output, and performance remain unverified.**
+Implemented and tested in the Rust workspace (330 tests on this
 Windows host): HDP v1 wire codec and sans-I/O session engines (bounded pinned
 duplicate cache, `BlockWrite + BUSY` retry, handshake `ERROR`/request-ID checks,
 AUTH feature/replay validation, negotiated `max_payload` on reassembled
@@ -19,7 +19,8 @@ superblock MAC, persisted monotonic nonce high-water), HDP server host, Android
 TLS 1.3 transport/pairing runtime, JNI boundary, shared secure transport and
 frame I/O (key-match identity validation, zeroizing identity bundles, private
 redacted pairing values, per-IP/global pairing failure limits), Windows storage
-translator, blocking pinned-TLS connection runtime, adaptive transport control
+translator, blocking pinned-TLS connection runtime with heartbeat maintenance
+and lazy `SESSION_RESET` reconnect, adaptive transport control
 core, platform-neutral bridge contract, read/write-back cache, encryption/
 migration core (RFC 5869 HKDF-SHA256 epoch derivation and zeroizing
 `KeyHierarchy`/`Vault`), DPAPI wrapper, control API (incl. `set_gaming_mode`,
@@ -37,7 +38,8 @@ source (uncompiled here). User-reported field run (2026-12-19, evidence =
 active 1 GiB session, 41,326 SCSI commands, reads/writes/2 flushes, zero
 protocol errors; user reports GPT/NTFS and Counter-Strike 1.6 on the disk.
 Unverified: reproduction of the field run, raw Disk Management/NTFS output,
-TRIM (`unmaps=0`), read-only/reconnect, driver build/sign/install/VM behavior,
+TRIM (`unmaps=0`), read-only/real field reconnect, driver
+build/sign/install/VM behavior,
 real IOCTL exchange, SCM service install, elevated installers, real network
 sessions over Wi-Fi/tethering, performance (the reported "106+ FPS" is not a
 storage benchmark), and an independent security review.
@@ -154,8 +156,8 @@ not implemented yet.
 | Block-store HDP adapter | Maps server requests to store operations, policy, error codes | Implemented/tested (8 tests); wired to server host/JNI |
 | Shared secure transport | TLS 1.3 mutual pinning, device identity, pairing offers, exporter material | Implemented/tested (16 tests); key-match import validation, zeroizing identity bundles, private/redacted pairing values with per-IP/global failure limits; used by Android transport and Windows connection |
 | Shared frame I/O | Bounded blocking frame read/write over byte streams | Implemented/tested (2 tests) |
-| Android TLS transport | Listener, pairing server, paired fingerprints, exporter AUTH, session cleanup | Implemented/loopback-tested (3 tests); single-threaded; discovery/device runtime pending |
-| Windows connection runtime | TCP + pinned TLS 1.3 + HDP AUTH client driving the translator | Implemented/loopback-tested (2 tests); one in-flight operation; no reconnect helper |
+| Android TLS transport | Listener, pairing server, paired fingerprints, exporter AUTH, session cleanup, first-frame `HELLO`/`SESSION_RESET` dispatch | Implemented/loopback-tested (5 tests); single-threaded; discovery/device runtime pending |
+| Windows connection runtime | TCP + pinned TLS 1.3 + HDP AUTH client driving the translator, heartbeat maintenance, lazy `SESSION_RESET` reconnect | Implemented/loopback-tested (5 tests); one in-flight operation, no pipelining; reconnect is lazy on next I/O/maintenance and reset rejection is terminal |
 | HDP translator | Windows storage operation to HDP and back | Implemented/tested against mock server (8 tests); wired into service connection |
 | Adaptive transport control | Weighted bearer selection, hysteresis, chunk sizing, migration state machine | Sans-I/O core tested (11 tests); not wired to service; single pinned TLS/TCP path used instead |
 | Platform-neutral bridge contract | Version 1 request/result model, validation, job transitions, translator mapping | Sans-I/O core tested (19 tests); separate from live driver bridge |
@@ -165,7 +167,7 @@ not implemented yet.
 | Control API | Newline-delimited JSON over loopback TCP, bearer token handshake, redacted `Debug` | Tested (7 tests); client rejects non-loopback endpoints before dialing; includes `set_gaming_mode`, `set_iscsi`, and `StatusReport` bridge/Gaming Mode/iSCSI fields (`IscsiStatus`, `IscsiMetrics`); `RemoteReadResult`/`VaultReadResult` redact `data` in `Debug` |
 | Loopback iSCSI target | Zero-dependency in-house RFC 7143 subset target (PDU/CRC32C, Login, FFP, Text/SendTargets, NOP, TMF, Logout, Reject, R2T/Data-Out writes, deferred commands, SCSI command set, unit attentions, metrics) + `ServiceIscsiBackend` | Locally implemented/tested against in-house loopback initiators (61 crate tests + 5 service integration tests); a 2026-12-19 user field run supplies `service.log` + diagnostics showing real Windows Initiator login/logout cycles, one active 1 GiB session, 41,326 SCSI commands, and zero protocol errors over ADB forwarding, and reports GPT/NTFS + CS 1.6; raw Disk Management/NTFS output, TRIM (`unmaps=0`), reconnect, Wi-Fi/tethering, SCM install, and performance unverified |
 | Windows IOCTL ABI | Envelope, request/completion headers, device config/state, version info, validation, IOCTL code `0x0004D038` | Rust mirror tested (8 tests); C header layout matches asserted sizes; driver 0.3.0 capabilities (`HDX_CAP_MULTI_QUEUE`, max in-flight 64) |
-| Windows service runtime | SCM host + `--console`, identity, pairing, paired registry, remote I/O, local encrypted vault, logs, driver bridge loop, Gaming Mode, loopback iSCSI target lifecycle + backend + `--iscsi`/`--iscsi-bind` | Implemented/tested (27 tests: 14 unit, 5 `iscsi`, 7 runtime, 1 legacy) + console/bridge/iSCSI smokes; user field run used console mode, 127.0.0.1:47610 control API, ADB-forwarded phone, iSCSI active; SCM/LocalSystem install and reproduction of real Initiator/NTFS use here unverified |
+| Windows service runtime | SCM host + `--console`, identity, pairing, paired registry, remote I/O with heartbeat maintenance/lazy reconnect, local encrypted vault, logs, driver bridge loop, Gaming Mode, loopback iSCSI target lifecycle + backend + `--iscsi`/`--iscsi-bind` | Implemented/tested (28 tests: 14 unit, 5 `iscsi`, 8 runtime, 1 legacy) + console/bridge/iSCSI smokes; runtime test cuts a loopback proxy, verifies suspension, and reconnects with `SESSION_RESET` preserving session ID (including driver-packet path); user field run used console mode, 127.0.0.1:47610 control API, ADB-forwarded phone, iSCSI active; SCM/LocalSystem install and reproduction of real Initiator/NTFS/reconnect here unverified |
 | Windows desktop app | `eframe`/`egui` 0.38 UI: sidebar with Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming Mode, iSCSI Target, Logs; light/dark palette, confirmation dialogs, zeroized secrets, copyable elevated iSCSI commands | Built + 11 unit tests + launch smoke; no automated UI integration tests |
 | Storport virtual miniport | Expose a real block device to Windows | Source/INF/project/scripts written (0.3.0, 64-slot FIFO, queue depth 64); **UNVERIFIED** (stub-header compile + 327-check host state-machine harness only) |
 | Installer | Service, desktop, optional driver install/uninstall | Scripts written; parser + non-admin guard checked; elevated run unverified |
@@ -239,8 +241,17 @@ the shared pairing server enforces per-IP failure limits (5 failures in 30 s
 block that IP without consuming the offer; up to 64 tracked IPs; 5 distinct IPs
 invalidate the offer). `DeviceIdentity` import verifies the private key matches
 the certificate, and identity bundles are zeroized in memory. The live remote
-backend is a single `PinnedConnection` HDP AUTH session; there is no
-heartbeat/reconnect loop yet.
+backend is a single `PinnedConnection` HDP AUTH session. The client enables
+heartbeats (`Timeouts::default()`: 2 s interval / 10 s timeout), and the console
+and service loops call `Runtime::maintain_connection()` each tick (non-blocking
+`try_lock`). Transport loss or heartbeat timeout leaves the connection
+registered as suspended; the next operation lazily opens a fresh pinned TLS 1.3
+stream and resumes the same HDP session with `SESSION_RESET` + bootstrap
+(`DEVICE_INFO` + `GET_CAPACITY`). An in-flight operation fails honestly without
+hidden resubmission, and a rejected reset is terminal and dropped. AUTH is not
+repeated on reset; resumption relies on the pinned mutual TLS 1.3 client
+certificate. This is loopback-tested, not verified against a real phone
+disconnect.
 
 The local vault is a single format-v2 encrypted store (AES-256-GCM data slots,
 journal payloads, and encrypted checkpoints, Argon2id password key or
@@ -484,9 +495,9 @@ See `SECURITY_MODEL.md`.
 
 | Failure | Required behavior | Current state |
 | --- | --- | --- |
-| Wi-Fi interruption | Stop new I/O; retry idempotent requests; fail outstanding I/O; fail flush rather than lie | Single-in-flight connection returns error when operation fails; no heartbeat/unattended detection or reconnect |
-| USB tethering loss | Same as network loss; no kernel wait | Bridge loop reports NOT_CONNECTED for pending requests when no connection; kernel path unverified |
-| Android service kill | Journal replay on restart; Windows session reset | Store recovery implemented/tested; session reset/reconnect not automated |
+| Wi-Fi interruption | Stop new I/O; retry idempotent requests; fail outstanding I/O; fail flush rather than lie | Single-in-flight connection returns an honest error when an in-flight operation fails; heartbeats/maintenance now detect idle loss and lazy `SESSION_RESET` reconnect resumes the session on the next operation. Loopback-tested only; no field Wi-Fi validation |
+| USB tethering loss | Same as network loss; no kernel wait | Bridge loop reports NOT_CONNECTED for pending requests when no connection; lazy HDP reconnect exists; kernel path unverified |
+| Android service kill | Journal replay on restart; Windows session reset | Store recovery implemented/tested; Android transport resumes only a matching suspended session with `SESSION_RESET`; a killed/restarted Android process has no suspended session, so the Windows client must start a fresh session and reset/reconnect behavior for that case is not automated |
 | Windows service crash | Driver queues/fails I/O; restart recovers or resets disk; NTFS sees errors | Driver 64-slot queue returns BUSY when full; crash-recovery behavior unverified |
 | Corrupted frame | Drop/reject, count error, close or reset session | Codec/session validation tested |
 | Duplicate write | Deduplicated by request ID and payload digest | Implemented in HDP session layer; pinned cache bounded with `BUSY` backpressure and `BlockWrite + BUSY` retries keep their request ID (audit #2/#3 fixed and tested) |

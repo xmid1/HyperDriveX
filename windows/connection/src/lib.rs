@@ -5,25 +5,38 @@
 //! connection until the current logical operation completes. It is transport
 //! and OS-interface agnostic so the same runtime can be called from the
 //! Windows service, tests, and future virtual-disk integration.
+//!
+//! Heartbeats are driven by [`PinnedConnection::maintain`] (and lazily polled
+//! before new I/O). When the transport is lost or a heartbeat times out, the
+//! HDP session becomes `Suspended` and a later [`PinnedConnection::ensure_ready`]
+//! performs a fresh pinned TLS 1.3 connection followed by `SESSION_RESET` and
+//! bootstrap (`DEVICE_INFO` + `GET_CAPACITY`). An operation already in flight
+//! when the transport fails is failed honestly instead of being reconnected and
+//! resubmitted.
 
 #![forbid(unsafe_code)]
 
 use std::fmt;
-use std::io;
+use std::io::{self, Write as _};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
-use hdp::session::{ClientAuth, ClientConfig, SessionState, AUTH_TLS_EXPORTER_LABEL};
+use hdp::session::{
+    ClientAuth, ClientConfig, ClientEvent, SessionState, AUTH_TLS_EXPORTER_LABEL,
+    REASON_SESSION_CLOSED,
+};
 use hyperdrive_hdp_io::{write_frame, FrameIoError, FrameReader};
 use hyperdrive_secure_transport::{ClientStream, DeviceIdentity, TlsClient, TlsError};
 use hyperdrive_translator::{
     OperationResult, ReadyInfo, Translator, TranslatorConfig, TranslatorError, TranslatorEvent,
     TranslatorOutput, WindowsOperation,
 };
+use zeroize::Zeroizing;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_READ_POLL: Duration = Duration::from_millis(100);
+const MAINTAIN_READ_TIMEOUT: Duration = Duration::from_millis(5);
 const SESSION_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Configuration for one connection attempt.
@@ -59,6 +72,7 @@ pub enum ConnectionError {
     RandomFailure,
     ConnectionClosed,
     HandshakeFailed(TranslatorError),
+    ResetRejected(u32),
 }
 
 impl fmt::Display for ConnectionError {
@@ -77,6 +91,9 @@ impl fmt::Display for ConnectionError {
             Self::ConnectionClosed => formatter.write_str("connection closed before completion"),
             Self::HandshakeFailed(error) => {
                 write!(formatter, "connection bootstrap failed: {error}")
+            }
+            Self::ResetRejected(status) => {
+                write!(formatter, "SESSION_RESET rejected with status {status}")
             }
         }
     }
@@ -118,6 +135,17 @@ impl From<TranslatorError> for ConnectionError {
     }
 }
 
+/// Result of one non-blocking maintenance pass over a pinned connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaintenanceOutcome {
+    /// Session is active and usable.
+    Active,
+    /// Transport was lost or a heartbeat timed out; the session can be resumed.
+    Suspended,
+    /// Session reached a terminal state and cannot be recovered.
+    Terminal,
+}
+
 #[derive(Debug)]
 struct Clock {
     start: Instant,
@@ -138,11 +166,14 @@ impl Clock {
 /// An authenticated, bootstrapped connection to a HyperDrive phone.
 #[derive(Debug)]
 pub struct PinnedConnection {
-    stream: ClientStream,
+    tls_client: TlsClient,
+    endpoint: String,
+    server_fingerprint: [u8; 32],
+    stream: Option<ClientStream>,
     reader: FrameReader,
     translator: Translator,
     clock: Clock,
-    ready: ReadyInfo,
+    last_reset_rejection: Option<u32>,
 }
 
 impl PinnedConnection {
@@ -157,84 +188,180 @@ impl PinnedConnection {
         config: ConnectionConfig,
     ) -> Result<Self, ConnectionError> {
         let tls_client = TlsClient::new_pinned(identity, server_fingerprint)?;
-        let tcp = connect_tcp(endpoint)?;
-        tcp.set_nodelay(true)?;
-        tcp.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT))?;
-        tcp.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT))?;
-        let mut stream = tls_client.connect(tcp)?;
-        if !stream.negotiated_tls13() || stream.peer_fingerprint() != &server_fingerprint {
-            return Err(ConnectionError::InvalidResponse(
-                "pinned TLS 1.3 peer mismatch",
-            ));
-        }
-        stream.set_read_timeout(Some(SESSION_READ_POLL))?;
-        stream.set_write_timeout(Some(SESSION_WRITE_TIMEOUT))?;
-
+        let stream = open_pinned_stream(&tls_client, endpoint, server_fingerprint)?;
         let auth = if config.require_auth {
-            let mut key = [0_u8; 32];
-            stream.export_keying_material(&mut key, AUTH_TLS_EXPORTER_LABEL, None)?;
-            Some(ClientAuth::tls_exporter(key))
+            let mut key = Zeroizing::new([0_u8; 32]);
+            stream.export_keying_material(&mut key[..], AUTH_TLS_EXPORTER_LABEL, None)?;
+            Some(ClientAuth::tls_exporter(*key))
         } else {
             None
         };
-        let mut translator = Translator::new_with_auth(config.translator, auth)?;
+        let translator = Translator::new_with_auth(config.translator, auth)?;
         let clock = Clock::new();
-        let nonce = random_nonce()?;
-        let mut reader = FrameReader::new();
-        let mut events = Vec::new();
-        let started = translator.start(nonce, clock.now_ms())?;
-        write_output(&mut stream, started, &mut events)?;
-
-        let ready = loop {
-            if let Some(ready) = events.iter().find_map(|event| match event {
-                TranslatorEvent::Ready(ready) => Some(ready.clone()),
-                _ => None,
-            }) {
-                break ready;
-            }
-            if let Some(error) = events.iter().find_map(|event| match event {
-                TranslatorEvent::BootstrapFailed(error) => Some(error.clone()),
-                _ => None,
-            }) {
-                return Err(ConnectionError::HandshakeFailed(error));
-            }
-            if translator.session_state().is_terminal() {
-                return Err(ConnectionError::ConnectionClosed);
-            }
-            let output = match reader.read_frame(&mut stream) {
-                Ok(Some(frame)) => translator.on_frame(frame, clock.now_ms())?,
-                Ok(None) => {
-                    fail_transport(&mut translator, clock.now_ms());
-                    return Err(ConnectionError::ConnectionClosed);
-                }
-                Err(FrameIoError::Io(error)) if is_timeout(&error) => {
-                    translator.poll(clock.now_ms())?
-                }
-                Err(error) => {
-                    fail_transport(&mut translator, clock.now_ms());
-                    return Err(error.into());
-                }
-            };
-            write_output(&mut stream, output, &mut events)?;
-        };
-
-        Ok(Self {
-            stream,
-            reader,
+        let mut connection = Self {
+            tls_client,
+            endpoint: endpoint.to_owned(),
+            server_fingerprint,
+            stream: Some(stream),
+            reader: FrameReader::new(),
             translator,
             clock,
-            ready,
-        })
+            last_reset_rejection: None,
+        };
+        let nonce = random_nonce()?;
+        let started = match connection
+            .translator
+            .start(nonce, connection.clock.now_ms())
+        {
+            Ok(started) => started,
+            Err(error) => {
+                connection.invalidate_session();
+                return Err(error.into());
+            }
+        };
+        let mut events = Vec::new();
+        if let Err(error) = connection.handle_output(started, &mut events) {
+            connection.invalidate_session();
+            return Err(error);
+        }
+        if let Err(error) = connection.pump_until_ready(&mut events) {
+            connection.invalidate_session();
+            return Err(error);
+        }
+        Ok(connection)
     }
 
     #[must_use]
-    pub fn ready_info(&self) -> &ReadyInfo {
-        &self.ready
+    pub fn ready_info(&self) -> Option<&ReadyInfo> {
+        self.translator.ready_info()
     }
 
     #[must_use]
     pub fn session_state(&self) -> SessionState {
         self.translator.session_state()
+    }
+
+    /// Performs one non-blocking maintenance pass: polls timers (sending
+    /// heartbeats when due), reads at most one pending frame with a short
+    /// timeout, and reports the resulting lifecycle state. It never reconnects;
+    /// suspended connections are resumed lazily by [`Self::ensure_ready`].
+    pub fn maintain(&mut self) -> MaintenanceOutcome {
+        match self.translator.session_state() {
+            SessionState::Active => {
+                let now_ms = self.clock.now_ms();
+                let mut events = Vec::new();
+                match self.translator.poll(now_ms) {
+                    Ok(output) => {
+                        if self.handle_output(output, &mut events).is_err() {
+                            return self.maintenance_outcome();
+                        }
+                    }
+                    Err(_) => {
+                        self.handle_transport_lost();
+                        return self.maintenance_outcome();
+                    }
+                }
+                if self.translator.session_state() != SessionState::Active {
+                    self.drop_stream_if_detached();
+                    return self.maintenance_outcome();
+                }
+                let timeout_set = match self.stream.as_ref() {
+                    Some(stream) => stream.set_read_timeout(Some(MAINTAIN_READ_TIMEOUT)).is_ok(),
+                    None => false,
+                };
+                if !timeout_set {
+                    self.handle_transport_lost();
+                    return self.maintenance_outcome();
+                }
+                let read_result = self.read_frame_once();
+                match read_result {
+                    Ok(Some(frame)) => {
+                        let _ = self.restore_poll_timeout();
+                        let now_ms = self.clock.now_ms();
+                        match self.translator.on_frame(frame, now_ms) {
+                            Ok(output) => {
+                                if self.handle_output(output, &mut events).is_err() {
+                                    return self.maintenance_outcome();
+                                }
+                            }
+                            Err(_) => {
+                                self.handle_transport_lost();
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        self.handle_transport_lost();
+                    }
+                    Err(FrameIoError::Io(error)) if is_timeout(&error) => {
+                        let _ = self.restore_poll_timeout();
+                    }
+                    Err(_) => {
+                        self.handle_transport_lost();
+                    }
+                }
+                self.maintenance_outcome()
+            }
+            SessionState::Suspended => {
+                self.drop_stream_if_detached();
+                MaintenanceOutcome::Suspended
+            }
+            state if state.is_terminal() => {
+                self.drop_stream();
+                MaintenanceOutcome::Terminal
+            }
+            _ => MaintenanceOutcome::Suspended,
+        }
+    }
+
+    /// Ensures the connection has an active, bootstrapped HDP session before
+    /// issuing new I/O. An active session polls idle timers first; a suspended
+    /// session performs one lazy TCP/TLS reconnect and `SESSION_RESET`
+    /// bootstrap. Terminal failures are reported without attempting recovery.
+    pub fn ensure_ready(&mut self) -> Result<(), ConnectionError> {
+        if self.translator.session_state() == SessionState::Active
+            && self.translator.ready_info().is_some()
+        {
+            if self.stream.is_none() {
+                self.invalidate_session();
+                return Err(ConnectionError::ConnectionClosed);
+            }
+            let now_ms = self.clock.now_ms();
+            let mut events = Vec::new();
+            let output = match self.translator.poll(now_ms) {
+                Ok(output) => output,
+                Err(error) => {
+                    self.invalidate_session();
+                    return Err(error.into());
+                }
+            };
+            let write_result = self.handle_output(output, &mut events);
+            if self.translator.session_state() == SessionState::Active
+                && self.translator.ready_info().is_some()
+            {
+                write_result?;
+                return Ok(());
+            }
+            if let Err(error) = write_result {
+                if self.translator.session_state() != SessionState::Suspended {
+                    return Err(error);
+                }
+            }
+        }
+        match self.translator.session_state() {
+            SessionState::Suspended => self.reconnect_reset(),
+            SessionState::Active => {
+                self.invalidate_session();
+                Err(ConnectionError::ConnectionClosed)
+            }
+            state if state.is_terminal() => {
+                self.drop_stream();
+                Err(self.terminal_error())
+            }
+            _ => {
+                self.invalidate_session();
+                Err(ConnectionError::ConnectionClosed)
+            }
+        }
     }
 
     /// Reads `block_count` blocks starting at `lba`.
@@ -247,7 +374,12 @@ impl PinnedConnection {
 
     /// Writes `data` starting at `lba`. Data must contain whole blocks.
     pub fn write(&mut self, lba: u64, data: Vec<u8>, fua: bool) -> Result<u64, ConnectionError> {
-        let block_size = usize::try_from(self.ready.block_size)
+        self.ensure_ready()?;
+        let block_size = self
+            .ready_info()
+            .map(|ready| ready.block_size)
+            .ok_or(ConnectionError::ConnectionClosed)?;
+        let block_size = usize::try_from(block_size)
             .map_err(|_| ConnectionError::InvalidRequest("block size overflow"))?;
         if block_size == 0 || !data.len().is_multiple_of(block_size) {
             return Err(ConnectionError::InvalidRequest(
@@ -256,7 +388,7 @@ impl PinnedConnection {
         }
         let block_count = u64::try_from(data.len() / block_size)
             .map_err(|_| ConnectionError::InvalidRequest("block count overflow"))?;
-        match self.submit_and_wait(WindowsOperation::Write {
+        match self.submit_ready_and_wait(WindowsOperation::Write {
             lba,
             block_count,
             fua,
@@ -288,10 +420,18 @@ impl PinnedConnection {
         &mut self,
         operation: WindowsOperation,
     ) -> Result<OperationResult, ConnectionError> {
+        self.ensure_ready()?;
+        self.submit_ready_and_wait(operation)
+    }
+
+    fn submit_ready_and_wait(
+        &mut self,
+        operation: WindowsOperation,
+    ) -> Result<OperationResult, ConnectionError> {
         let submitted = self.translator.submit(operation, self.clock.now_ms())?;
         let operation_id = submitted.operation_id;
         let mut events = Vec::new();
-        write_output(&mut self.stream, submitted.output, &mut events)?;
+        self.handle_output(submitted.output, &mut events)?;
         loop {
             if let Some(completion) = events.iter().find_map(|event| match event {
                 TranslatorEvent::Completed(completion)
@@ -312,26 +452,277 @@ impl PinnedConnection {
             }) {
                 return Err(ConnectionError::HandshakeFailed(error));
             }
-            if self.translator.session_state().is_terminal() {
-                return Err(ConnectionError::ConnectionClosed);
+            match self.translator.session_state() {
+                SessionState::Suspended => {
+                    self.drop_stream_if_detached();
+                    return Err(ConnectionError::Translator(
+                        TranslatorError::SessionUnavailable,
+                    ));
+                }
+                state if state.is_terminal() => return Err(self.terminal_error()),
+                _ => {}
             }
-            let output = match self.reader.read_frame(&mut self.stream) {
-                Ok(Some(frame)) => self.translator.on_frame(frame, self.clock.now_ms())?,
+            let read_result = self.read_frame_once();
+            let output = match read_result {
+                Ok(Some(frame)) => {
+                    let now_ms = self.clock.now_ms();
+                    match self.translator.on_frame(frame, now_ms) {
+                        Ok(output) => output,
+                        Err(error) => {
+                            let lost = self.handle_transport_lost();
+                            return Err(operation_lost_error(operation_id, &lost, error.into()));
+                        }
+                    }
+                }
                 Ok(None) => {
-                    fail_transport(&mut self.translator, self.clock.now_ms());
+                    let lost = self.handle_transport_lost();
+                    return Err(operation_lost_error(
+                        operation_id,
+                        &lost,
+                        ConnectionError::ConnectionClosed,
+                    ));
+                }
+                Err(FrameIoError::Io(error)) if is_timeout(&error) => {
+                    let now_ms = self.clock.now_ms();
+                    match self.translator.poll(now_ms) {
+                        Ok(output) => output,
+                        Err(error) => {
+                            let lost = self.handle_transport_lost();
+                            return Err(operation_lost_error(operation_id, &lost, error.into()));
+                        }
+                    }
+                }
+                Err(error) => {
+                    let lost = self.handle_transport_lost();
+                    return Err(operation_lost_error(operation_id, &lost, error.into()));
+                }
+            };
+            self.handle_output(output, &mut events)?;
+        }
+    }
+
+    fn reconnect_reset(&mut self) -> Result<(), ConnectionError> {
+        match self.translator.session_state() {
+            SessionState::Suspended => {}
+            state if state.is_terminal() => return Err(self.terminal_error()),
+            _ => return Err(ConnectionError::ConnectionClosed),
+        }
+        self.drop_stream();
+        self.last_reset_rejection = None;
+        let stream = open_pinned_stream(&self.tls_client, &self.endpoint, self.server_fingerprint)?;
+        self.stream = Some(stream);
+        self.reader = FrameReader::new();
+        let result = self.perform_reset();
+        if let Err(error) = result {
+            self.invalidate_session();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn perform_reset(&mut self) -> Result<(), ConnectionError> {
+        let begin = self.translator.begin_reset(self.clock.now_ms())?;
+        let mut events = Vec::new();
+        self.handle_output(begin, &mut events)?;
+        self.pump_until_ready(&mut events)
+    }
+
+    fn pump_until_ready(
+        &mut self,
+        events: &mut Vec<TranslatorEvent>,
+    ) -> Result<(), ConnectionError> {
+        loop {
+            if events
+                .iter()
+                .any(|event| matches!(event, TranslatorEvent::Ready(_)))
+            {
+                return Ok(());
+            }
+            if let Some(error) = events.iter().find_map(|event| match event {
+                TranslatorEvent::BootstrapFailed(error) => Some(error.clone()),
+                _ => None,
+            }) {
+                return Err(ConnectionError::HandshakeFailed(error));
+            }
+            match self.translator.session_state() {
+                SessionState::Suspended => {
+                    return Err(ConnectionError::HandshakeFailed(
+                        TranslatorError::SessionUnavailable,
+                    ));
+                }
+                state if state.is_terminal() => return Err(self.terminal_error()),
+                _ => {}
+            }
+            let output = match self.read_frame_once() {
+                Ok(Some(frame)) => {
+                    let now_ms = self.clock.now_ms();
+                    match self.translator.on_frame(frame, now_ms) {
+                        Ok(output) => output,
+                        Err(error) => {
+                            self.handle_transport_lost();
+                            return Err(error.into());
+                        }
+                    }
+                }
+                Ok(None) => {
+                    self.handle_transport_lost();
                     return Err(ConnectionError::ConnectionClosed);
                 }
                 Err(FrameIoError::Io(error)) if is_timeout(&error) => {
-                    self.translator.poll(self.clock.now_ms())?
+                    let now_ms = self.clock.now_ms();
+                    match self.translator.poll(now_ms) {
+                        Ok(output) => output,
+                        Err(error) => {
+                            self.handle_transport_lost();
+                            return Err(error.into());
+                        }
+                    }
                 }
                 Err(error) => {
-                    fail_transport(&mut self.translator, self.clock.now_ms());
+                    self.handle_transport_lost();
                     return Err(error.into());
                 }
             };
-            write_output(&mut self.stream, output, &mut events)?;
+            self.handle_output(output, events)?;
         }
     }
+
+    fn handle_output(
+        &mut self,
+        output: TranslatorOutput,
+        events: &mut Vec<TranslatorEvent>,
+    ) -> Result<(), ConnectionError> {
+        for event in &output.client_events {
+            if let ClientEvent::ResetRejected { status } = event {
+                self.last_reset_rejection = Some(*status);
+            }
+        }
+        events.extend(output.events);
+        let write_result = if output.frames.is_empty() {
+            Ok(())
+        } else if let Some(stream) = self.stream.as_mut() {
+            let mut result = Ok(());
+            for frame in &output.frames {
+                if let Err(error) = write_frame(stream, frame) {
+                    result = Err(ConnectionError::Frame(error));
+                    break;
+                }
+            }
+            if result.is_ok() {
+                if let Err(error) = stream.flush() {
+                    result = Err(ConnectionError::Io(error));
+                }
+            }
+            result
+        } else {
+            Err(ConnectionError::ConnectionClosed)
+        };
+        if let Err(error) = write_result {
+            self.handle_transport_lost();
+            return Err(error);
+        }
+        self.drop_stream_if_detached();
+        Ok(())
+    }
+
+    fn handle_transport_lost(&mut self) -> TranslatorOutput {
+        self.drop_stream();
+        let now_ms = self.clock.now_ms();
+        self.translator
+            .on_transport_lost(now_ms)
+            .unwrap_or_default()
+    }
+
+    fn invalidate_session(&mut self) {
+        self.drop_stream();
+        let _ = self
+            .translator
+            .disconnect(REASON_SESSION_CLOSED, self.clock.now_ms());
+    }
+
+    fn drop_stream(&mut self) {
+        self.stream = None;
+        self.reader = FrameReader::new();
+    }
+
+    fn drop_stream_if_detached(&mut self) {
+        if matches!(
+            self.translator.session_state(),
+            SessionState::Suspended | SessionState::Failed | SessionState::Closed
+        ) {
+            self.drop_stream();
+        }
+    }
+
+    fn read_frame_once(&mut self) -> Result<Option<hdp::Frame>, FrameIoError> {
+        match self.stream.as_mut() {
+            Some(stream) => self.reader.read_frame(stream),
+            None => Err(FrameIoError::Io(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "connection stream is closed",
+            ))),
+        }
+    }
+
+    fn restore_poll_timeout(&self) -> io::Result<()> {
+        match self.stream.as_ref() {
+            Some(stream) => stream.set_read_timeout(Some(SESSION_READ_POLL)),
+            None => Ok(()),
+        }
+    }
+
+    fn maintenance_outcome(&self) -> MaintenanceOutcome {
+        match self.translator.session_state() {
+            SessionState::Active => MaintenanceOutcome::Active,
+            SessionState::Suspended => MaintenanceOutcome::Suspended,
+            state if state.is_terminal() => MaintenanceOutcome::Terminal,
+            _ => MaintenanceOutcome::Suspended,
+        }
+    }
+
+    fn terminal_error(&self) -> ConnectionError {
+        match self.last_reset_rejection {
+            Some(status) => ConnectionError::ResetRejected(status),
+            None => ConnectionError::ConnectionClosed,
+        }
+    }
+}
+
+fn operation_lost_error(
+    operation_id: u64,
+    output: &TranslatorOutput,
+    fallback: ConnectionError,
+) -> ConnectionError {
+    for event in &output.events {
+        if let TranslatorEvent::Completed(completion) = event {
+            if completion.operation_id == operation_id {
+                if let Err(error) = &completion.result {
+                    return ConnectionError::Translator(error.clone());
+                }
+            }
+        }
+    }
+    fallback
+}
+
+fn open_pinned_stream(
+    tls_client: &TlsClient,
+    endpoint: &str,
+    server_fingerprint: [u8; 32],
+) -> Result<ClientStream, ConnectionError> {
+    let tcp = connect_tcp(endpoint)?;
+    tcp.set_nodelay(true)?;
+    tcp.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT))?;
+    tcp.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT))?;
+    let stream = tls_client.connect(tcp)?;
+    if !stream.negotiated_tls13() || stream.peer_fingerprint() != &server_fingerprint {
+        return Err(ConnectionError::InvalidResponse(
+            "pinned TLS 1.3 peer mismatch",
+        ));
+    }
+    stream.set_read_timeout(Some(SESSION_READ_POLL))?;
+    stream.set_write_timeout(Some(SESSION_WRITE_TIMEOUT))?;
+    Ok(stream)
 }
 
 fn connect_tcp(endpoint: &str) -> Result<TcpStream, ConnectionError> {
@@ -352,26 +743,6 @@ fn connect_tcp(endpoint: &str) -> Result<TcpStream, ConnectionError> {
     Err(ConnectionError::Io(last_error.unwrap_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "no endpoint address")
     })))
-}
-
-fn write_output(
-    stream: &mut ClientStream,
-    output: TranslatorOutput,
-    events: &mut Vec<TranslatorEvent>,
-) -> Result<(), ConnectionError> {
-    if !output.frames.is_empty() {
-        for frame in &output.frames {
-            write_frame(stream, frame)?;
-        }
-        use std::io::Write as _;
-        stream.flush()?;
-    }
-    events.extend(output.events);
-    Ok(())
-}
-
-fn fail_transport(translator: &mut Translator, now_ms: u64) {
-    let _ = translator.on_transport_lost(now_ms);
 }
 
 fn is_timeout(error: &io::Error) -> bool {

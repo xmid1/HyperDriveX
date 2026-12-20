@@ -15,6 +15,7 @@ hdp = { path = "../../protocol/hdp" }
 hyperdrive-hdp-io = { path = "../../shared/hdp-io" }
 hyperdrive-secure-transport = { path = "../../shared/secure-transport" }
 hyperdrive-translator = { path = "../translator" }
+zeroize = "1.9"
 
 [dev-dependencies]
 hyperdrive-android-transport = { path = "../../android/transport" }

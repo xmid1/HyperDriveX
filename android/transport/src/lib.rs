@@ -14,9 +14,10 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hdp::session::{ServerAuth, AUTH_TLS_EXPORTER_LABEL};
+use hdp::session::{ServerAuth, SessionState, AUTH_TLS_EXPORTER_LABEL};
+use hdp::MessageType;
 use hyperdrive_hdp_io::{write_frames, FrameIoError, FrameReader};
 use hyperdrive_secure_transport::{
     accept_pairing_connection, DeviceIdentity, PairingAcceptance, PairingError, PairingOffer,
@@ -28,6 +29,7 @@ use subtle::ConstantTimeEq;
 const ACCEPT_IDLE_SLEEP: Duration = Duration::from_millis(20);
 const SESSION_READ_TIMEOUT: Duration = Duration::from_millis(200);
 const SESSION_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A computer identity retained in the server pin set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,83 +432,145 @@ fn serve_hdp_session(
 }
 
 fn run_hdp_session(stream: &mut ServerStream, shared: &Arc<Shared>) -> Result<(), TransportError> {
-    let auth = if shared.require_auth {
-        let mut key = [0_u8; 32];
-        stream.export_keying_material(&mut key, AUTH_TLS_EXPORTER_LABEL, None)?;
-        let challenge = random_nonzero_32()?;
-        Some(ServerAuth::tls_exporter(key, challenge))
-    } else {
-        None
-    };
-    let server_nonce = random_nonzero_16()?;
-    let session_id = random_nonzero_u64()?;
-    {
-        let mut host = shared
-            .host
-            .lock()
-            .map_err(|_| TransportError::LockPoisoned)?;
-        host.reset_session(server_nonce, session_id, auth)?;
-    }
-    shared.total_sessions.fetch_add(1, Ordering::AcqRel);
     stream.set_read_timeout(Some(SESSION_READ_TIMEOUT))?;
     stream.set_write_timeout(Some(SESSION_WRITE_TIMEOUT))?;
     let mut reader = FrameReader::new();
 
-    while !shared.stop.load(Ordering::Acquire) {
-        match reader.read_frame(stream) {
-            Ok(Some(frame)) => {
-                let (output, state) = {
-                    let mut host = shared
-                        .host
-                        .lock()
-                        .map_err(|_| TransportError::LockPoisoned)?;
-                    match host.on_frame(frame, unix_ms()) {
-                        Ok(output) => {
-                            let state = host.state();
-                            (output, state)
-                        }
-                        Err(error) => {
-                            record_error(shared, error.to_string());
-                            break;
-                        }
+    // The first frame selects the association lifecycle. A fresh HELLO starts
+    // a new ServerSession (with its own TLS-exporter AUTH challenge); a
+    // SESSION_RESET is only accepted when ServerHost already holds a suspended
+    // session, so a reconnecting client resumes the existing HDP session and
+    // storage state without consuming a new session ID.
+    let first = {
+        let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
+        loop {
+            if shared.stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            match reader.read_frame(stream) {
+                Ok(Some(frame)) => break frame,
+                Ok(None) => return Ok(()),
+                Err(FrameIoError::Io(error)) if is_session_read_timeout(&error) => {
+                    if Instant::now() >= deadline {
+                        record_error(shared, "timed out waiting for first HDP frame".to_owned());
+                        return Ok(());
                     }
-                };
-                write_frames(stream, &output.frames)?;
-                stream.flush()?;
-                if state.is_terminal() {
-                    break;
+                    continue;
+                }
+                Err(error) => {
+                    record_error(shared, error.to_string());
+                    return Ok(());
                 }
             }
-            Ok(None) => break,
-            Err(FrameIoError::Io(error))
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
+        }
+    };
+
+    match first.header.message_type {
+        MessageType::Hello => {
+            let auth = if shared.require_auth {
+                let mut key = [0_u8; 32];
+                stream.export_keying_material(&mut key, AUTH_TLS_EXPORTER_LABEL, None)?;
+                let challenge = random_nonzero_32()?;
+                Some(ServerAuth::tls_exporter(key, challenge))
+            } else {
+                None
+            };
+            let server_nonce = random_nonzero_16()?;
+            let session_id = random_nonzero_u64()?;
             {
-                let (output, state) = {
-                    let mut host = shared
-                        .host
-                        .lock()
-                        .map_err(|_| TransportError::LockPoisoned)?;
-                    let output = host.poll(unix_ms())?;
-                    (output, host.state())
-                };
-                if !output.frames.is_empty() {
-                    write_frames(stream, &output.frames)?;
-                    stream.flush()?;
+                let mut host = shared
+                    .host
+                    .lock()
+                    .map_err(|_| TransportError::LockPoisoned)?;
+                host.reset_session(server_nonce, session_id, auth)?;
+            }
+            shared.total_sessions.fetch_add(1, Ordering::AcqRel);
+        }
+        MessageType::SessionReset => {
+            let resumable = {
+                let host = shared
+                    .host
+                    .lock()
+                    .map_err(|_| TransportError::LockPoisoned)?;
+                host.state() == SessionState::Suspended
+                    && host.session_id() == first.header.session_id
+            };
+            if !resumable {
+                record_error(
+                    shared,
+                    "SESSION_RESET rejected: no matching suspended HDP session".to_owned(),
+                );
+                return Ok(());
+            }
+        }
+        other => {
+            record_error(shared, format!("unexpected first HDP frame: {other:?}"));
+            return Ok(());
+        }
+    }
+
+    let mut pending_first = Some(first);
+    while !shared.stop.load(Ordering::Acquire) {
+        let frame = if let Some(frame) = pending_first.take() {
+            frame
+        } else {
+            match reader.read_frame(stream) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(FrameIoError::Io(error)) if is_session_read_timeout(&error) => {
+                    let (output, state) = {
+                        let mut host = shared
+                            .host
+                            .lock()
+                            .map_err(|_| TransportError::LockPoisoned)?;
+                        let output = host.poll(unix_ms())?;
+                        (output, host.state())
+                    };
+                    if !output.frames.is_empty() {
+                        write_frames(stream, &output.frames)?;
+                        stream.flush()?;
+                    }
+                    if state.is_terminal() {
+                        break;
+                    }
+                    continue;
                 }
-                if state.is_terminal() {
+                Err(error) => {
+                    record_error(shared, error.to_string());
                     break;
                 }
             }
-            Err(error) => {
-                record_error(shared, error.to_string());
-                break;
+        };
+        let (output, state) = {
+            let mut host = shared
+                .host
+                .lock()
+                .map_err(|_| TransportError::LockPoisoned)?;
+            match host.on_frame(frame, unix_ms()) {
+                Ok(output) => {
+                    let state = host.state();
+                    (output, state)
+                }
+                Err(error) => {
+                    record_error(shared, error.to_string());
+                    break;
+                }
             }
+        };
+        write_frames(stream, &output.frames)?;
+        stream.flush()?;
+        if state.is_terminal() {
+            break;
         }
     }
     Ok(())
+}
+
+fn is_session_read_timeout(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 fn find_paired(paired: &[PairedClient], fingerprint: &[u8; 32]) -> Option<PairedClient> {

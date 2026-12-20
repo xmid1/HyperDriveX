@@ -1,13 +1,14 @@
 # HyperDrive Desktop (Windows)
 
 Status: **IMPLEMENTED on Windows; partially verified.** The Rust workspace
-builds on Windows and all 324 workspace tests pass on the Windows host (see
+builds on Windows and all 330 workspace tests pass on the Windows host (see
 `../docs/TEST_RESULTS.md`), including 72 `hdp` tests, 16 `secure-transport`,
-20 `encryption`, 7 `control-api`, 61 tests for the in-house loopback iSCSI
-target and 27 for the service. Release binaries `hyperdrive-service.exe` and
-`hyperdrive-desktop.exe` were built and smoke-tested (the latest 2026-12-20
-secret-hygiene/HKDF rebuild passed tests/release build; the console/iSCSI
-smokes were run on the earlier 2,840,576-byte build). The kernel driver package
+20 `encryption`, 7 `control-api`, 5 connection runtime, 61 tests for the
+in-house loopback iSCSI target and 28 for the service. Release binaries
+`hyperdrive-service.exe` and `hyperdrive-desktop.exe` were built and
+smoke-tested (the latest 2026-12-20 heartbeat/reconnect rebuild passed
+tests/release build; the console/iSCSI smokes were run on the earlier
+2,840,576-byte build). The kernel driver package
 and installer/SCM path remain unverified. The loopback iSCSI target is verified
 locally only with in-house loopback initiators; in a user field run on
 2026-12-19 (console-mode service, ADB forwarding to `127.0.0.1:41443`), the
@@ -15,7 +16,7 @@ supplied `service.log` + diagnostics show the real Windows iSCSI Initiator
 logging in/out (one active 1 GiB session, 41,326 SCSI commands,
 reads/writes/2 flushes, zero protocol errors), and the user reports Disk
 Management/GPT/NTFS plus installing and launching Counter-Strike 1.6 from the
-disk. Raw Disk Management/NTFS output, TRIM (`unmaps=0`), reconnect, SCM
+disk. Raw Disk Management/NTFS output, TRIM (`unmaps=0`), real field reconnect, SCM
 install, Wi-Fi/tethering, and iSCSI benchmarks remain unverified and not
 reproduced here — see below.
 
@@ -27,9 +28,12 @@ reproduced here — see below.
   reads, maps errors, handles transport loss/reset. Tested against a mock HDP
   server (8 tests).
 - `connection/` (`hyperdrive-windows-connection`): blocking TCP + pinned TLS 1.3
-  connection runtime with exporter-bound HDP AUTH driving the translator. Single
-  in-flight operation; no pipelining or built-in close/reconnect helper yet.
-  2 loopback tests.
+  connection runtime with exporter-bound HDP AUTH driving the translator.
+  Single in-flight operation (no pipelining); heartbeats are maintained by
+  `maintain()` and a suspended session is lazily reconnected with pinned TLS +
+  `SESSION_RESET` + bootstrap, preserving the HDP session. In-flight failures
+  are returned honestly without hidden resubmission; rejected resets are
+  terminal. 5 loopback tests.
 - `transport/` (`hyperdrive-transport`): sans-I/O adaptive bearer scoring,
   hysteresis, chunk sizing, and migration/failover state machine. Not wired to
   the service; no discovery or multi-bearer I/O (11 tests).
@@ -181,17 +185,21 @@ core with the in-memory `Vault` and is kept for API/test compatibility
 ## Verified on this host
 
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
-  warnings`, `cargo test --workspace`: PASS (324 tests, including 72 `hdp`, 16
-  `secure-transport`, 20 `encryption`, 7 `control-api`, 61 `hyperdrive-iscsi`,
-  27 service, 11 desktop).
-- Release build of service and desktop (2026-12-20): PASS
-  (`hyperdrive-service.exe` 2,847,232 bytes, SHA-256
-  `07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`;
+  warnings`, `cargo test --workspace`: PASS (330 tests, including 72 `hdp`, 16
+  `secure-transport`, 20 `encryption`, 7 `control-api`, 5 connection, 61
+  `hyperdrive-iscsi`, 28 service, 11 desktop).
+- Release build of service and desktop (2026-12-20 heartbeat/reconnect pass):
+  PASS (`hyperdrive-service.exe` 2,874,880 bytes, SHA-256
+  `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`;
   `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`). The
   console/iSCSI smoke rows below were run on the earlier 2,840,576-byte
-  service build; the HDP-hardening and 2026-12-20 secret-hygiene/HKDF rebuilds
-  passed fmt/clippy/tests/release build and their smokes were not repeated.
+  service build; the HDP-hardening, secret-hygiene/HKDF, and heartbeat/reconnect
+  rebuilds passed fmt/clippy/tests/release build and their smokes were not
+  repeated.
+- Service integration tests (`tests/runtime.rs`): transport-loss suspension and
+  lazy `SESSION_RESET` reconnect preserving the session ID (including the
+  driver-packet path), among the 8 runtime tests.
 - Service `--version`, `--help`, foreground `--console` smoke (ready banner,
   files created, clean stop), iSCSI console smoke (`--iscsi --iscsi-bind
   127.0.0.1:0`: listening banner printed, listener start/stop logged, exit 0,
@@ -209,7 +217,8 @@ core with the in-memory `Vault` and is kept for API/test compatibility
 
 - Reproduction here of the user-reported 2026-12-19 field run, and raw
   `iscsicli`/Disk Management/`Get-Disk`/`Get-Volume`/NTFS output, TRIM/UNMAP
-  (`unmaps=0`), read-only export, disconnect/reconnect, Wi-Fi/USB tethering,
+  (`unmaps=0`), read-only export, real field disconnect/reconnect (local
+  loopback proxy/transport tests cover lazy reconnect only), Wi-Fi/USB tethering,
   copy/`diskspd` timing, and any storage benchmark. The supplied
   `service.log` + diagnostics show real Windows iSCSI Initiator login/logout,
   one active 1 GiB session, 41,326 SCSI commands, 27,721 reads, 13,222 writes,

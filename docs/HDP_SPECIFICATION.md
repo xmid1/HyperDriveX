@@ -8,9 +8,13 @@ connection runtime (and the Windows service's pairing/connection path) exercise
 pinned TLS/TCP with the proposed TLS-exporter AUTH method in loopback/host
 tests. The Windows service, desktop app, local encrypted vault, and IOCTL ABI
 are implemented and host-tested; the Storport miniport has source/INF/scripts
-only and is **UNVERIFIED**. Discovery, adaptive failover, multi-bearer
-migration, and recovery execution remain **PLANNED**, and the proposed AUTH
-transcript still awaits independent security review (`Date: 2026-12-20`).
+only and is **UNVERIFIED**. The Windows client enables heartbeat maintenance and
+lazily resumes a suspended session with `SESSION_RESET` + bootstrap; the Android
+transport accepts a matching first-frame `SESSION_RESET` for a suspended session
+without a new session open/AUTH. These paths are loopback-tested, not verified on
+a real device or field disconnect. Discovery, adaptive failover, multi-bearer
+migration, and broader recovery execution remain **PLANNED**, and the proposed
+AUTH transcript still awaits independent security review (`Date: 2026-12-20`).
 
 Normative reference implementation: `protocol/hdp/`.
 Shared vectors: `protocol/test_vectors/hdp_v1_vectors.json`.
@@ -267,6 +271,15 @@ Retry rules:
   instead of being answered from a cached error.
 - Heartbeats are not retransmitted. An unanswered heartbeat suspends the client
   session; it does not certify that pending writes failed.
+- The Windows client sends heartbeats from `PinnedConnection::maintain()` using
+  the configured interval/timeout (defaults 2 s / 10 s) and the service loop
+  polls maintenance while idle. A transport loss or timeout moves the session to
+  `SUSPENDED`; the next operation/maintenance pass opens a fresh pinned TLS 1.3
+  stream and sends `SESSION_RESET` with the last committed sequence, then
+  re-runs bootstrap (`DEVICE_INFO` + `GET_CAPACITY`) before new I/O. An operation
+  already in flight when the transport fails is failed to its caller rather
+  than reconnected and resubmitted; a reset rejection is terminal. Recovery is
+  lazy, not a background dialer.
 
 ### 6.6 Implemented session profile
 
@@ -334,6 +347,16 @@ key material.
 - The server sends DISCONNECT (request direction) on handshake or idle timeout.
   The client suspends after heartbeat timeout or transport loss; it resumes only
   after a successful SESSION_RESET reconciliation.
+- Android transport association dispatch (2026-12-20): the first frame on a new
+  TLS association selects the lifecycle. A fresh `HELLO` starts a new
+  `ServerHost` session and increments `total_sessions`; a first-frame
+  `SESSION_RESET` is accepted only when the existing host session is
+  `SUSPENDED` and the frame's session ID matches, in which case it resumes the
+  same logical session without a new session ID, `total_sessions` increment, or
+  AUTH challenge. A stray/mismatched reset is rejected and the association
+  closes. Because AUTH is part of session open, it is not repeated on reset;
+  the resumed association relies on the already-pinned mutual TLS 1.3 client
+  certificate.
 
 ### 6.7 Durability
 

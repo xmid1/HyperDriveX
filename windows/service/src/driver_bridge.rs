@@ -7,7 +7,6 @@
 //! this logic pure makes it testable with mock backends without a kernel
 //! driver.
 
-use hdp::session::SessionState;
 use hyperdrive_translator::TranslatorError;
 use hyperdrive_windows_abi::{
     AbiError, HdxCompletionHeader, HdxRequestHeader, HDX_ABI_VERSION, HDX_MAX_REQUEST_BLOCKS,
@@ -115,12 +114,8 @@ impl<'a> RemoteBackend<'a> {
         }
     }
 
-    fn ensure_active(&self) -> Result<(), BackendError> {
-        if self.connection.session_state() == SessionState::Active {
-            Ok(())
-        } else {
-            Err(BackendError::NotConnected)
-        }
+    fn ensure_active(&mut self) -> Result<(), BackendError> {
+        self.connection.ensure_ready().map_err(map_connection_error)
     }
 }
 
@@ -181,9 +176,9 @@ impl BlockBackend for RemoteBackend<'_> {
 
 fn map_connection_error(error: ConnectionError) -> BackendError {
     match error {
-        ConnectionError::ConnectionClosed | ConnectionError::HandshakeFailed(_) => {
-            BackendError::NotConnected
-        }
+        ConnectionError::ConnectionClosed
+        | ConnectionError::HandshakeFailed(_)
+        | ConnectionError::ResetRejected(_) => BackendError::NotConnected,
         ConnectionError::Translator(translator) => match translator {
             TranslatorError::OutOfRange => BackendError::OutOfRange,
             TranslatorError::ReadOnly | TranslatorError::TrimNotAllowed => {

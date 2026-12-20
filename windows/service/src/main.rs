@@ -306,6 +306,7 @@ fn run_until_stopped(
                 break;
             }
         }
+        running.runtime.maintain_connection();
         thread::sleep(WAIT_POLL_INTERVAL);
     }
 

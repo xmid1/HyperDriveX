@@ -26,7 +26,9 @@ use hyperdrive_windows_abi::{
     AbiError, HdxDeviceConfig, HdxDeviceState, HdxVersionInfo, HDX_ABI_VERSION, HDX_PRODUCT_ID,
     HDX_VENDOR_ID,
 };
-use hyperdrive_windows_connection::{ConnectionConfig, ConnectionError, PinnedConnection};
+use hyperdrive_windows_connection::{
+    ConnectionConfig, ConnectionError, MaintenanceOutcome, PinnedConnection,
+};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -53,6 +55,9 @@ pub(crate) struct ActiveConnection {
     server_id: String,
     endpoint: String,
     pub(crate) connection: PinnedConnection,
+    /// Whether the last maintenance pass left this connection suspended and
+    /// has already been reported in the service log.
+    suspended_logged: bool,
 }
 
 impl fmt::Debug for ActiveConnection {
@@ -490,13 +495,91 @@ impl Runtime {
         })
     }
 
-    /// Returns whether the service currently holds an HDP connection.
+    /// Returns whether the service currently holds an active, bootstrapped
+    /// HDP connection.
     #[must_use]
     pub fn is_connected(&self) -> bool {
         self.connection
             .lock()
-            .map(|guard| guard.is_some())
+            .map(|guard| {
+                guard.as_ref().is_some_and(|active| {
+                    active.connection.session_state() == SessionState::Active
+                        && active.connection.ready_info().is_some()
+                })
+            })
             .unwrap_or(false)
+    }
+
+    /// Runs one non-blocking maintenance pass over the active connection.
+    ///
+    /// The main service loop calls this regularly so idle heartbeat timers
+    /// advance and transport loss or heartbeat timeouts are detected while no
+    /// request is pending. Suspended connections stay registered so the next
+    /// operation can lazily reconnect with `SESSION_RESET`. Terminal failures
+    /// are reported once and the connection is dropped.
+    pub fn maintain_connection(&self) {
+        let mut guard = match self.connection.try_lock() {
+            Ok(guard) => guard,
+            // An in-flight operation holds the connection and is already
+            // driving its timers/reads; never stall the service loop on it.
+            Err(std::sync::TryLockError::WouldBlock) => return,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        };
+        let Some(active) = guard.as_mut() else {
+            return;
+        };
+        match active.connection.maintain() {
+            MaintenanceOutcome::Active => {
+                if active.suspended_logged {
+                    active.suspended_logged = false;
+                    let session = active
+                        .connection
+                        .ready_info()
+                        .map(|ready| ready.session_id.to_string())
+                        .unwrap_or_else(|| "unknown".to_owned());
+                    self.logger.info(format!(
+                        "connection to {} recovered (session {session})",
+                        active.endpoint
+                    ));
+                }
+            }
+            MaintenanceOutcome::Suspended => {
+                if !active.suspended_logged {
+                    active.suspended_logged = true;
+                    self.logger.warn(format!(
+                        "connection to {} suspended; will reconnect on next operation",
+                        active.endpoint
+                    ));
+                }
+            }
+            MaintenanceOutcome::Terminal => {
+                let endpoint = active.endpoint.clone();
+                let state = active.connection.session_state();
+                let _ = guard.take();
+                self.logger.warn(format!(
+                    "connection to {endpoint} failed terminally (state {state}); disconnected"
+                ));
+            }
+        }
+    }
+
+    /// Lazily reconnects or refreshes a connection before new I/O and logs
+    /// recovery once after a suspended period.
+    fn prepare_active(&self, active: &mut ActiveConnection) -> Result<(), ConnectionError> {
+        active.connection.ensure_ready()?;
+        if active.suspended_logged {
+            active.suspended_logged = false;
+            let session = active
+                .connection
+                .ready_info()
+                .map(|ready| ready.session_id.to_string())
+                .unwrap_or_else(|| "unknown".to_owned());
+            self.logger.info(format!(
+                "reconnected to {} (session {session})",
+                active.endpoint
+            ));
+        }
+        Ok(())
     }
 
     fn paired_count(&self) -> usize {
@@ -521,7 +604,7 @@ impl Runtime {
         if active.connection.session_state() != SessionState::Active {
             return None;
         }
-        let ready = active.connection.ready_info();
+        let ready = active.connection.ready_info()?;
         Some(BridgeGeometry {
             block_size: ready.block_size,
             total_blocks: ready.total_blocks,
@@ -537,7 +620,7 @@ impl Runtime {
         if active.connection.session_state() != SessionState::Active {
             return None;
         }
-        let ready = active.connection.ready_info();
+        let ready = active.connection.ready_info()?;
         let mut serial = String::from("HDX-");
         let id = &active.server_id;
         serial.push_str(&id[..id.len().min(12)]);
@@ -562,8 +645,11 @@ impl Runtime {
             }
         };
         if let Some(active) = guard.as_mut() {
-            if active.connection.session_state() == SessionState::Active {
-                let ready = active.connection.ready_info().clone();
+            let ready = match self.prepare_active(active) {
+                Ok(()) => active.connection.ready_info().cloned(),
+                Err(_) => None,
+            };
+            if let Some(ready) = ready {
                 let geometry = BridgeGeometry {
                     block_size: ready.block_size,
                     total_blocks: ready.total_blocks,
@@ -573,6 +659,9 @@ impl Runtime {
                 let transaction_id = self.next_transaction_id();
                 let mut backend = RemoteBackend::new(&mut active.connection, transaction_id);
                 return process_request_packet(Some(&mut backend), &geometry, packet);
+            }
+            if active.connection.session_state().is_terminal() {
+                let _ = guard.take();
             }
         }
         process_request_packet(None, &BridgeGeometry::disconnected(), packet)
@@ -749,7 +838,10 @@ impl Runtime {
     fn connection_summary(&self) -> Option<ConnectionSummary> {
         let guard = self.connection.lock().ok()?;
         let active = guard.as_ref()?;
-        let ready = active.connection.ready_info();
+        if active.connection.session_state() != SessionState::Active {
+            return None;
+        }
+        let ready = active.connection.ready_info()?;
         Some(ConnectionSummary {
             server_id: active.server_id.clone(),
             endpoint: active.endpoint.clone(),
@@ -873,11 +965,7 @@ impl Runtime {
             requested_flags: SESSION_FLAG_ALLOW_TRIM,
             offered_max_payload: hdp::MAX_PAYLOAD_LEN,
             features: 0,
-            timeouts: Timeouts {
-                heartbeat_interval_ms: 0,
-                heartbeat_timeout_ms: 0,
-                ..Timeouts::default()
-            },
+            timeouts: Timeouts::default(),
             duplicate_window_ms: 30_000,
             duplicate_capacity: 1024,
         };
@@ -893,7 +981,11 @@ impl Runtime {
                 .warn(format!("connect to {} failed: {mapped}", record.endpoint));
             mapped
         })?;
-        let ready = connection.ready_info().clone();
+        let Some(ready) = connection.ready_info().cloned() else {
+            return Err(ServiceError::Connection(
+                "connection bootstrap produced no ready geometry".to_owned(),
+            ));
+        };
         {
             let mut guard = self
                 .connection
@@ -903,6 +995,7 @@ impl Runtime {
                 server_id: record.server_id.clone(),
                 endpoint: record.endpoint.clone(),
                 connection,
+                suspended_logged: false,
             });
         }
         let summary = ConnectionSummary {
@@ -960,15 +1053,28 @@ impl Runtime {
             .lock()
             .map_err(|_| ServiceError::Internal("connection lock is poisoned".to_owned()))?;
         let active = match guard.as_mut() {
-            Some(active) if active.connection.session_state() == SessionState::Active => active,
-            Some(_) => {
-                let _ = guard.take();
-                return Err(ServiceError::NotConnected);
-            }
+            Some(active) => active,
             None => return Err(ServiceError::NotConnected),
         };
-        let mut next_tx = || self.next_transaction_id();
-        operation(&mut active.connection, &mut next_tx).map_err(map_connection_error)
+        if let Err(error) = self.prepare_active(active) {
+            if active.connection.session_state().is_terminal() {
+                let _ = guard.take();
+            }
+            return Err(map_connection_error(error));
+        }
+        let result = {
+            let mut next_tx = || self.next_transaction_id();
+            operation(&mut active.connection, &mut next_tx)
+        };
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if active.connection.session_state().is_terminal() {
+                    let _ = guard.take();
+                }
+                Err(map_connection_error(error))
+            }
+        }
     }
 
     /// Reads remote blocks through the active HDP connection.
@@ -979,7 +1085,10 @@ impl Runtime {
     ) -> Result<RemoteReadResult, ServiceError> {
         validate_io_block_count(block_count)?;
         let data = self.with_active_connection(|connection, _| {
-            let expected = connection.ready_info().block_size;
+            let expected = connection
+                .ready_info()
+                .ok_or(ConnectionError::ConnectionClosed)?
+                .block_size;
             let bytes = connection.read(lba, u64::from(block_count))?;
             let expected_len = usize::try_from(block_count)
                 .ok()
@@ -1013,7 +1122,10 @@ impl Runtime {
             ));
         }
         let block_count = self.with_active_connection(|connection, _| {
-            let block_size = connection.ready_info().block_size as usize;
+            let block_size = connection
+                .ready_info()
+                .ok_or(ConnectionError::ConnectionClosed)?
+                .block_size as usize;
             if block_size == 0 || !bytes.len().is_multiple_of(block_size) {
                 return Err(ConnectionError::InvalidRequest(
                     "write data must contain whole blocks",
@@ -1131,9 +1243,9 @@ fn map_connect_error(error: ConnectionError) -> ServiceError {
 
 fn map_connection_error(error: ConnectionError) -> ServiceError {
     match error {
-        ConnectionError::ConnectionClosed | ConnectionError::HandshakeFailed(_) => {
-            ServiceError::NotConnected
-        }
+        ConnectionError::ConnectionClosed
+        | ConnectionError::HandshakeFailed(_)
+        | ConnectionError::ResetRejected(_) => ServiceError::NotConnected,
         ConnectionError::Translator(translator) => match translator {
             TranslatorError::OutOfRange => {
                 ServiceError::InvalidRequest("block range exceeds device capacity".to_owned())

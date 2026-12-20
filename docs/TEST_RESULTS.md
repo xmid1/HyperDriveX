@@ -4,11 +4,12 @@ Date: 2026-12-20
 
 Status: **Windows host Rust workspace, release binaries, driver stub/harness
 checks, service/desktop smoke tests, and in-house loopback iSCSI tests pass.
-The latest local pass (2026-12-20: secret hygiene, RFC 5869 HKDF-SHA256 epoch
-derivation, and secure-transport validation) passes fmt/clippy/**324 tests**
-and rebuilds both release binaries; the console/iSCSI/desktop smokes were run
-on earlier binaries (2,840,576-byte service build) and were not repeated on
-this rebuild. A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
+The latest local pass (2026-12-20: HDP heartbeat maintenance and automatic
+`SESSION_RESET` reconnect across the Windows connection/service runtime and
+Android transport) passes fmt/clippy/**330 tests** and rebuilds both release
+binaries (`hyperdrive-service.exe` 2,874,880 bytes); the console/iSCSI/desktop
+smokes were last run on an earlier 2,840,576-byte service build and were not
+repeated on this rebuild. A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
 supplies `service.log` + diagnostics showing real Windows iSCSI Initiator
 login/logout cycles, an active 1 GiB session, 41,326 SCSI commands, and zero
 protocol errors; the user reports Disk Management/GPT/NTFS and running
@@ -47,22 +48,26 @@ cargo build --workspace --release
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS (exit 0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) |
-| `cargo test --workspace` | PASS — **324 passed, 0 failed, 0 ignored** across 31 test binaries with tests (43 harness invocations including empty unit targets) and 18 doc-test suites (0 doc tests) |
+| `cargo test --workspace` | PASS — **330 passed, 0 failed, 0 ignored** across 31 test binaries with tests (43 harness invocations including empty unit targets) and 18 doc-test suites (0 doc tests) |
 | `cargo build --workspace --release` | PASS (exit 0) |
 
 Logs from the run are kept in the session temp directory as
 `cargo-test-workspace.log` and `cargo-build-release.log` (plus the current
 `test.log`, `clippy.log`, and `release-build.log`).
 
-Release artifacts (`target/release/`, 2026-12-20 14:00 local; both binaries
-rebuilt after the secret-hygiene/HKDF/secure-transport pass):
+Release artifacts (`target/release/`, 2026-12-20 14:48 local for the service
+heartbeat/reconnect build; desktop unchanged at 14:00 and not rebuilt by the
+final `cargo build`, verified present with its prior hash):
 
 | Binary | Size (bytes) | SHA-256 |
 | --- | ---: | --- |
-| `hyperdrive-service.exe` | 2,847,232 | `07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03` |
+| `hyperdrive-service.exe` | 2,874,880 | `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16` |
 | `hyperdrive-desktop.exe` | 7,499,776 | `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130` |
 
-Earlier local builds (now superseded): HDP-hardening `hyperdrive-service.exe`
+Earlier local builds (now superseded): the secret-hygiene/HKDF pass produced
+`hyperdrive-service.exe` 2,847,232 bytes
+(`07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`);
+HDP-hardening `hyperdrive-service.exe`
 2,845,184 bytes (`80131AF913884F137AC6D47AE9D75CFE89056D482167E4CB8940F313043C8B20`)
 and `hyperdrive-desktop.exe` 7,499,776 bytes
 (`1155BA90674760AA50730CDABA6CFDFB3A039889B82F4538FA2263998BC7F015`).
@@ -71,30 +76,30 @@ These local binaries are unsigned and have not been published; the assets on
 release `v0.1.0-test.1` (id `489124813`, prerelease, tag `e5734c9`) predate
 both the HDP hardening commit `a91d67f` and this pass.
 
-## 3. Rust test breakdown (324 passed)
+## 3. Rust test breakdown (330 passed)
 
 | Crate | Test target(s) | Tests |
 | --- | --- | ---: |
 | `protocol/hdp` | unit 8, `malformed` 8, `protocol` 7, `session` 48, `vectors` 1 | 72 |
 | `android/jni` | `host` | 4 |
 | `android/storage-engine` | unit 3, `service` 4, `store` 32 | 39 |
-| `android/transport` | `transport` (loopback) | 3 |
+| `android/transport` | `transport` (loopback) | 5 |
 | `android/server` | `host` | 5 |
 | `windows/translator` | `translator` (mock server) | 8 |
 | `windows/transport` | `transport` | 11 |
-| `windows/connection` | `connection` (loopback TLS/HDP) | 2 |
+| `windows/connection` | `connection` (loopback TLS/HDP) | 5 |
 | `windows/bridge` | `adapter` 8, `bridge` 11 | 19 |
 | `windows/cache` | `cache` | 7 |
 | `windows/dpapi` | unit (Windows) | 2 |
 | `windows/encryption` | unit 4, `encryption` 12, `migration` 4 | 20 |
 | `windows/iscsi` | unit 45, `loopback` 16 | 61 |
-| `windows/service` | unit 14 (incl. 4 `ServiceIscsiBackend`), `iscsi` 5, `runtime` 7, `service` 1 | 27 |
+| `windows/service` | unit 14 (incl. 4 `ServiceIscsiBackend`), `iscsi` 5, `runtime` 8, `service` 1 | 28 |
 | `windows/desktop` | unit | 11 |
 | `shared/control-api` | unit | 7 |
 | `shared/secure-transport` | `transport` | 16 |
 | `shared/hdp-io` | `io` | 2 |
 | `shared/windows-abi` | unit | 8 |
-| **Total** | | **324** |
+| **Total** | | **330** |
 
 ### 3.1 Coverage added in the 2026-12-19 loopback iSCSI pass
 
@@ -229,6 +234,44 @@ were intentionally left unchanged; all previous tests still pass.
   `pairing_unsupported_version_is_reported_over_tls` exercise malformed and
   unsupported-version requests over pinned TLS and check returned statuses.
 
+### 3.5 Coverage added in the 2026-12-20 heartbeat/reconnect pass
+
+- **`windows/connection` (`connection`, 5 tests; net +3):**
+  `connects_with_auth_reads_writes_flushes_unmaps_and_reconnects` exercises
+  pinned TLS 1.3 + exporter AUTH, read/write/FUA/flush/unmap, and reconnect;
+  `connect_fails_when_server_pin_is_wrong` rejects a mismatched server pin;
+  `heartbeat_maintenance_detects_timeout_and_resumes_with_session_reset` drives
+  heartbeat timeouts through `maintain()` and resumes the same HDP session via
+  `SESSION_RESET` + bootstrap; `in_flight_failure_is_honest_and_next_read_reconnects`
+  verifies an operation in flight during transport loss fails without hidden
+  retry/resubmission while the next read reconnects; and
+  `rejected_session_reset_is_terminal_and_reported` surfaces
+  `ConnectionError::ResetRejected(status)` and keeps the session terminal.
+  The pinned client/endpoint/fingerprint live inside `PinnedConnection`; old
+  streams are dropped before reconnect, and the TLS-exporter AUTH key is derived
+  into `Zeroizing<[u8; 32]>`.
+- **`windows/service` (`tests/runtime.rs`, 8 tests; +1):**
+  `service_suspends_on_transport_loss_and_reconnects_with_session_reset` pairs
+  through a real loopback phone harness, routes the persisted endpoint through
+  a controllable loopback `TcpProxy`, writes/flushes/reads, cuts the proxy, and
+  polls `Runtime::maintain_connection()` until the connection is suspended
+  (status connection, bridge geometry, and driver config all become `None`).
+  The next `remote_read` lazily reconnects with `SESSION_RESET` and preserves
+  the original session ID and data while the phone still reports
+  `total_sessions == 1`; a second cut validates the same lazy reconnect path
+  from `execute_driver_packet`. `Connect` now enables `Timeouts::default()`
+  heartbeats (2 s interval / 10 s timeout), and the console loop calls
+  `maintain_connection()` each tick.
+- **`android/transport` (`transport`, 5 tests; +2):**
+  `session_reset_resumes_suspended_hdp_session_without_new_session_id` reconnects
+  with first-frame `SESSION_RESET` and resumes the existing suspended
+  `ServerHost` session without incrementing `total_sessions` or opening a new
+  session; `stray_session_reset_without_suspended_session_is_rejected` rejects
+  a reset that does not match a suspended session. Fresh `HELLO` still starts a
+  new session (and counts it), while AUTH is performed only on that fresh
+  session open, not repeated on `SESSION_RESET` (reconnect relies on the pinned
+  mutual TLS 1.3 transport).
+
 ## 4. Smoke tests and script checks on this host
 
 | Check | Result |
@@ -246,8 +289,9 @@ were intentionally left unchanged; all previous tests still pass.
 After the smokes, temporary data directories were removed, no `hyperdrive*`
 process remained running, and `dev-data/` was not touched. The service/desktop
 smoke rows above used the earlier 2,840,576-byte service build; the HDP
-hardening rebuild (2,845,184 bytes) and the current secret-hygiene/HKDF/
-secure-transport rebuild (2,847,232 bytes, 2026-12-20) both passed
+hardening rebuild (2,845,184 bytes), the secret-hygiene/HKDF/
+secure-transport rebuild (2,847,232 bytes, 2026-12-20), and the current
+heartbeat/reconnect rebuild (2,874,880 bytes, 2026-12-20) passed
 fmt/clippy/workspace tests and `cargo build --release`, but the
 console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
 

@@ -348,10 +348,15 @@ shared `Arc<Mutex<Option<ActiveConnection>>>` and transaction counter.
 
 - Every backend operation holds the connection mutex for its whole duration,
   serialising iSCSI I/O with control-API remote I/O and the driver bridge.
+- Before using the active session, `with_active` calls `ensure_ready()`: a
+  suspended connection lazily reconnects with `SESSION_RESET` + bootstrap and
+  keeps the same session; a terminal failure drops it and returns
+  `BackendError::NotConnected` (as does a rejected reset).
 - Geometry is the active session's negotiated geometry:
   `read_only = phone_read_only || iscsi_read_only`;
   `trim_allowed = phone_trim_allowed && !phone_read_only && !iscsi_read_only`;
-  disconnected when there is no session or the session is not `ACTIVE`.
+  disconnected when there is no session, the session is not `ACTIVE`, or ready
+  geometry is absent.
 - Large READ/WRITE/flush/unmap requests are split into remote HDP requests of
   at most `min(1024 blocks, phone max_request_blocks, HDP MAX_PAYLOAD_LEN /
   block_size)` (4 MiB payload cap; typically limited to a few blocks by the
@@ -359,7 +364,7 @@ shared `Arc<Mutex<Option<ActiveConnection>>>` and transaction counter.
   have persisted earlier chunks; the SCSI command still completes with an error
   sense.
 - Connection/HDP errors map to `BackendError` and then to SCSI sense (§4):
-  closed/TLS/handshake/session errors → `NotConnected`; IO/frame/remote
+  closed/TLS/handshake/session/reset-rejected errors → `NotConnected`; IO/frame/remote
   `IO_ERROR`/`INTEGRITY_ERROR` → `MediumError`; remote
   `INVALID_LBA`/`OUT_OF_RANGE`/`CAPACITY_EXCEEDED` → `OutOfRange`;
   `BUSY`/`JOURNAL_FULL` → `Busy`; `CANCELLED`/`TIMEOUT` → `Timeout`; and so on.
@@ -582,6 +587,18 @@ Verified on this Windows host (2026-12-19):
 > `hyperdrive-service.exe` (2,847,232 bytes) and `hyperdrive-desktop.exe`
 > (7,499,776 bytes); iSCSI-specific results below are unchanged, and the
 > console/iSCSI smokes were not repeated on the newest binaries.
+>
+> Later 2026-12-20 heartbeat/reconnect pass: workspace total **330 tests**
+> (`android/transport` 5, `windows/connection` 5, `windows/service` 28 incl.
+> 8 runtime tests), service binary 2,874,880 bytes (SHA-256
+> `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`),
+> desktop unchanged at 7,499,776 bytes. The service runtime test covers
+> transport-loss suspension and lazy `SESSION_RESET` reconnect preserving the
+> session ID (including the driver-packet path); `ServiceIscsiBackend` now lazily
+> reconnects a suspended connection and maps reset rejection to
+> `NotConnected` (15-case mapping table). iSCSI-specific results below are
+> otherwise unchanged; smokes were not repeated on this rebuild, and real
+> mid-mount reconnect remains unverified.
 
 - `cargo fmt --all -- --check`: clean (rerun after the last code edit; docs-only
   changes after that do not affect Rust formatting).

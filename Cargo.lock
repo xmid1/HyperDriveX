@@ -1318,6 +1318,7 @@ dependencies = [
  "hyperdrive-server",
  "hyperdrive-storage",
  "hyperdrive-translator",
+ "zeroize",
 ]
 
 [[package]]

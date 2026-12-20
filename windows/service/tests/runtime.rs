@@ -1,12 +1,13 @@
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
-use std::net::TcpListener;
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -206,6 +207,225 @@ fn expect_api_error(result: Result<Value, ControlClientError>) -> ApiError {
         Err(ControlClientError::Remote(error)) => error,
         other => panic!("expected remote API error, got {other:?}"),
     }
+}
+
+fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < timeout, "condition timed out");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[derive(Debug)]
+struct ProxyInner {
+    stop: AtomicBool,
+    streams: Mutex<Vec<TcpStream>>,
+}
+
+/// Loopback TCP proxy that can cut its current connections while continuing
+/// to accept and forward later reconnect attempts.
+struct TcpProxy {
+    addr: String,
+    inner: Arc<ProxyInner>,
+}
+
+impl TcpProxy {
+    fn start(upstream: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy");
+        listener.set_nonblocking(true).expect("nonblocking proxy");
+        let addr = listener.local_addr().expect("proxy address").to_string();
+        let inner = Arc::new(ProxyInner {
+            stop: AtomicBool::new(false),
+            streams: Mutex::new(Vec::new()),
+        });
+        let accept_inner = Arc::clone(&inner);
+        thread::spawn(move || {
+            while !accept_inner.stop.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((client, _)) => {
+                        // Windows inherits non-blocking mode from the listener;
+                        // forwarding threads use blocking reads.
+                        let _ = client.set_nonblocking(false);
+                        let Ok(upstream_stream) = TcpStream::connect(&upstream) else {
+                            continue;
+                        };
+                        let (Ok(client_read), Ok(upstream_read)) =
+                            (client.try_clone(), upstream_stream.try_clone())
+                        else {
+                            continue;
+                        };
+                        if let (Ok(track_client), Ok(track_upstream)) =
+                            (client.try_clone(), upstream_stream.try_clone())
+                        {
+                            accept_inner
+                                .streams
+                                .lock()
+                                .expect("proxy streams")
+                                .extend([track_client, track_upstream]);
+                        }
+                        let client_to_upstream = client_read;
+                        let upstream_to_client = upstream_stream;
+                        thread::spawn(move || {
+                            forward_stream(client_to_upstream, upstream_to_client);
+                        });
+                        thread::spawn(move || {
+                            forward_stream(upstream_read, client);
+                        });
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self { addr, inner }
+    }
+
+    fn addr(&self) -> &str {
+        &self.addr
+    }
+
+    fn cut(&self) {
+        let mut streams = self.inner.streams.lock().expect("proxy streams");
+        for stream in streams.iter() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        streams.clear();
+    }
+}
+
+impl Drop for TcpProxy {
+    fn drop(&mut self) {
+        self.inner.stop.store(true, Ordering::Release);
+        self.cut();
+    }
+}
+
+fn forward_stream(mut from: TcpStream, mut to: TcpStream) {
+    let mut buffer = [0_u8; 16 * 1024];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                if to.write_all(&buffer[..count]).is_err() {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let _ = to.shutdown(std::net::Shutdown::Both);
+}
+
+#[test]
+fn service_suspends_on_transport_loss_and_reconnects_with_session_reset() {
+    let phone = RunningServer::start("service-reconnect-phone");
+    let dir = TestDir::new("service-reconnect");
+    let paths = ServicePaths::new(dir.path.clone());
+
+    // Pair against the real phone endpoint, then repoint the persisted record
+    // at a loopback proxy so the test can cut the transport deterministically.
+    let runtime = Runtime::new(paths.clone(), test_config()).expect("runtime");
+    let paired = runtime
+        .pair(&phone.offer(), Some("Reconnect Phone"))
+        .expect("pair");
+    let server_id = paired.server.server_id.clone();
+    drop(runtime);
+
+    let proxy = TcpProxy::start(phone.endpoint());
+    let paired_file = paths.paired_file();
+    let mut stored: Value =
+        serde_json::from_str(&fs::read_to_string(&paired_file).expect("read paired file"))
+            .expect("parse paired file");
+    stored["servers"][0]["endpoint"] = Value::String(proxy.addr().to_owned());
+    fs::write(
+        &paired_file,
+        serde_json::to_vec_pretty(&stored).expect("encode paired file"),
+    )
+    .expect("write paired file");
+
+    let runtime = Runtime::new(paths, test_config()).expect("reload runtime");
+    let connected = runtime.connect(&server_id).expect("connect");
+    let original_session = connected.connection.session_id;
+    assert_eq!(connected.connection.endpoint, proxy.addr());
+
+    let block: Vec<u8> = (0..BLOCK_SIZE)
+        .map(|index| ((index * 17 + 9) % 251) as u8)
+        .collect();
+    let write: RemoteWriteResult = runtime
+        .remote_write(3, &BASE64.encode(&block), true)
+        .expect("write");
+    assert_eq!(write.block_count, 1);
+    let flush: RemoteFlushResult = runtime.remote_flush(None).expect("flush");
+    assert!(flush.committed_sequence >= 1);
+    let read: RemoteReadResult = runtime.remote_read(3, 1).expect("read");
+    assert_eq!(BASE64.decode(&read.data).expect("decode"), block);
+
+    // Cut the transport; the maintenance pass must mark the connection
+    // suspended without dropping it, and the phone's session must remain
+    // resumable rather than being replaced.
+    proxy.cut();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while runtime.is_connected() {
+        runtime.maintain_connection();
+        assert!(Instant::now() < deadline, "connection did not suspend");
+        thread::sleep(Duration::from_millis(5));
+    }
+    wait_for(Duration::from_secs(3), || {
+        phone.transport.snapshot().active_sessions == 0
+    });
+    let status = runtime.status().expect("status");
+    assert!(status.connection.is_none());
+    assert!(runtime.bridge_geometry().is_none());
+    assert!(runtime.driver_config().is_none());
+    assert!(!runtime.is_connected());
+
+    // Next I/O lazily reconnects and resumes the same HDP session with
+    // SESSION_RESET (no new session ID, no new AUTH challenge).
+    let read_after: RemoteReadResult = runtime.remote_read(3, 1).expect("read after reconnect");
+    assert_eq!(BASE64.decode(&read_after.data).expect("decode"), block);
+    let status = runtime.status().expect("status after reconnect");
+    let connection = status.connection.expect("connection after reconnect");
+    assert_eq!(connection.session_id, original_session);
+    assert_eq!(connection.session_state, "ACTIVE");
+    assert_eq!(connection.total_blocks, 8);
+    assert_eq!(connection.block_size, BLOCK_SIZE as u32);
+    let snapshot = phone.transport.snapshot();
+    assert_eq!(snapshot.total_sessions, 1);
+    assert_eq!(snapshot.paired_clients, 1);
+    assert_eq!(snapshot.total_pairings, 1);
+
+    // A second cut validates the driver-bridge lazy reconnect path.
+    proxy.cut();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while runtime.is_connected() {
+        runtime.maintain_connection();
+        assert!(
+            Instant::now() < deadline,
+            "connection did not suspend again"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    wait_for(Duration::from_secs(3), || {
+        phone.transport.snapshot().active_sessions == 0
+    });
+    let read_packet = build_request_packet(11, HDX_OP_READ, 0, 3, 1, &[]);
+    let completion = runtime
+        .execute_driver_packet(&read_packet)
+        .expect("driver read after reconnect");
+    let (header, payload) = HdxCompletionHeader::decode_packet(&completion).expect("completion");
+    assert_eq!(header.request_id, 11);
+    assert_eq!(header.status, HDX_STATUS_SUCCESS);
+    assert_eq!(payload, block);
+    let status = runtime.status().expect("status after driver reconnect");
+    assert_eq!(
+        status.connection.expect("connection").session_id,
+        original_session
+    );
+    assert_eq!(phone.transport.snapshot().total_sessions, 1);
 }
 
 #[test]

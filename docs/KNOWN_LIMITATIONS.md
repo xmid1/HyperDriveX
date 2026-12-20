@@ -65,9 +65,17 @@ exists.
   or machine; a service installed later as LocalSystem cannot decrypt files
   protected by a regular user and vice versa.
 - Not yet hardened or complete in the service/runtime (from the audit):
-  - Heartbeat is disabled (`heartbeat_interval_ms: 0`, `heartbeat_timeout_ms:
-    0`), so a silently dead connection is detected only when an I/O fails; there
-    is no automatic reconnect using `SESSION_RESET`.
+  - Heartbeats are enabled in the live client (`Timeouts::default()`: 2 s
+    interval / 10 s timeout) and the service loop calls `maintain_connection()`
+    each tick. On transport loss or heartbeat timeout the connection stays
+    registered as suspended; the next operation/maintenance lazily opens pinned
+    TLS 1.3 and resumes the same HDP session with `SESSION_RESET` + bootstrap.
+    An operation already in flight when the transport fails returns an honest
+    error without hidden resubmission; a rejected reset is terminal and dropped.
+    Reconnect remains lazy (no background dialer), still single in-flight, and
+    is covered only by loopback tests on this host, not a real phone/field
+    disconnect. Each maintenance pass reads with a 5 ms timeout; idle overhead
+    over long periods is unmeasured.
   - The control server spawns an unbounded thread per accepted loopback
     connection, has no rate limiting for bad tokens, and `ControlServer::start`
     relies on config validation rather than re-checking `is_loopback` itself.
@@ -99,10 +107,11 @@ exists.
     exports intentionally contain service logs and status and should be shared
     with care.
 - `windows/connection` handles one in-flight operation per connection (no
-  pipelining) and has no `close()`/`reconnect()` helper. The TLS exporter key is
-  not explicitly zeroized after use. `windows/transport` adaptive bearer
-  selection/migration is a tested sans-I/O core but is not wired into the
-  service.
+  pipelining) and reconnect is lazy on the next operation/maintenance pass; the
+  TLS exporter AUTH key is derived into `Zeroizing<[u8; 32]>` and the pinned
+  client/endpoint/fingerprint are owned by `PinnedConnection` for reset
+  reconnect. `windows/transport` adaptive bearer selection/migration is a
+  tested sans-I/O core but is not wired into the service.
 - The legacy `Service` API and `hyperdrive-bridge` contract crate are kept for
   compatibility/tests but are not the live service path.
 - Installer scripts (`install.ps1`, `installer/*.ps1`) are only parser- and
@@ -314,8 +323,9 @@ exists.
   independent security review; `KeyHierarchy`/`Vault` remain separate
   in-memory/legacy helpers; no recovery execution, no discovery, no
   mDNS/Bluetooth, no multi-bearer migration; adaptive transport logic is
-  sans-I/O only; heartbeats are disabled in the live Windows client and the
-  connection runtime has no automatic reconnect helper. Pairing rate limiting
+  sans-I/O only. Windows heartbeats are enabled and lazy `SESSION_RESET`
+  reconnect is implemented/tested in loopback; AUTH runs only on a fresh
+  session open, not repeated on reset. Pairing rate limiting
   is per-IP for the current offer: five failures from one address in 30 seconds
   block that address only (up to 64 tracked addresses), and five distinct
   addresses still invalidate the offer. Malformed, unsupported-version, and
@@ -354,11 +364,12 @@ exists.
 - No admin rights, WDK kernel headers, or Windows 11 VM on this host; no Android
   SDK/NDK/Gradle on this host. `cargo fmt`, `clippy`, workspace tests, release
   build, service/desktop/iSCSI console smoke, driver stub compile and the
-  327-check host harness are the verified local evidence (**324 Rust tests**,
+  327-check host harness are the verified local evidence (**330 Rust tests**,
   including 72 `hdp`, 20 `encryption`, 16 `secure-transport`, 7 `control-api`,
-  61 `windows/iscsi`, and 27 service tests). The 2026-12-20 release rebuild
-  (`hyperdrive-service.exe` 2,847,232 bytes, SHA-256
-  `07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`;
+  61 `windows/iscsi`, 5 `windows/connection`, and 28 service tests). The
+  2026-12-20 heartbeat/reconnect release rebuild
+  (`hyperdrive-service.exe` 2,874,880 bytes, SHA-256
+  `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`;
   `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) passed
   fmt/clippy/tests/release,
