@@ -618,6 +618,20 @@ Unverified (must not be claimed as verified on this host):
   test signing, driver installation, Driver Verifier, and runtime behavior
   (`TEST_RESULTS.md` section 10.4). The artifacts are unsigned; Secure Boot
   remains enabled and test signing is not enabled.
+- **Driver binary inspection (2026-12-20 later pass, after pulling
+  `a815276`):** on the same VM, inspection of the unchanged section 10.4
+  package artifacts (`HyperDriveVmd.sys` SHA-256
+  `077425E07B53D39548BC6A92541C50689CA07B84FE0B262E969DC7DD1D88FEE2`; no
+  rebuild) reported `8664 machine (x64)`, OS/image/subsystem version `10.00`,
+  and native subsystem. `dumpbin /imports` listed only `storport.sys`
+  (`StorPortInitialize`, `StorPortNotification`, `StorPortExtendedFunction`,
+  `StorPortSetDeviceQueueDepth`) and `ntoskrnl.exe` (`KeReleaseSpinLock`,
+  `KeAcquireSpinLockRaiseToDpc`, `KeInitializeSpinLock`), with no NDIS, WDF,
+  WinSock, or TLS imports. `Get-AuthenticodeSignature` returned
+  `Status: NotSigned` and an empty `SignerCertificate` for both `.sys` and
+  `.cat`. Catalog signing, test signing, Secure Boot changes, installation,
+  Driver Verifier, and runtime tests remain unverified (`TEST_RESULTS.md`
+  section 10.5); Secure Boot remains enabled and test signing is not enabled.
 
 ## 5. Remaining high-priority work
 

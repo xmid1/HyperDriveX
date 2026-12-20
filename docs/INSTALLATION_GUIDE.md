@@ -283,8 +283,14 @@ unsigned WDK build/package pass (Release|x64): `HyperDriveVmd.sys` (22528
 bytes), stamped `HyperDriveVmd.inf` (2413 bytes), and Inf2Cat-generated
 `HyperDriveVmd.cat` (1322 bytes) under
 `artifacts\driver\Release\x64\HyperDriveVmd\`; exact hashes are in
-`docs/TEST_RESULTS.md` section 10.4. The package has not been signed,
-installed, or run, and its import table is still to be captured. While the
+`docs/TEST_RESULTS.md` section 10.4. At that build pass the package had not
+been signed, installed, or run, and its import table was still to be
+captured. A later inspection pass on the same unchanged artifacts (after
+pulling `a815276`, no rebuild) recorded `dumpbin` headers/imports and
+`Get-AuthenticodeSignature` results in `docs/TEST_RESULTS.md` section 10.5:
+x64 native image, imports only from `storport.sys` and `ntoskrnl.exe`, and
+`Status: NotSigned` for both `.sys` and `.cat`. Signing, installation, and
+runtime testing remain pending. While the
 driver is absent, the
 service's driver bridge logs the missing device and retries; pairing, remote
 disk I/O, and the encrypted vault work without the driver (the 2026-12-19

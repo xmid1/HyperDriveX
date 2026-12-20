@@ -247,6 +247,20 @@ exists.
   The package is unsigned; `dumpbin /imports`/headers capture, test signing,
   Secure Boot changes, installation, Driver Verifier, and runtime tests remain
   unverified (`TEST_RESULTS.md` section 10.4).
+- **Later-pass binary inspection (2026-12-20):** the same unchanged VM package
+  (`HyperDriveVmd.sys` SHA-256
+  `077425E07B53D39548BC6A92541C50689CA07B84FE0B262E969DC7DD1D88FEE2`,
+  inspected after pulling `a815276` without rebuilding) is `8664 machine (x64)`
+  with `10.00` OS/image/subsystem versions and native subsystem.
+  `dumpbin /imports` listed only `storport.sys` (`StorPortInitialize`,
+  `StorPortNotification`, `StorPortExtendedFunction`,
+  `StorPortSetDeviceQueueDepth`) and `ntoskrnl.exe` (`KeReleaseSpinLock`,
+  `KeAcquireSpinLockRaiseToDpc`, `KeInitializeSpinLock`); no NDIS, WDF,
+  WinSock, or TLS imports appeared. `Get-AuthenticodeSignature` reported
+  `Status: NotSigned` with an empty `SignerCertificate` for both `.sys` and
+  `.cat`. These are static binary facts only: signing, VM snapshot/Secure Boot
+  changes, test signing, installation, Driver Verifier, and runtime behavior
+  remain unverified (`TEST_RESULTS.md` section 10.5).
 - **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage

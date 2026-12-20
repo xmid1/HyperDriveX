@@ -18,6 +18,15 @@ is evidence that the driver loads or works.
 
 Date: 2026-12-18
 
+Later-pass note (2026-12-20): the original 2026-12-18 status above is kept as
+written. A disposable Windows 11 VM has since completed a clean unsigned
+Release|x64 WDK build/package pass (`HyperDriveVmd.sys`, stamped `.inf`, and
+Inf2Cat-generated `.cat`), and an inspection pass captured `dumpbin`
+headers/imports plus `Get-AuthenticodeSignature` (`NotSigned`) for the
+unchanged artifacts (`TEST_RESULTS.md` sections 10.4 and 10.5). Catalog/test
+signing, Secure Boot changes, driver installation, Driver Verifier, and
+runtime tests remain unperformed.
+
 ## 1. Objective
 
 Expose the HyperDrive-backed image as a real Windows block device so that:
@@ -384,7 +393,11 @@ tests exercise its telemetry path. It has never exchanged an IOCTL with a real
   unsigned x64 build cleanly (exit 0): `HyperDriveVmd.sys` 22528 bytes,
   `HyperDriveVmd.inf` 2413 bytes, `HyperDriveVmd.cat` 1322 bytes under
   `artifacts\driver\Release\x64\HyperDriveVmd\` (`TEST_RESULTS.md` section
-  10.4). Signing, installation, and runtime verification remain pending.
+  10.4). A later inspection pass on those unchanged artifacts (after pulling
+  `a815276`, no rebuild) recorded an x64 native image importing only
+  `storport.sys` and `ntoskrnl.exe`, with `Get-AuthenticodeSignature`
+  `Status: NotSigned` for both `.sys` and `.cat` (`TEST_RESULTS.md` section
+  10.5). Signing, installation, and runtime verification remain pending.
 - Install: `driver\install-driver.ps1` — `pnputil /add-driver <inf> /install`
   plus `newdev.dll!UpdateDriverForPlugAndPlayDevicesW` with
   `INSTALLFLAG_FORCE|INSTALLFLAG_NONINTERACTIVE` (`0x5`) so the root-enumerated
@@ -455,3 +468,10 @@ creation, SCSI/IOCTL traffic, Disk Management, partition, NTFS format, I/O,
 flush/unmap, timeout/abort/reset, surprise removal, power transitions, Driver
 Verifier, HLK. The manual matrix is in `driver/vm-test-plan.md`; the control ABI
 is specified above and in `interfaces/hyperdrive_ioctl.h`.
+
+Later-pass note (2026-12-20): the disposable Windows 11 VM has now produced and
+inspected an unsigned Release|x64 package (build evidence in `TEST_RESULTS.md`
+section 10.4; `dumpbin` headers/imports and `NotSigned` Authenticode results in
+section 10.5). That remains a package build/static-inspection result only; the
+signing, install, root-device, SCSI/IOCTL, runtime, Driver Verifier, and HLK
+items listed above are still not performed.

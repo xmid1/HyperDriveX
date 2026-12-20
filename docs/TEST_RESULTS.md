@@ -1163,3 +1163,88 @@ runtime test has been performed. Secure Boot remains enabled and test signing
 is not enabled. Next evidence to capture: `dumpbin /headers` and
 `/imports` on the `.sys` (confirm x64 machine and kernel/storport-only
 imports), then a VM snapshot before any test-signing/installation step.
+
+### 10.5 Binary headers, imports, and Authenticode inspection (2026-12-20)
+
+After `git pull --ff-only` to `a815276`, the VM ran inspection commands only
+against the same package artifacts recorded in section 10.4. No rebuild was
+performed after pulling `a815276`, so the section 10.4 sizes and SHA-256
+hashes still apply. The inspection commands were:
+
+```powershell
+$dumpbin = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\Hostx64\\x64\\dumpbin\.exe$' } |
+    Sort-Object FullName -Descending | Select-Object -First 1
+& $dumpbin.FullName /headers .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.sys | Select-String -Pattern 'machine|subsystem|operating system|image version'
+& $dumpbin.FullName /imports .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.sys
+Get-AuthenticodeSignature .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.sys, .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.cat | Format-List Path,Status,StatusMessage,SignerCertificate
+```
+
+`dumpbin` resolved to
+`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\dumpbin.exe`
+(COFF/PE Dumper `14.44.35230.0`). The selected `/headers` lines were:
+
+```text
+            8664 machine (x64)
+           10.00 operating system version
+           10.00 image version
+           10.00 subsystem version
+               1 subsystem (Native)
+File Type: EXECUTABLE IMAGE
+```
+
+`/imports` listed exactly two imported modules, `storport.sys` and
+`ntoskrnl.exe`, with no NDIS, WDF, WinSock, or TLS imports. The full output
+was:
+
+```text
+Dump of file .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.sys
+
+File Type: EXECUTABLE IMAGE
+
+  Section contains the following imports:
+
+    storport.sys
+             140005020 Import Address Table
+             1400081B8 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                          16 StorPortInitialize
+                          19 StorPortNotification
+                           B StorPortExtendedFunction
+                          31 StorPortSetDeviceQueueDepth
+
+    ntoskrnl.exe
+             140005000 Import Address Table
+             140008198 Import Name Table
+                     0 time date stamp
+                     0 Index of first forwarder reference
+
+                         563 KeReleaseSpinLock
+                         49D KeAcquireSpinLockRaiseToDpc
+                         4FC KeInitializeSpinLock
+
+  Summary
+
+        1000 .data
+        1000 .pdata
+        1000 .rdata
+        1000 .reloc
+        4000 .text
+        1000 INIT
+```
+empty `SignerCertificate` for both `HyperDriveVmd.sys` and
+`HyperDriveVmd.cat`. Its `StatusMessage` repeated generic PowerShell
+execution-policy boilerplate ("... is not digitally signed. You cannot run
+this script on the current system..."); that text is not a signature finding
+beyond the unsigned status.
+
+This confirms the built `.sys` is an x64 native kernel image whose captured
+static import surface is limited to Storport and kernel spin-lock primitives.
+It does **not** prove runtime correctness or safety: the package remains
+unsigned, and no catalog signing, test signing, Secure Boot change, driver
+installation, Driver Verifier run, or runtime test has been performed. Secure
+Boot remains enabled and test signing is not enabled. Next step: snapshot the
+disposable VM and confirm its Secure Boot/test-signing state before any
+signing or installation change.
