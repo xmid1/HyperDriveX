@@ -5,7 +5,8 @@
 > **تحديث المتابعة (نفس اليوم، 2026-12-18):** بعد الفحص نُفّذت إصلاحات وتحديثات موثّقة في **القسم 9** في نهاية الملف (إصلاح البنود الحرجة #1 و#6 و#7 و#8، عزل `install.sh` الدخيل، تحديث التوثيق، كتابة مصدر درايفر `HyperDriveVmd` وسكربتات التثبيت، إعادة بناء الخدمة وسطح المكتب، ونجاح 198 اختبار Rust على ويندوز). الأقسام 1–8 أدناه تبقى كسجل أصلي لحظة الفحص.
 > **تحديث المتابعة الثالث (2026-12-19):** أُضيف هدف iSCSI محلي داخلي (`windows/iscsi`) وتكامله مع الخدمة وسطح المكتب وتنقّل التبديل، مع **296 اختبار Rust ناجحاً** على ويندوز (منها 61 لهدف iSCSI و27 للخدمة). التفاصيل الكاملة في **القسم 10** في نهاية الملف.
 > **تحديث المتابعة الرابع (2026-12-19 — تجربة ميدانية):** وصل `service.log` + تشخيصات Desktop من تجربة المستخدم: الخدمة بوضع `--console`، اقتران واتصال `ACTIVE` عبر ADB forward (`127.0.0.1:41443`) بمخزن 1 GiB، هدف iSCSI يعمل على `127.0.0.1:3260`، `active_sessions=1`، `logins=3`، `logouts=2`، `scsi_commands=41326`، `reads=27721`، `writes=13222`، `flushes=2`، `unmaps=0`، `rejected_logins=0`، `protocol_errors=0`. أفاد المستخدم ببناء APK عبر Codespaces وتهيئة GPT/NTFS وتشغيل Counter-Strike 1.6 من القرص. التفاصيل وما بقي غير مُتحقق في **القسم 11** أدناه.
-> **تحديث المتابعة الخامس (2026-12-19 — متانة HDP):** أُغلقت فجوات البروتوكول المتوسطة في HDP (معالجة `ERROR` أثناء المصافحة، `observe_sequence` بعد فحص الحالة/`session_id`، تحقق AUTH ومعرّفات الطلب وفصل domain الـexporter، حد `max_payload` على الحمولة المُعاد تجميعها في `PARTIAL`، `SESSION_RESET` في `SUSPENDED` فقط، عدم تخزين الأخطاء العابرة، ورفض `DISCONNECT`/`ERROR` باتجاه response) مع **313 اختبار Rust ناجحاً** (منها 71 لـ`hdp` و48 لـ`session`). التفاصيل في **القسم 12**؛ بند نظافة الأسرار/HKDF ما زال مفتوحاً.
+> **تحديث المتابعة الخامس (2026-12-19 — متانة HDP):** أُغلقت فجوات البروتوكول المتوسطة في HDP (معالجة `ERROR` أثناء المصافحة، `observe_sequence` بعد فحص الحالة/`session_id`، تحقق AUTH ومعرّفات الطلب وفصل domain الـexporter، حد `max_payload` على الحمولة المُعاد تجميعها في `PARTIAL`، `SESSION_RESET` في `SUSPENDED` فقط، عدم تخزين الأخطاء العابرة، ورفض `DISCONNECT`/`ERROR` باتجاه response) مع **313 اختبار Rust ناجحاً** (منها 71 لـ`hdp` و48 لـ`session`). التفاصيل في **القسم 12**؛ أُغلق بند نظافة الأسرار/HKDF في تحديث المتابعة السادس — **القسم 13**.
+> **تحديث المتابعة السادس (2026-12-20 — نظافة الأسرار، HKDF، وتحقق النقل الآمن):** أُضيف Zeroize/ZeroizeOnDrop لأنواع AUTH ومفاتيح الخزنة، وتحويل اشتقاق مفاتيح الحقب إلى RFC 5869 HKDF-SHA256، وتصفير حزم الهوية، وتحقق تطابق مفتاح `DeviceIdentity` مع الشهادة، وإخفاء حقول الاقتران مع حدّ فشل لكل IP، وتصفير بيانات `RemoteReadResult`/`VaultReadResult` في `Debug`. النتيجة المحلية: **324 اختبار Rust ناجحاً** (`hdp` 72، `encryption` 20، `control-api` 7، `secure-transport` 16) مع fmt/clippy/release؛ ثنائيات release محلية جديدة غير موقّعة وغير منشورة، ولم تُعَد اختبارات الدخان عليها. التفاصيل في **القسم 13**.
 
 ---
 
@@ -57,16 +58,16 @@
   - `SESSION_RESET` يُقبل فقط في `SUSPENDED` ويُرفض في `ACTIVE` بـ `InvalidState`.
   - `respond_error` يستخدم `is_transient_error(code)` فيختار `CachePolicy::Skip` ويسجّل `remember_retryable_write` للكتابات، فتُنفَّذ إعادة المحاولة بدل إرجاع الخطأ المخزّن (`TIMEOUT`/`TRANSPORT_ERROR`).
   - فحص `is_response()` أصبح بعد Hello/AuthResponse/SessionOpen وقبل `Disconnect`/`Error`، فيرفض `DISCONNECT`/`ERROR` باتجاه response بـ `UnexpectedMessage`.
-- [ ] **ثغرات نظافة أسرار في `shared/` و`protocol/`:**
-  - `AuthKey` (`protocol/hdp/src/session/auth.rs:32`) لا يطبّق `Zeroize`/`ZeroizeOnDrop`.
-  - `DeviceIdentity::to_bundle()` (`shared/secure-transport/src/identity.rs:148`) تُرجع `Vec<u8>` غير مصفّر؛ و`from_der`/`private_key` تنسخ المفتاح الخاص في `Vec<u8>` عادي.
-  - `PairingRequest` (`shared/secure-transport/src/pairing.rs:238-241`) تطبع قيمة الـ `token` الخام في `Debug` ولا تطبّق `Zeroize`.
-  - `RemoteReadResult` و`VaultReadResult` (`shared/control-api/src/lib.rs:360-399`) تطبعان بيانات الكتل (base64) في `Debug`.
-- [ ] **فجوات `shared/secure-transport`:**
-  - لا يوجد تحقق في `DeviceIdentity::from_der` من مطابقة المفتاح الخاص مع المفتاح العام داخل الشهادة.
-  - لا يوجد تقييد لكل IP ضد تعطيل عرض الاقتران (5 محاولات خاطئة من أي جهاز على الشبكة تُلغي العرض).
-  - الطلبات المشوّهة أو `SelfPairing` لا تزيد `failed_attempts` وتُرجع `NoActiveOffer` المضلّلة.
-  - حقول `PairingOffer` عامة (`pub`) مما يسمح بتجاوز `validate_endpoint` بعد الإنشاء.
+- [x] **ثغرات نظافة أسرار في `shared/` و`protocol/` (✅ أُصلحت — القسم 13):**
+  - `AuthKey`/`ClientAuth`/`ServerAuth` (`protocol/hdp/src/session/auth.rs`) تطبّق `Zeroize`/`ZeroizeOnDrop`، وأُزيل `Copy` عن `ClientAuth`/`ServerAuth` وتُقترض مفاتيح الإعداد بدل نقلها.
+  - `DeviceIdentity::to_bundle()` تُرجع `Zeroizing<Vec<u8>>`، و`from_bundle` يلفّ المفتاح الخاص بذاكرة مصفّرة، و`from_der`/`from_der_parts` يقرآن المفتاح من عرض مستعار دون نسخة إضافية (نسخة `private_key()` الموثقة تُصفّرها rustls).
+  - `PairingRequest` (وحقول `PairingOffer`) صارت خاصة مع accessors و`Zeroizing` للتوكن و`Debug` يطبع `<redacted>`.
+  - `RemoteReadResult` و`VaultReadResult` (`shared/control-api/src/lib.rs`) تطبعان `data: "<redacted>"` في `Debug`.
+- [x] **فجوات `shared/secure-transport` (✅ أُصلحت — القسم 13):**
+  - `DeviceIdentity::from_der` يتحقق من قابلية تحليل الشهادة والمفتاح ومن تطابق المفتاح العام باستخدام `rustls::sign::CertifiedKey::keys_match` (عدم تطابق → `InvalidPrivateKey`، شهادة غير صالحة → `InvalidCertificate`).
+  - حد فشل لكل IP في `PairingServer`: خمس محاولات فاشلة من عنوان واحد تحجبه ضمن نافذة 30 ثانية دون استهلاك العرض، وخمس عناوين مختلفة تُبطل العرض؛ المفتاح المخزن `counted_global` يمنع احتساب العنوان نفسه مرتين.
+  - الطلبات المشوّهة/غير المدعومة/`SelfPairing` تُحتسب في `record_rejected_request` وتُعاد لها حالة `InvalidToken`/`UnsupportedVersion`/`TooManyAttempts` بدل `NoActiveOffer` المضلّلة.
+  - حقول `PairingOffer` و`PairingRequest` خاصة مع accessors، فلا يمكن تعديل الـendpoint بعد التحقق من `validate_endpoint`.
 
 ### ب) مكونات أندرويد (`android/`)
 - [ ] **خادم `android/transport` أحادي الخيط (DoS / حجب متبادل):** `android/transport/src/lib.rs:323-348` يخدم handshakes والاقتران وجلسة HDP على خيط واحد بالتسلسل. اتصال معلّق يعطّل الجميع 10–20 ثانية، وجلسة نشطة تمنع اقتران جهاز جديد، و`shutdown()` قد يتجمّد 10–20 ثانية.
@@ -97,7 +98,7 @@
   - `jni/src/lib.rs:99-115`: يأخذ `serial` عند إعادة الفتح من إعدادات المتصل لا من `disk_uuid` المخزن على القرص.
 
 ### ج) مكونات ويندوز (`windows/`)
-- [ ] **`KeyHierarchy` و`Vault` بدون `ZeroizeOnDrop`:** `windows/encryption/src/lib.rs:222-281` تحتفظ بـ `wrapping_key` و`epoch_keys` في الذاكرة بلا تصفير، و`derive_data_key` تستخدم `Sha256(wrapping_key || epoch_le)` بدلاً من HKDF مع domain separation.
+- [x] **`KeyHierarchy` و`Vault` بدون `ZeroizeOnDrop` (✅ أُصلح — القسم 13):** `windows/encryption/src/lib.rs` تطبّق `Zeroize`/`ZeroizeOnDrop` لـ`KeyHierarchy`/`Vault`، و`derive_data_key` تستخدم RFC 5869 HKDF-SHA256 بملح `HDX-DATA-KEY-SALT-V1` ومعلومات `HDX-DATA-KEY-V1 || epoch_le` (مع ملاحظة تغيّر المفاتيح المشتقة عن بناء SHA-256 السابق؛ الدوال مساعدات in-memory/legacy بلا توافق اشتقاق محفوظ).
 - [ ] **مخاطر وتناقضات في `windows/service`:**
   - `control_server.rs:114`: توليد Thread غير محدود لكل اتصال TCP محلي (DoS)، ولا يوجد تقييد لمحاولات Token الخاطئة، ولا يتحقق `ControlServer::start` بنفسه من `addr.ip().is_loopback()`.
   - `runtime.rs:569-573`: **الـ Heartbeat معطّل بالكامل** (`heartbeat_interval_ms: 0, heartbeat_timeout_ms: 0`)، لذا لا يُكتشف الانقطاع الصامت إلا عند محاولة I/O.
@@ -147,7 +148,7 @@
 - [ ] **فجوات المتجهات والتوافق (`protocol/`):**
   - `hdp_v1_vectors.json` لا يتضمن الطلبات الفارغة الثلاثة ولا أعلام `PARTIAL`/`RETRANSMIT`/`URGENT`، وقيمة `auth_response.proof` وهمية (`[0x44; 32]`).
   - `protocol/jvm-conformance` يستخدم `Kotlin 2.4.10` (مقابل `2.5.0` في أندرويد)، ولا يفك تشفير الـ typed payloads، و`Json.kt` تفشل مع `u64 > i64::MAX`.
-- [ ] **انعدام نظام التحكم بالإصدارات:** لا يوجد مستودع `.git` في الجذر.
+- [x] **انعدام نظام التحكم بالإصدارات (✅ عُولج):** أُنشئ مستودع `.git` ورُبط بـ `https://github.com/xmid1/HyperDriveX` (`main`) مع سجل commits؛ آخر دفعة بروتوكول/أمان نُشرت على `origin main` (التفاصيل في القسم 13).
 - [ ] **بناء أندرويد على ويندوز:** [android/build-native.sh](../android/build-native.sh) بصيغة `bash` فقط بدون مكافئ PowerShell، ولا يتحقق من وجود مجلد `ndk` أو إصدار `27.2.12479018`.
 
 ---
@@ -179,7 +180,8 @@
 
 ### 4. الأمان والمراجعة المستقلة والاختبارات والـ CI
 - [ ] **مراجعة أمنية مستقلة** للبروتوكول المقترح `HDP AUTH` وتصميم الاقتران/الـ TLS وتوليد nonces وتكامل التشفير.
-- [ ] التحول من `Sha256(wrapping_key || epoch)` إلى **HKDF** القياسي، واستكشاف مفاتيح TLS غير قابلة للتصدير في Keystore/CNG.
+- [x] **HKDF القياسي:** التحول من `Sha256(wrapping_key || epoch)` إلى RFC 5869 HKDF-SHA256 في `derive_data_key` (أُنجز في القسم 13؛ يغيّر المفاتيح المشتقة عن البناء السابق، والدوال in-memory/legacy بلا توافق اشتقاق محفوظ).
+- [ ] استكشاف مفاتيح TLS غير قابلة للتصدير في Keystore/CNG (لم يُنفّذ بعد).
 - [ ] اختبارات ناقصة:
   - [ ] اختبارات `Java_*` حقيقية لـ `android/jni` (وليس `NativeHost` فقط).
   - [ ] اختبارات جهاز/محاكي `androidTest/` (Keystore، Foreground Service، Compose، صلاحيات، انقطاع طاقة حقيقي).
@@ -205,6 +207,8 @@
 | `protocol/jvm-conformance` | 28 vector (تاريخي على Linux) | فحص payloads وأعلام `PARTIAL`/`RETRANSMIT`/`URGENT` |
 | **الإجمالي** | **198 Rust على Windows + 7 JUnit + 28 JVM vector تاريخياً على Linux** | *(الرقم القديم في التوثيق السابق كان 157)* |
 
+> **ملاحظة (تحديث 2026-12-20):** الجدول أعلاه سجل تاريخي لتحديث 2026-12-18 (198 اختباراً). الأعداد الحالية بعد تحديثات iSCSI وHDP ونظافة الأسرار/HKDF هي **324 اختباراً** موزعة في `docs/TEST_RESULTS.md` و**القسم 13.2** أدناه.
+
 *(تم تشغيل `cargo test --workspace` فعلياً في تحديث المتابعة: 198 passed / 0 failed، مع fmt وclippy وبناء release وsmoke للخدمة وسطح المكتب؛ التفاصيل في `docs/TEST_RESULTS.md`.)*
 
 ---
@@ -216,13 +220,13 @@
    - **الحالة بعد تحديث المتابعة الثاني:** أُصلحت البنود `#1` إلى `#8` كلها مع اختبارات. يبقى ما دونها من بنود القسم 3 (المتوسطة) وما بعدها.
 2. **المرحلة B — التنظيف والثبات والتجربة اليومية:**
    - حذف/عزل `install.sh` الدخيل وتحديث ملفات التوثيق وإنشاء مستودع `.git` نظيف.
-     - **نُفّذ:** عزل `install.sh` واستبداله + تحديث التوثيق الرئيسي. **لم يُنفّذ:** إنشاء `.git`.
+     - **نُفّذ:** عزل `install.sh` واستبداله + تحديث التوثيق الرئيسي؛ أُنشئ مستودع `.git` ورُبط بـ GitHub (`origin/main`).
    - إصلاح تباين ألوان `hyperdrive-desktop` وتجمّد `Connecting...` ونوافذ التأكيد. — **لم يُنفّذ بعد.**
    - تفعيل Heartbeat وحدود الاتصالات في `windows/service` وفرض `is_loopback` في `control-api`. — **نُفّذ فرض `is_loopback` في `control-api` فقط؛ Heartbeat/حدود الاتصالات لم تُنفّذ.**
    - إصلاح `Read-only + Allow TRIM` و`StatusPill` و`enableEdgeToEdge` و`dataExtractionRules` وتشغيل عمليات `HyperDriveService.kt` خارج Main Thread. — **لم يُنفّذ بعد.**
 3. **المرحلة C — فك التداخل المعماري وتقوية التشفير:**
    - نقل `encryption` و`storage-engine` إلى `shared/`. — **لم يُنفّذ.**
-   - إضافة `ZeroizeOnDrop` لـ `KeyHierarchy`/`Vault`/`to_bundle()`/`AuthKey`/`PairingRequest`. — **لم يُنفّذ.**
+   - إضافة `ZeroizeOnDrop` لـ `KeyHierarchy`/`Vault`/`to_bundle()`/`AuthKey`/`PairingRequest` + HKDF-SHA256. — **نُفّذ في القسم 13** (`to_bundle()` تُرجع `Zeroizing<Vec<u8>>` بدل نوع يطبّق `Drop` بنفسه، وبقية الأنواع تطبّق `ZeroizeOnDrop`).
    - ربط تشفير `v2` (بعد إصلاح الـ nonce والـ Checkpoint) داخل تطبيق أندرويد. — **لم يُنفّذ** (v2 موجود ومختبر في `storage-engine` ويُستخدم في خزنة خدمة ويندوز فقط).
 4. **المرحلة D — تحويل الهاتف إلى قرص حقيقي (`E:` / NTFS):**
    - خيار سريع وآمن للاختبار: هدف **iSCSI Target** محلي مع `iscsicpl.exe`/iSCSI Initiator المدمج. — **نُفّذ لاحقاً كهدف داخلي `windows/iscsi` في القسم 10 ومختبر محلياً فقط؛ اختبار Microsoft Initiator الحقيقي وNTFS ما زال غير مُتحقق.**
@@ -385,6 +389,49 @@
 - **ملاحظة الإصدار المنشور:** `v0.1.0-test.1` (id `489124813`، prerelease) يبقى بناءً قديماً (tag `e5734c9`) ولا يحتوي هذه التغييرات؛ الملفان أعلاه محليان فقط وغير موقّعين.
 
 ### 12.3 ما بقي مفتوحاً
-- نظافة الأسرار وHKDF/zeroize: `AuthKey`، `DeviceIdentity::to_bundle()`/`from_der`/`private_key`، `PairingRequest` (token في `Debug`)، `RemoteReadResult`/`VaultReadResult`، `KeyHierarchy`/`Vault` (`ZeroizeOnDrop` وHKDF بدل SHA-256).
-- فجوات `shared/secure-transport` الأربع المذكورة في القسم 3 (أ) (تحقق تطابق المفتاح بالشهادة، حد لكل IP، احتساب الطلبات المشوّهة/`SelfPairing`، إخفاء حقول `PairingOffer`).
+- ~~نظافة الأسرار وHKDF/zeroize: `AuthKey`، `DeviceIdentity::to_bundle()`/`from_der`/`private_key`، `PairingRequest` (token في `Debug`)، `RemoteReadResult`/`VaultReadResult`، `KeyHierarchy`/`Vault` (`ZeroizeOnDrop` وHKDF بدل SHA-256).~~ — **نُقلت إلى القسم 13 وأُغلقت في 2026-12-20.**
+- ~~فجوات `shared/secure-transport` الأربع المذكورة في القسم 3 (أ) (تحقق تطابق المفتاح بالشهادة، حد لكل IP، احتساب الطلبات المشوّهة/`SelfPairing`، إخفاء حقول `PairingOffer`).~~ — **نُقلت إلى القسم 13 وأُغلقت في 2026-12-20.**
 - بقية عناصر القسم 3 (أندرويد/ويندوز) ومراجعة AUTH/pairing المستقلة واختبارات الجهاز وfuzzing المطوّل.
+
+---
+
+## 13. تحديث المتابعة السادس (2026-12-20): نظافة الأسرار، HKDF-SHA256، وتحقق النقل الآمن
+
+> يُغلق هذا القسم البنود الأمنية التي نُقلت من 12.3 (ومن القسم 3) مع اختبارات انحدار. لا يتضمن نشر أصول جديدة على GitHub Release: الثنائيات المبنية محلياً غير موقّعة وغير منشورة.
+
+### 13.1 ما أُصلح
+- **نظافة أسرار AUTH في `protocol/hdp`:**
+  - `AuthKey` و`ClientAuth` و`ServerAuth` تطبّق `Zeroize` و`ZeroizeOnDrop` (والأخير `Drop` يصفّر المفتاح والتحدي)؛ أُزيل `Copy` عن `ClientAuth`/`ServerAuth`.
+  - محرّكا العميل والخادم يقترضان مفاتيح AUTH المُهيّأة (`as_ref()`) بدل نقلها لبناء النص/الإثبات؛ لا تغيير على تنسيق الإطارات السلكية.
+  - `protocol/hdp` أضاف اعتماد `zeroize = "1.9"` الموجود أصلاً في مساحة العمل/القفل.
+- **HKDF-SHA256 وتصفير مفاتيح الخزنة في `windows/encryption`:**
+  - `derive_data_key` تستخدم RFC 5869 HKDF-SHA256 مبنيّاً على `hmac 0.12` + `sha2 0.10` (بلا مكتبة خارجية جديدة): extract بملح ثابت `HDX-DATA-KEY-SALT-V1`، ثم expand بمعلومات `HDX-DATA-KEY-V1 || epoch_le`؛ القيم الوسيطة في `Zeroizing`.
+  - `KeyHierarchy` و`Vault` تطبّق `Zeroize` و`Drop` و`ZeroizeOnDrop` (تصفير `wrapping_key` وكل مفاتيح الحقب و`vault_id`)؛ `Debug` يخفي المادة المفتاحية (`REDACTED`)، ومتغيرات مؤقتة في `from_password`/`insert_epoch` مغلّفة بـ`Zeroizing`.
+  - **تنبيه سلوكي:** هذا يغيّر مفاتيح الحقب المشتقة مقارنة ببناء `Sha256(wrapping_key || epoch_le)` السابق. `KeyHierarchy`/`Vault` مساعدات in-memory/legacy لا تحفظ اشتقاقاً دائماً، فلا يوجد توافق اشتقاق محفوظ مطلوب؛ متحكّم `migration` غير مستخدم في الخزنة الحية.
+- **`shared/secure-transport` — الهوية والاقتران:**
+  - `DeviceIdentity::to_bundle() -> Zeroizing<Vec<u8>>`؛ `from_bundle` يلفّ المفتاح الخاص المستخرج بـ`Zeroizing`؛ `from_der`/`from_der_parts` يحلّلان المفتاح من عرض DER مستعار بلا نسخة إضافية، ويتحققان من الشهادة والمفتاح عبر `CertifiedKey::keys_match` (شهادة غير صالحة → `InvalidCertificate`، عدم تطابق/مفتاح غير معروف → `InvalidPrivateKey`). نسخة `private_key()` المملوكة (يتطلبها rustls) موثّقة بأن مزوّد ring يلفّها بـ`Zeroizing` قبل التحليل.
+  - `PairingOffer` و`PairingRequest` بحقول خاصة مع accessors (`endpoint()`, `server_fingerprint()`, `token()`, `expires_at_ms()`, `protocol_version()`) وتوكن داخل `Zeroizing`؛ `Debug` لكليهما يطبع `token: "<redacted>"`.
+  - `PairingServer` يتتبع الفشل لكل IP عبر `accept(peer_ip, token, peer_fingerprint, now_ms)` و`record_rejected_request(peer_ip, now_ms, &error)`: خمس محاولات فاشلة من عنوان واحد خلال 30 ثانية تحجب ذلك العنوان (`TooManyAttempts`) دون استهلاك العرض؛ كل عنوان مميز يُحتسب مرة واحدة فقط في الحد العام (5 عناوين مختلفة تُبطل العرض) عبر `counted_global`؛ انتهاء النافذة يصفّر فشل العنوان دون السماح له بالاحتساب العالمي مرتين؛ يُتتبع حتى 64 عنواناً (تُقلَّم المنتهية/يُطرد الأقدم). الطلبات المشوّهة/غير المدعومة/`SelfPairing` تُحتسب وتُعاد لها `InvalidToken` (أو `UnsupportedVersion`) بدل `NoActiveOffer`، و`accept_pairing_connection` في `tls.rs` يستخرج عنوان الند من `TcpStream` ويمرّره للمحدّد.
+  - الملفات المتأثرة في المستدعين: `android/jni/src/transport.rs` (مساعد JNI عام `AsRef<[u8]>` يقبل `Zeroizing`)، `android/transport`, `windows/connection`, `windows/service` واختباراتها.
+- **`shared/control-api`:** `RemoteReadResult` و`VaultReadResult` لهما `Debug` مخصص يطبع `data: "<redacted>"` مع إبقاء الحقول الوصفية.
+
+### 13.2 الاختبارات والتحقق (2026-12-20)
+- `cargo fmt --all -- --check`: ناجح.
+- `cargo clippy --workspace --all-targets -- -D warnings`: ناجح.
+- `cargo test --workspace`: **324 ناجحاً، 0 فاشل، 0 متجاهل** (31 ثنائي اختبار غير فارغ، 43 استدعاء harness مع أهداف الوحدة الفارغة، 18 مجموعة doc-test بصفر اختبارات doc):
+  - `hdp`: **72** (وحدة 8، `malformed` 8، `protocol` 7، `session` 48، `vectors` 1) — اختبار جديد `auth_types_zeroize_on_drop`.
+  - `windows/encryption`: **20** (وحدة 4، `encryption` 12، `migration` 4) — اختبارات RFC 5869 Case 1 (PRK `07770936…2b3e5` وOKM `3cb25f25…b887185865`)، `derive_data_key` للعصرين 1/2، `secret_types_zeroize_on_drop`، وإخفاء `Debug`.
+  - `shared/control-api`: **7** (وحدة) — اختبار إخفاء بيانات `RemoteReadResult`/`VaultReadResult`.
+  - `shared/secure-transport`: **16** (`transport`, صافي +5) — رفض عدم تطابق مفتاح/شهادة الهوية، accessors وإخفاء `Debug` للاقتران، حد لكل IP/عرض لمرة واحدة/استعادة بعد النافذة، وطلبات مشوّهة/إصدار غير مدعوم عبر TLS.
+  - بقية الحزم بلا تغيير: `iscsi` 61، `service` 27، `storage` 39، `bridge` 19، `transport` ويندوز 11، `desktop` 11، `translator` 8، `windows-abi` 8، `cache` 7، `server` 5، `jni` 4، `transport` أندرويد 3، `connection` 2، `dpapi` 2، `hdp-io` 2.
+- `cargo build --workspace --release`: ناجح (2026-12-20 14:00 بالتوقيت المحلي):
+  - `hyperdrive-service.exe` = 2,847,232 بايت، SHA-256 `07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`.
+  - `hyperdrive-desktop.exe` = 7,499,776 بايت، SHA-256 `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`.
+- **اختبارات الدخان:** لم تُعَد على هذين الثنائيين الجديدين؛ آخر اختبارات دخان (console/iSCSI/desktop) استخدمت بناء الخدمة الأقدم 2,840,576 بايت.
+- **الإصدار المنشور:** `v0.1.0-test.1` (id `489124813`، prerelease، tag `e5734c9`) أقدم من كل هذه التغييرات؛ الثنائيات أعلاه محلية فقط وغير موقّعة.
+
+### 13.3 ما بقي مفتوحاً
+- مراجعة أمنية مستقلة لنص/تصميم HDP AUTH وتصميم الاقتران/TLS وهوية الشهادة؛ ما زالت KDFs المخصصة لـnonces/key-verifier في format v2 (SHA-256 نطاقي) بحاجة مراجعة (HKDF أُضيف فقط لاشتقاق مفاتيح الحقب في `windows/encryption`).
+- دلالات الحد لكل IP مقصودة ومحدودة: خمسة عناوين مختلفة يمكنها إبطال العرض (5 محاولات لكل عنوان)، والحدّ يتتبع 64 عنواناً فقط لكل عرض؛ الحجب يخص نافذة 30 ثانية ولا يمنع هجوماً موزّعاً بعناوين متعددة.
+- `zeroize` يقلل بقاء الأسرار في الذاكرة لكنه ليس ضماناً ضد نسخ/تسريب الذاكرة أو سلوكيات المُصرّف (مثل نسخ داخل rustls)؛ نسخة `DeviceIdentity::private_key()` المملوكة تعتمد على تصفير مزوّد ring.
+- بقية بنود الأمان/المنتج: heartbeats/reconnect و`SESSION_RESET` تلقائي؛ حدود اتصالات/معدّل توكن في control server وإعادة فحص `is_loopback` داخلياً؛ فجوات أندرويد (transport أحادي الخيط/IPv4/`SystemTime`، JNI `catch_unwind`/سباقات/لينتات، دورة حياة/زر البدء/`eraseStore`/`PairingStore`/`dataExtractionRules`/release-R8)؛ ربط v2 بتطبيق أندرويد؛ عزل `KeyHierarchy`/`Vault` كـlegacy أو دمج rekey؛ اختبارات جهاز/SCM/WDK/VM؛ fuzzing مطوّل؛ وقياسات أداء حقيقية.

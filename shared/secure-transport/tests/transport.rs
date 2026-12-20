@@ -1,12 +1,13 @@
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 use std::thread;
 
 use hdp::{decode_frame, Flags, Frame, MessageType};
 use hyperdrive_secure_transport::{
     accept_pairing_connection, accept_server, certificate_fingerprint, connect_client,
-    pair_as_client, DeviceIdentity, PairingAcceptance, PairingError, PairingOffer, PairingServer,
-    PairingStatus, TlsClient, TlsServer, PAIRING_TTL_MS,
+    decode_pairing_request, decode_pairing_response, encode_pairing_request, pair_as_client,
+    DeviceIdentity, IdentityError, PairingAcceptance, PairingError, PairingOffer, PairingRequest,
+    PairingServer, PairingStatus, TlsClient, TlsServer, PAIRING_TTL_MS,
 };
 
 fn loopback_listener() -> (TcpListener, u16) {
@@ -152,10 +153,10 @@ fn pairing_offer_roundtrip_expiry_and_tamper() {
     let encoded = offer.encode();
     assert!(encoded.starts_with("HDX1:"));
     let decoded = PairingOffer::decode(&encoded).expect("decode");
-    assert_eq!(decoded.endpoint, offer.endpoint);
-    assert_eq!(decoded.server_fingerprint, fingerprint);
+    assert_eq!(decoded.endpoint(), offer.endpoint());
+    assert_eq!(decoded.server_fingerprint(), &fingerprint);
     assert_eq!(decoded.token(), offer.token());
-    assert_eq!(decoded.expires_at_ms, now + PAIRING_TTL_MS);
+    assert_eq!(decoded.expires_at_ms(), now + PAIRING_TTL_MS);
     assert!(decoded.ensure_active(now + PAIRING_TTL_MS).is_ok());
     assert_eq!(
         decoded.ensure_active(now + PAIRING_TTL_MS + 1),
@@ -177,8 +178,12 @@ fn pairing_offer_roundtrip_expiry_and_tamper() {
     assert!(PairingOffer::decode(&tampered).is_err());
 }
 
+fn peer_ip(last_octet: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(192, 0, 2, last_octet))
+}
+
 #[test]
-fn pairing_server_is_single_use_and_rate_limited() {
+fn pairing_server_is_single_use_and_rate_limited_per_ip() {
     let fingerprint = [0x11_u8; 32];
     let offer = PairingOffer::new("127.0.0.1:4242", fingerprint, 100).expect("offer");
     let token = *offer.token();
@@ -186,38 +191,66 @@ fn pairing_server_is_single_use_and_rate_limited() {
     server.register_offer(&offer);
     assert!(server.has_active_offer(100));
     let wrong = [0x99_u8; 32];
+    let attacker = peer_ip(10);
     for _ in 0..4 {
         assert_eq!(
-            server.accept(&wrong, [0x22_u8; 32], 101),
+            server.accept(attacker, &wrong, [0x22_u8; 32], 101),
             Err(PairingError::InvalidToken)
         );
     }
     assert_eq!(
-        server.accept(&wrong, [0x22_u8; 32], 101),
+        server.accept(attacker, &wrong, [0x22_u8; 32], 101),
         Err(PairingError::TooManyAttempts)
     );
+    // The blocked address cannot consume the offer, which stays active for
+    // other peer addresses.
+    assert!(server.has_active_offer(101));
     assert_eq!(
-        server.accept(&token, [0x22_u8; 32], 101),
-        Err(PairingError::NoActiveOffer)
+        server.accept(attacker, &token, [0x22_u8; 32], 101),
+        Err(PairingError::TooManyAttempts)
     );
-
-    server.register_offer(&offer);
     let paired = server
-        .accept(&token, [0x22_u8; 32], 101)
+        .accept(peer_ip(20), &token, [0x22_u8; 32], 101)
         .expect("pair accepted");
     assert_eq!(paired.computer_fingerprint, [0x22_u8; 32]);
     assert_eq!(
-        server.accept(&token, [0x22_u8; 32], 101),
+        server.accept(peer_ip(20), &token, [0x22_u8; 32], 101),
         Err(PairingError::NoActiveOffer)
     );
 
+    // Failures from five distinct addresses still invalidate the offer.
+    server.register_offer(&offer);
+    for last_octet in 1..=4 {
+        assert_eq!(
+            server.accept(peer_ip(last_octet), &wrong, [0x22_u8; 32], 101),
+            Err(PairingError::InvalidToken)
+        );
+    }
+    assert_eq!(
+        server.accept(peer_ip(5), &wrong, [0x22_u8; 32], 101),
+        Err(PairingError::TooManyAttempts)
+    );
+    assert!(!server.has_active_offer(101));
+    assert_eq!(
+        server.accept(peer_ip(6), &token, [0x22_u8; 32], 101),
+        Err(PairingError::NoActiveOffer)
+    );
+
+    // Self-pairing and invalid fingerprints count as failures.
     server.register_offer(&offer);
     assert_eq!(
-        server.accept(&token, [0x11_u8; 32], 101),
+        server.accept(peer_ip(10), &token, [0x11_u8; 32], 101),
         Err(PairingError::SelfPairing)
     );
     assert_eq!(
-        server.accept(&token, [0x22_u8; 32], 101).map(|_| ()),
+        server.accept(peer_ip(10), &token, [0x00_u8; 32], 101),
+        Err(PairingError::InvalidFingerprint)
+    );
+    assert!(server.has_active_offer(101));
+    assert_eq!(
+        server
+            .accept(peer_ip(11), &token, [0x22_u8; 32], 101)
+            .map(|_| ()),
         Ok(())
     );
 
@@ -226,8 +259,147 @@ fn pairing_server_is_single_use_and_rate_limited() {
     let expired_token = *expired_offer.token();
     server.register_offer(&expired_offer);
     assert_eq!(
-        server.accept(&expired_token, [0x22_u8; 32], 111),
+        server.accept(peer_ip(10), &expired_token, [0x22_u8; 32], 111),
         Err(PairingError::Expired)
+    );
+}
+
+#[test]
+fn pairing_server_blocked_address_recovers_after_failure_window() {
+    let fingerprint = [0x11_u8; 32];
+    let offer = PairingOffer::new("127.0.0.1:4242", fingerprint, 100).expect("offer");
+    let token = *offer.token();
+    let wrong = [0x99_u8; 32];
+    let mut server = PairingServer::new();
+    server.register_offer(&offer);
+    for _ in 0..5 {
+        let _ = server.accept(peer_ip(10), &wrong, [0x22_u8; 32], 101);
+    }
+    assert_eq!(
+        server.accept(peer_ip(10), &token, [0x22_u8; 32], 30_101),
+        Err(PairingError::TooManyAttempts)
+    );
+    // Repeating the failure cycle after the window must not let one address
+    // consume the offer globally.
+    for _ in 0..5 {
+        let _ = server.accept(peer_ip(10), &wrong, [0x22_u8; 32], 30_102);
+    }
+    assert!(server.has_active_offer(30_102));
+    let paired = server
+        .accept(peer_ip(10), &token, [0x22_u8; 32], 60_103)
+        .expect("blocked address recovers after the failure window");
+    assert_eq!(paired.computer_fingerprint, [0x22_u8; 32]);
+}
+
+#[test]
+fn pairing_request_roundtrip_and_debug_redaction() {
+    let offer = PairingOffer::new("127.0.0.1:4242", [0x5a_u8; 32], 1_000).expect("offer");
+    let token = *offer.token();
+    let request = PairingRequest::new(token).expect("request");
+    assert_eq!(request.protocol_version(), 1);
+    assert_eq!(request.token(), &token);
+    let encoded = encode_pairing_request(&request);
+    assert_eq!(decode_pairing_request(&encoded).expect("decode"), request);
+
+    let token_debug = format!("{token:?}");
+    for debug in [format!("{offer:?}"), format!("{request:?}")] {
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains(&token_debug));
+    }
+}
+
+fn raw_pairing_exchange(client: &TlsClient, port: u16, request: &[u8; 37]) -> PairingStatus {
+    let tcp = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let mut stream = connect_client(client, tcp).expect("connect tls");
+    stream.write_all(request).expect("write pairing request");
+    stream.flush().expect("flush pairing request");
+    let mut response = [0_u8; 6];
+    stream
+        .read_exact(&mut response)
+        .expect("read pairing response");
+    decode_pairing_response(&response)
+        .expect("decode pairing response")
+        .status
+}
+
+#[test]
+fn pairing_malformed_requests_are_rate_limited_over_tls() {
+    let server_identity = DeviceIdentity::generate().expect("server identity");
+    let client_identity = DeviceIdentity::generate().expect("client identity");
+    let server_fingerprint = *server_identity.fingerprint();
+    let (listener, port) = loopback_listener();
+    let offer =
+        PairingOffer::new(format!("127.0.0.1:{port}"), server_fingerprint, 1_000).expect("offer");
+    let mut state = PairingServer::new();
+    state.register_offer(&offer);
+    let server = TlsServer::new_pairing(&server_identity).expect("server");
+    let server_thread = thread::spawn(move || {
+        let mut acceptances = Vec::new();
+        for _ in 0..6 {
+            let (tcp, _) = listener.accept().expect("accept");
+            let mut stream = accept_server(&server, tcp).expect("accept tls");
+            acceptances.push(
+                accept_pairing_connection(&mut stream, &mut state, 1_001)
+                    .expect("pairing exchange"),
+            );
+        }
+        (acceptances, state.has_active_offer(1_001))
+    });
+
+    let client = TlsClient::new_pinned(&client_identity, server_fingerprint).expect("client");
+    let malformed = [0_u8; 37];
+    let statuses: Vec<_> = (0..6)
+        .map(|_| raw_pairing_exchange(&client, port, &malformed))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            PairingStatus::InvalidToken,
+            PairingStatus::InvalidToken,
+            PairingStatus::InvalidToken,
+            PairingStatus::InvalidToken,
+            PairingStatus::TooManyAttempts,
+            PairingStatus::TooManyAttempts,
+        ]
+    );
+    let (acceptances, has_active_offer) = server_thread.join().expect("server join");
+    assert!(has_active_offer);
+    assert_eq!(
+        acceptances,
+        statuses
+            .into_iter()
+            .map(PairingAcceptance::Rejected)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn pairing_unsupported_version_is_reported_over_tls() {
+    let server_identity = DeviceIdentity::generate().expect("server identity");
+    let client_identity = DeviceIdentity::generate().expect("client identity");
+    let server_fingerprint = *server_identity.fingerprint();
+    let (listener, port) = loopback_listener();
+    let offer =
+        PairingOffer::new(format!("127.0.0.1:{port}"), server_fingerprint, 1_000).expect("offer");
+    let mut state = PairingServer::new();
+    state.register_offer(&offer);
+    let server = TlsServer::new_pairing(&server_identity).expect("server");
+    let server_thread = thread::spawn(move || {
+        let (tcp, _) = listener.accept().expect("accept");
+        let mut stream = accept_server(&server, tcp).expect("accept tls");
+        accept_pairing_connection(&mut stream, &mut state, 1_001).expect("pairing exchange")
+    });
+    let client = TlsClient::new_pinned(&client_identity, server_fingerprint).expect("client");
+    let mut unsupported = [0x11_u8; 37];
+    unsupported[..4].copy_from_slice(b"HDXP");
+    unsupported[4] = 2;
+    assert_eq!(
+        raw_pairing_exchange(&client, port, &unsupported),
+        PairingStatus::UnsupportedVersion
+    );
+    assert_eq!(
+        server_thread.join().expect("server join"),
+        PairingAcceptance::Rejected(PairingStatus::UnsupportedVersion)
     );
 }
 
@@ -321,10 +493,65 @@ fn identity_bundle_roundtrip_and_tamper_rejection() {
     assert_eq!(restored.certificate_der(), identity.certificate_der());
     assert_eq!(restored.fingerprint(), identity.fingerprint());
     assert!(DeviceIdentity::from_bundle(&bundle[..bundle.len() - 1]).is_err());
-    let mut wrong_magic = bundle.clone();
+    let mut wrong_magic = bundle.to_vec();
     wrong_magic[0] ^= 0xff;
     assert!(DeviceIdentity::from_bundle(&wrong_magic).is_err());
     assert!(DeviceIdentity::from_bundle(&[]).is_err());
+}
+
+fn bundle_private_key(bundle: &[u8]) -> Vec<u8> {
+    let cert_len = usize::try_from(u32::from_be_bytes(
+        bundle[24..28].try_into().expect("certificate length"),
+    ))
+    .expect("certificate length usize");
+    let key_len_offset = 28 + cert_len;
+    let key_len = usize::try_from(u32::from_be_bytes(
+        bundle[key_len_offset..key_len_offset + 4]
+            .try_into()
+            .expect("private key length"),
+    ))
+    .expect("private key length usize");
+    bundle[key_len_offset + 4..key_len_offset + 4 + key_len].to_vec()
+}
+
+#[test]
+fn identity_import_rejects_mismatched_private_key() {
+    let first = DeviceIdentity::generate().expect("first identity");
+    let second = DeviceIdentity::generate().expect("second identity");
+    let first_bundle = first.to_bundle();
+    let second_bundle = second.to_bundle();
+    let mismatched = DeviceIdentity::from_der(
+        *first.device_id(),
+        first.certificate_der().to_vec(),
+        bundle_private_key(&second_bundle),
+    );
+    assert_eq!(mismatched.err(), Some(IdentityError::InvalidPrivateKey));
+
+    let imported = DeviceIdentity::from_der(
+        *first.device_id(),
+        first.certificate_der().to_vec(),
+        bundle_private_key(&first_bundle),
+    )
+    .expect("matching key imports");
+    assert_eq!(imported.fingerprint(), first.fingerprint());
+    assert_eq!(
+        DeviceIdentity::from_der(
+            *first.device_id(),
+            b"not a certificate".to_vec(),
+            bundle_private_key(&first_bundle),
+        )
+        .err(),
+        Some(IdentityError::InvalidCertificate)
+    );
+    assert_eq!(
+        DeviceIdentity::from_der(
+            *first.device_id(),
+            first.certificate_der().to_vec(),
+            b"not a private key".to_vec(),
+        )
+        .err(),
+        Some(IdentityError::InvalidPrivateKey)
+    );
 }
 
 #[test]

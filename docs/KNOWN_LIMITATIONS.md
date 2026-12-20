@@ -1,6 +1,6 @@
 # HyperDrive X — Known Limitations
 
-Updated: 2026-12-19
+Updated: 2026-12-20
 
 This file is deliberately blunt. A limitation is removed only when test evidence
 exists.
@@ -265,10 +265,17 @@ exists.
     files; all sequences advance under key epoch 1.
   - Android JNI/server/app still open plaintext v1 stores.
 - `decode_txn` op-count allocation bomb is fixed and tested.
-- `windows/encryption` `KeyHierarchy`/`Vault` lack `ZeroizeOnDrop`; epoch keys
-  are derived with `Sha256(wrapping_key || epoch_le)` instead of standard HKDF;
-  `AuthKey`, `DeviceIdentity::to_bundle()`, and `PairingRequest` (whose `Debug`
-  includes the raw token) also lack zeroization/redaction.
+- `windows/encryption` `KeyHierarchy`/`Vault` now implement `ZeroizeOnDrop`,
+  and epoch keys are derived with RFC 5869 HKDF-SHA256 (fixed salt
+  `HDX-DATA-KEY-SALT-V1`, info `HDX-DATA-KEY-V1 || epoch_le`). **This changes
+  derived epoch keys compared with earlier SHA-256 builds**; these are
+  in-memory/legacy helpers with no persisted derivation compatibility to
+  preserve. `AuthKey`/`ClientAuth`/`ServerAuth`, identity bundles, and pairing
+  offers/requests now zeroize key/token copies and redact them from `Debug`;
+  `RemoteReadResult`/`VaultReadResult` redact `data`. Zeroization is
+  best-effort memory hygiene (no guarantee against core dumps/swap or provider
+  copies); `DeviceIdentity::private_key()` still returns an owned DER copy
+  required by rustls, documented as wiped by the ring provider.
 - Checkpoint slots are fixed size; heavy fragmentation returns `MetadataFull`
   while preserving journal data. The per-block in-memory map and linear
   allocation scan are not production-scale for large/full stores. TRIM does not
@@ -299,11 +306,23 @@ exists.
   `SESSION_RESET` accepted only in `SUSPENDED`, transient errors not cached
   (write retries re-execute under duplicate detection), and response-flagged
   `DISCONNECT`/client `ERROR` rejection.
+- Fixed in the 2026-12-20 secret-hygiene pass (`protocol/hdp` 72 tests, unit 8):
+  `AuthKey`/`ClientAuth`/`ServerAuth` implement `ZeroizeOnDrop`, `Copy` was
+  removed from `ClientAuth`/`ServerAuth`, and client/server engines borrow
+  configured keys for transcript/proof work. HDP wire format is unchanged.
 - Residual protocol limits: the proposed AUTH transcript/design still awaits
-  independent security review; no recovery execution, no discovery, no
-  mDNS/Bluetooth, no multi-bearer migration; adaptive transport logic is sans-I/O
-  only; heartbeats are disabled in the live Windows client and the connection
-  runtime has no automatic reconnect helper.
+  independent security review; `KeyHierarchy`/`Vault` remain separate
+  in-memory/legacy helpers; no recovery execution, no discovery, no
+  mDNS/Bluetooth, no multi-bearer migration; adaptive transport logic is
+  sans-I/O only; heartbeats are disabled in the live Windows client and the
+  connection runtime has no automatic reconnect helper. Pairing rate limiting
+  is per-IP for the current offer: five failures from one address in 30 seconds
+  block that address only (up to 64 tracked addresses), and five distinct
+  addresses still invalidate the offer. Malformed, unsupported-version, and
+  self-pairing requests now count as failures and are answered with their
+  mapped status instead of `NoActiveOffer`; a distributed attacker with five
+  addresses can still burn an offer. Independent review of the pairing design
+  remains pending.
 - Coverage-guided fuzz targets exist but only short smoke runs were done
   earlier; no sustained campaigns or session-sequence fuzzing. Kotlin/JVM
   conformance and its 28 vectors were run earlier on Linux, not here.
@@ -335,14 +354,22 @@ exists.
 - No admin rights, WDK kernel headers, or Windows 11 VM on this host; no Android
   SDK/NDK/Gradle on this host. `cargo fmt`, `clippy`, workspace tests, release
   build, service/desktop/iSCSI console smoke, driver stub compile and the
-  327-check host harness are the verified local evidence (313 Rust tests,
-  including 71 `hdp`, 61 `windows/iscsi`, and 27 service tests). Real Microsoft iSCSI
+  327-check host harness are the verified local evidence (**324 Rust tests**,
+  including 72 `hdp`, 20 `encryption`, 16 `secure-transport`, 7 `control-api`,
+  61 `windows/iscsi`, and 27 service tests). The 2026-12-20 release rebuild
+  (`hyperdrive-service.exe` 2,847,232 bytes, SHA-256
+  `07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`;
+  `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
+  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) passed
+  fmt/clippy/tests/release,
+  but the console/iSCSI/desktop smokes were last run on the earlier
+  2,840,576-byte service build and were not repeated. Real Microsoft iSCSI
   Initiator login and Disk Management/NTFS use require an elevated machine and
   were not reproduced on this host; a user-reported field run on 2026-12-19
   supplied `service.log` + diagnostics and reports them working (see
   `ISCSI_TARGET.md` §9.1). The latest Android Kotlin edits are uncompiled here.
 - PowerShell scripts are only syntax- and guard-checked.
-- No CI pipeline exists; `.git` is absent in this working directory, so there is
-  no commit history or CI artifact trail.
+- No CI pipeline exists. A `.git` repository and GitHub `origin/main` history
+  now exist, but no CI artifact trail exists.
 - No code signing for service/desktop binaries; the driver package is unsigned.
 - No benchmark or fault-injection data exists.

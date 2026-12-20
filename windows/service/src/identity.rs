@@ -40,7 +40,7 @@ pub fn load_identity(path: &Path) -> Result<DeviceIdentity, ServiceError> {
 
 /// DPAPI-protects and atomically writes an identity file.
 pub fn save_identity(path: &Path, identity: &DeviceIdentity) -> Result<(), ServiceError> {
-    let bundle = Zeroizing::new(identity.to_bundle());
+    let bundle = identity.to_bundle();
     let blob = Zeroizing::new(protect(&bundle, Some(IDENTITY_ENTROPY))?);
     let mut file = Vec::with_capacity(IDENTITY_FILE_MAGIC.len() + blob.len());
     file.extend_from_slice(IDENTITY_FILE_MAGIC);

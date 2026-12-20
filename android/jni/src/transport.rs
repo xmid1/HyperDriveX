@@ -123,9 +123,12 @@ fn throw_error(env: &mut JNIEnv<'_>, message: impl std::fmt::Display) {
     let _ = env.throw_new("java/lang/IllegalStateException", message.to_string());
 }
 
-fn byte_array_or_throw(env: &mut JNIEnv<'_>, result: Result<Vec<u8>, String>) -> jbyteArray {
+fn byte_array_or_throw<T: AsRef<[u8]>>(
+    env: &mut JNIEnv<'_>,
+    result: Result<T, String>,
+) -> jbyteArray {
     match result {
-        Ok(bytes) => match env.byte_array_from_slice(&bytes) {
+        Ok(bytes) => match env.byte_array_from_slice(bytes.as_ref()) {
             Ok(array) => array.into_raw(),
             Err(error) => {
                 throw_error(env, error);

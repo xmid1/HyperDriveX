@@ -588,30 +588,24 @@ pub fn accept_pairing_connection(
     now_ms: u64,
 ) -> Result<PairingAcceptance, TlsError> {
     set_pair_timeout(stream)?;
+    let peer_ip = stream.inner.sock.peer_addr()?.ip();
     let mut request_bytes = [0_u8; 37];
     stream.read_exact(&mut request_bytes)?;
-    let response = match decode_pairing_request(&request_bytes) {
+    let status = match decode_pairing_request(&request_bytes) {
         Ok(request) => {
-            let request = PairingRequest {
-                protocol_version: request.protocol_version,
-                token: request.token,
-            };
-            match server_state.accept(&request.token, *stream.peer_fingerprint(), now_ms) {
+            match server_state.accept(peer_ip, request.token(), *stream.peer_fingerprint(), now_ms)
+            {
                 Ok(device) => {
                     write_pairing_response(stream, PairingStatus::Accepted)?;
                     return Ok(PairingAcceptance::Accepted(device));
                 }
-                Err(error) => {
-                    let status = PairingStatus::from(error);
-                    write_pairing_response(stream, status)?;
-                    return Ok(PairingAcceptance::Rejected(status));
-                }
+                Err(error) => PairingStatus::from(error),
             }
         }
-        Err(error) => PairingStatus::from(error),
+        Err(error) => server_state.record_rejected_request(peer_ip, now_ms, &error),
     };
-    write_pairing_response(stream, response)?;
-    Ok(PairingAcceptance::Rejected(response))
+    write_pairing_response(stream, status)?;
+    Ok(PairingAcceptance::Rejected(status))
 }
 
 fn write_pairing_response(

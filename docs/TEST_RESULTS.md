@@ -1,10 +1,14 @@
 # HyperDrive X — Test Results
 
-Date: 2026-12-19
+Date: 2026-12-20
 
 Status: **Windows host Rust workspace, release binaries, driver stub/harness
 checks, service/desktop smoke tests, and in-house loopback iSCSI tests pass.
-A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
+The latest local pass (2026-12-20: secret hygiene, RFC 5869 HKDF-SHA256 epoch
+derivation, and secure-transport validation) passes fmt/clippy/**324 tests**
+and rebuilds both release binaries; the console/iSCSI/desktop smokes were run
+on earlier binaries (2,840,576-byte service build) and were not repeated on
+this rebuild. A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
 supplies `service.log` + diagnostics showing real Windows iSCSI Initiator
 login/logout cycles, an active 1 GiB session, 41,326 SCSI commands, and zero
 protocol errors; the user reports Disk Management/GPT/NTFS and running
@@ -30,7 +34,7 @@ claims below are limited to the stated evidence and are not reproduced here.
 | Build tools present | MSVC 14.44 (`cl.exe`), VS 2022 Build Tools MSBuild, `signtool.exe`, Windows Kits 10.0.22621.0 (no kernel-mode WDK headers), `storport.lib` usable via WDK not available |
 | Not present | Administrator rights, WDK kernel headers / WDK Visual Studio extension, Windows 11 test VM, Android SDK/NDK/Gradle toolchain on this host, Android device/emulator, Java/Kotlin run, network access to a real phone |
 
-## 2. Commands run on this host (2026-12-19)
+## 2. Commands run on this host (2026-12-20)
 
 ```powershell
 cargo fmt --all -- --check
@@ -43,29 +47,35 @@ cargo build --workspace --release
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS (exit 0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) |
-| `cargo test --workspace` | PASS — **313 passed, 0 failed, 0 ignored** across 31 test binaries with tests (43 harness invocations including empty unit targets) and 18 doc-test suites (0 doc tests) |
+| `cargo test --workspace` | PASS — **324 passed, 0 failed, 0 ignored** across 31 test binaries with tests (43 harness invocations including empty unit targets) and 18 doc-test suites (0 doc tests) |
 | `cargo build --workspace --release` | PASS (exit 0) |
 
 Logs from the run are kept in the session temp directory as
-`cargo-test-workspace.log` and `cargo-build-release.log`.
+`cargo-test-workspace.log` and `cargo-build-release.log` (plus the current
+`test.log`, `clippy.log`, and `release-build.log`).
 
-Release artifacts (`target/release/`, 2026-12-19; service rebuilt 16:20 local
-after the HDP pass, desktop binary 13:30 unchanged):
+Release artifacts (`target/release/`, 2026-12-20 14:00 local; both binaries
+rebuilt after the secret-hygiene/HKDF/secure-transport pass):
 
-| Binary | Size (bytes) |
-| --- | ---: |
-| `hyperdrive-service.exe` | 2,845,184 |
-| `hyperdrive-desktop.exe` | 7,499,776 |
+| Binary | Size (bytes) | SHA-256 |
+| --- | ---: | --- |
+| `hyperdrive-service.exe` | 2,847,232 | `07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03` |
+| `hyperdrive-desktop.exe` | 7,499,776 | `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130` |
+
+Earlier local builds (now superseded): HDP-hardening `hyperdrive-service.exe`
+2,845,184 bytes (`80131AF913884F137AC6D47AE9D75CFE89056D482167E4CB8940F313043C8B20`)
+and `hyperdrive-desktop.exe` 7,499,776 bytes
+(`1155BA90674760AA50730CDABA6CFDFB3A039889B82F4538FA2263998BC7F015`).
 
 These local binaries are unsigned and have not been published; the assets on
-release `v0.1.0-test.1` (id `489124813`, prerelease, tag `e5734c9`) predate the
-HDP hardening commit.
+release `v0.1.0-test.1` (id `489124813`, prerelease, tag `e5734c9`) predate
+both the HDP hardening commit `a91d67f` and this pass.
 
-## 3. Rust test breakdown (313 passed)
+## 3. Rust test breakdown (324 passed)
 
 | Crate | Test target(s) | Tests |
 | --- | --- | ---: |
-| `protocol/hdp` | unit 7, `malformed` 8, `protocol` 7, `session` 48, `vectors` 1 | 71 |
+| `protocol/hdp` | unit 8, `malformed` 8, `protocol` 7, `session` 48, `vectors` 1 | 72 |
 | `android/jni` | `host` | 4 |
 | `android/storage-engine` | unit 3, `service` 4, `store` 32 | 39 |
 | `android/transport` | `transport` (loopback) | 3 |
@@ -76,15 +86,15 @@ HDP hardening commit.
 | `windows/bridge` | `adapter` 8, `bridge` 11 | 19 |
 | `windows/cache` | `cache` | 7 |
 | `windows/dpapi` | unit (Windows) | 2 |
-| `windows/encryption` | `encryption` 12, `migration` 4 | 16 |
+| `windows/encryption` | unit 4, `encryption` 12, `migration` 4 | 20 |
 | `windows/iscsi` | unit 45, `loopback` 16 | 61 |
 | `windows/service` | unit 14 (incl. 4 `ServiceIscsiBackend`), `iscsi` 5, `runtime` 7, `service` 1 | 27 |
 | `windows/desktop` | unit | 11 |
-| `shared/control-api` | unit | 6 |
-| `shared/secure-transport` | `transport` | 11 |
+| `shared/control-api` | unit | 7 |
+| `shared/secure-transport` | `transport` | 16 |
 | `shared/hdp-io` | `io` | 2 |
 | `shared/windows-abi` | unit | 8 |
-| **Total** | | **313** |
+| **Total** | | **324** |
 
 ### 3.1 Coverage added in the 2026-12-19 loopback iSCSI pass
 
@@ -118,7 +128,7 @@ HDP hardening commit.
     verification that the phone store holds the writes and unmaps; disconnected
     NOT READY `02/04/02`, reconnect UA `06/28/00`, no UA on disconnect, restore
     on reconnect; read-only export (`07/27/00`, phone store untouched).
-- **Control API (`shared/control-api`, 6 unit tests):** adds `set_iscsi` wire
+- **Control API (`shared/control-api`, 6 unit tests then; 7 now):** adds `set_iscsi` wire
   format (`{"command":"set_iscsi","enabled":true}`), `IscsiStatus` /
   `IscsiMetrics` round-trip, older `StatusReport` payload defaulting, and
   partial metrics tolerance.
@@ -187,6 +197,38 @@ were intentionally left unchanged; all previous tests still pass.
 - **Translator:** `HandshakeRejected` is mapped to `SessionUnavailable` (existing
   8 translator tests pass).
 
+### 3.4 Coverage added in the 2026-12-20 secret-hygiene/HKDF/secure-transport pass
+
+- **`protocol/hdp` (unit 8, +1):** `auth_types_zeroize_on_drop` asserts
+  `AuthKey`, `ClientAuth`, and `ServerAuth` implement `ZeroizeOnDrop`;
+  `ClientAuth`/`ServerAuth` no longer implement `Copy`, and the client/server
+  engines borrow configured auth keys for transcript/proof work instead of
+  moving them. Existing 48 session tests still pass.
+- **`windows/encryption` (20 total: unit 4, `encryption` 12, `migration` 4):**
+  `hkdf_sha256_matches_rfc5869_test_case_1` checks the RFC 5869 Case 1 PRK
+  (`07770936…2b3e5`) and 42-byte OKM (`3cb25f25…b887185865`);
+  `derive_data_key_uses_hkdf_sha256_and_epoch_info` pins the epoch 1/2 outputs
+  (`9da4aa25…7a8f` / `851398a1…244e6`) and asserts epochs differ;
+  `secret_types_zeroize_on_drop` covers `EncryptionEngine`, `KeyHierarchy`, and
+  `Vault`; `key_hierarchy_debug_redacts_key_material` verifies `REDACTED`
+  output without key bytes.
+- **`shared/control-api` (7 unit tests, +1):**
+  `read_result_debug_output_redacts_data` verifies both `RemoteReadResult` and
+  `VaultReadResult` print `data: "<redacted>"` while keeping metadata fields.
+- **`shared/secure-transport` (`transport`, 16 tests; net +5):**
+  `identity_import_rejects_mismatched_private_key` covers `from_der`
+  certificate/key mismatch, malformed certificate (`InvalidCertificate`), and
+  malformed key (`InvalidPrivateKey`); `pairing_request_roundtrip_and_debug_redaction`
+  checks private accessors and `<redacted>` Debug output for offers/requests;
+  `pairing_server_is_single_use_and_rate_limited_per_ip` covers single-use
+  consumption, per-IP 5-failure blocking that cannot consume the offer, blocked
+  address recovery, distinct-IP global invalidation, and self-pairing/invalid
+  fingerprint counting; `pairing_server_blocked_address_recovers_after_failure_window`
+  verifies the 30-second failure-window reset without letting one address count
+  twice globally; `pairing_malformed_requests_are_rate_limited_over_tls` and
+  `pairing_unsupported_version_is_reported_over_tls` exercise malformed and
+  unsupported-version requests over pinned TLS and check returned statuses.
+
 ## 4. Smoke tests and script checks on this host
 
 | Check | Result |
@@ -204,9 +246,10 @@ were intentionally left unchanged; all previous tests still pass.
 After the smokes, temporary data directories were removed, no `hyperdrive*`
 process remained running, and `dev-data/` was not touched. The service/desktop
 smoke rows above used the earlier 2,840,576-byte service build; the HDP
-hardening rebuild (2,845,184 bytes) passed fmt/clippy/workspace tests and
-`cargo build --release`, but the console/launch smokes were not repeated on the
-rebuilt binary.
+hardening rebuild (2,845,184 bytes) and the current secret-hygiene/HKDF/
+secure-transport rebuild (2,847,232 bytes, 2026-12-20) both passed
+fmt/clippy/workspace tests and `cargo build --release`, but the
+console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
 
 ## 5. What this does NOT prove
 
@@ -358,6 +401,8 @@ cargo test -p hyperdrive-cache
 cargo test -p hyperdrive-encryption
 cargo test -p hyperdrive-dpapi
 cargo test -p hdp
+cargo test -p hyperdrive-encryption
+cargo test -p hyperdrive-secure-transport
 cargo test -p hyperdrive-desktop
 ```
 

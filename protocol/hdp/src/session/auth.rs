@@ -8,6 +8,7 @@ use std::fmt;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::payload::{AUTH_METHOD_PAIRING_HMAC_SHA256, AUTH_METHOD_TLS_EXPORTER};
 use crate::session::SessionError;
@@ -28,7 +29,7 @@ pub const AUTH_TLS_EXPORTER_LABEL: &[u8] = b"HDX-HDP-AUTH-TLS-EXPORTER-V1";
 const AUTH_DOMAIN_PAIRING_HMAC_SHA256: &[u8] = b"HDX-HDP-AUTH-PAIRING-HMAC-SHA256-V1";
 const AUTH_DOMAIN_TLS_EXPORTER: &[u8] = b"HDX-HDP-AUTH-TLS-EXPORTER-TRANSCRIPT-V1";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct AuthKey([u8; 32]);
 
 impl AuthKey {
@@ -41,6 +42,20 @@ impl AuthKey {
     }
 }
 
+impl Zeroize for AuthKey {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for AuthKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for AuthKey {}
+
 impl fmt::Debug for AuthKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AuthKey([REDACTED])")
@@ -48,7 +63,7 @@ impl fmt::Debug for AuthKey {
 }
 
 /// Client-side AUTH configuration.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClientAuth {
     method: u8,
     key: AuthKey,
@@ -84,6 +99,14 @@ impl ClientAuth {
     }
 }
 
+impl Zeroize for ClientAuth {
+    fn zeroize(&mut self) {
+        self.key.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for ClientAuth {}
+
 impl fmt::Debug for ClientAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientAuth")
@@ -97,7 +120,7 @@ impl fmt::Debug for ClientAuth {
 ///
 /// `challenge` must come from a cryptographically secure random source and be
 /// fresh for every transport association.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ServerAuth {
     method: u8,
     key: AuthKey,
@@ -141,6 +164,21 @@ impl ServerAuth {
         &self.key
     }
 }
+
+impl Zeroize for ServerAuth {
+    fn zeroize(&mut self) {
+        self.key.zeroize();
+        self.challenge.zeroize();
+    }
+}
+
+impl Drop for ServerAuth {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for ServerAuth {}
 
 impl fmt::Debug for ServerAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -250,5 +288,14 @@ mod tests {
         assert_ne!(AUTH_DOMAIN_TLS_EXPORTER, AUTH_TLS_EXPORTER_LABEL);
         assert_ne!(AUTH_DOMAIN_TLS_EXPORTER, AUTH_DOMAIN_PAIRING_HMAC_SHA256);
         assert_ne!(AUTH_DOMAIN_PAIRING_HMAC_SHA256, AUTH_TLS_EXPORTER_LABEL);
+    }
+
+    fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+    #[test]
+    fn auth_types_zeroize_on_drop() {
+        assert_zeroize_on_drop::<AuthKey>();
+        assert_zeroize_on_drop::<ClientAuth>();
+        assert_zeroize_on_drop::<ServerAuth>();
     }
 }

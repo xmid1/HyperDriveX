@@ -232,7 +232,7 @@ impl TransportServer {
         let endpoint = format_endpoint(advertised_host, self.shared.port);
         let offer = PairingOffer::new(endpoint, *self.shared.identity.fingerprint(), now_ms)?;
         let encoded = offer.encode();
-        let expires_at_ms = offer.expires_at_ms;
+        let expires_at_ms = offer.expires_at_ms();
         let mut state = self
             .shared
             .pairing

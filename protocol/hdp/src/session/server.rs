@@ -366,7 +366,11 @@ impl ServerSession {
     }
 
     fn advertised_features(&self) -> u32 {
-        self.config.server_features | self.auth.map_or(0, |auth| auth_feature(auth.method()))
+        self.config.server_features
+            | self
+                .auth
+                .as_ref()
+                .map_or(0, |auth| auth_feature(auth.method()))
     }
 
     #[must_use]
@@ -796,8 +800,8 @@ impl ServerSession {
             features: hello.features,
             offered_max_payload: hello.max_payload,
         });
-        if let Some(auth) = self.auth {
-            if self.client_features & auth_feature(auth.method()) == 0 {
+        if let Some(auth_method) = self.auth.as_ref().map(ServerAuth::method) {
+            if self.client_features & auth_feature(auth_method) == 0 {
                 let error = error_payload(
                     codes::UNAUTHENTICATED,
                     0,
@@ -872,7 +876,7 @@ impl ServerSession {
         request_id: u64,
         output: &mut ServerOutput,
     ) -> Result<(), SessionError> {
-        let Some(auth) = self.auth else {
+        let Some(auth) = self.auth.as_ref() else {
             return Ok(());
         };
         let payload = AuthChallenge {
@@ -910,18 +914,18 @@ impl ServerSession {
         if request_id == 0 {
             return Err(SessionError::ZeroRequestId);
         }
-        let Some(auth) = self.auth else {
+        let Some(auth_method) = self.auth.as_ref().map(ServerAuth::method) else {
             return Err(self.invalid_state("accept AUTH_RESPONSE"));
         };
         let response = AuthResponse::decode(&frame.payload)?;
-        if self.client_features & auth_feature(auth.method()) == 0 {
+        if self.client_features & auth_feature(auth_method) == 0 {
             return self.reject_auth(
                 request_id,
                 "client did not advertise the configured AUTH method",
                 output,
             );
         }
-        if response.method != auth.method() {
+        if response.method != auth_method {
             return self.reject_auth(request_id, "AUTH method mismatch", output);
         }
         let hello_request_id = self
@@ -930,7 +934,7 @@ impl ServerSession {
             .map(|record| record.request_id)
             .ok_or(SessionError::AuthenticationFailed("missing HELLO record"))?;
         let transcript = auth_transcript(&AuthTranscript {
-            method: auth.method(),
+            method: auth_method,
             hello_request_id,
             auth_request_id: request_id,
             client_nonce: self.client_nonce,
@@ -941,16 +945,20 @@ impl ServerSession {
             client_device_name: &self.client_device_name,
             server_name: &self.config.device_name,
         })?;
-        if verify_proof(
-            server_auth_key(&auth),
-            &transcript,
-            &auth.challenge(),
-            &response.proof,
-        ) {
+        let proof_valid = match self.auth.as_ref() {
+            Some(auth) => verify_proof(
+                server_auth_key(auth),
+                &transcript,
+                &auth.challenge(),
+                &response.proof,
+            ),
+            None => return Err(self.invalid_state("accept AUTH_RESPONSE")),
+        };
+        if proof_valid {
             self.state = SessionState::HelloReceived;
             self.handshake_deadline = Some(add_ms(now_ms, self.config.timeouts.handshake_ms));
             output.push_event(ServerEvent::Authenticated {
-                method: auth.method(),
+                method: auth_method,
             });
             Ok(())
         } else {

@@ -1,6 +1,6 @@
 # HyperDrive X — Architecture
 
-Status (2026-12-19): **all layers have source code; host-side Rust and Windows
+Status (2026-12-20): **all layers have source code; host-side Rust and Windows
 binaries are tested on Windows; a user-reported field run (not reproduced
 here) shows real Windows iSCSI Initiator login/logout and SCSI I/O over ADB
 forwarding and reports Disk Management/GPT/NTFS plus Counter-Strike 1.6
@@ -8,18 +8,23 @@ installed and launched from the disk; kernel driver, SCM service install,
 elevated installer, Android device runtime reproduction here,
 Wi-Fi/USB-tethering sessions, TRIM/UNMAP, reconnect, raw Disk Management/NTFS
 output, and performance remain unverified.**
-Implemented and tested in the Rust workspace (313 tests on this
+Implemented and tested in the Rust workspace (324 tests on this
 Windows host): HDP v1 wire codec and sans-I/O session engines (bounded pinned
 duplicate cache, `BlockWrite + BUSY` retry, handshake `ERROR`/request-ID checks,
 AUTH feature/replay validation, negotiated `max_payload` on reassembled
-`PARTIAL` payloads, reset only from `SUSPENDED`), journaled sparse block store with
+`PARTIAL` payloads, reset only from `SUSPENDED`, zeroizing non-`Copy` AUTH key
+types), journaled sparse block store with
 plaintext v1 and hardened AES-256-GCM format v2 (encrypted checkpoints, keyed
 superblock MAC, persisted monotonic nonce high-water), HDP server host, Android
 TLS 1.3 transport/pairing runtime, JNI boundary, shared secure transport and
-frame I/O, Windows storage translator, blocking pinned-TLS connection runtime,
-adaptive transport control core, platform-neutral bridge contract, read/write-
-back cache, encryption/migration core, DPAPI wrapper, control API (incl.
-`set_gaming_mode`, `set_iscsi`, and bridge diagnostics), Windows IOCTL ABI
+frame I/O (key-match identity validation, zeroizing identity bundles, private
+redacted pairing values, per-IP/global pairing failure limits), Windows storage
+translator, blocking pinned-TLS connection runtime, adaptive transport control
+core, platform-neutral bridge contract, read/write-back cache, encryption/
+migration core (RFC 5869 HKDF-SHA256 epoch derivation and zeroizing
+`KeyHierarchy`/`Vault`), DPAPI wrapper, control API (incl. `set_gaming_mode`,
+`set_iscsi`, bridge diagnostics, and redacted read-result `Debug`), Windows
+IOCTL ABI
 types (0.3.0 capabilities), the zero-dependency loopback **iSCSI target**
 (`windows/iscsi`) with its service backend/CLI/lifecycle, and Windows service
 runtime/control server/vault/driver bridge with a persisted Gaming Mode
@@ -37,7 +42,7 @@ real IOCTL exchange, SCM service install, elevated installers, real network
 sessions over Wi-Fi/tethering, performance (the reported "106+ FPS" is not a
 storage benchmark), and an independent security review.
 
-Date: 2026-12-19
+Date: 2026-12-20
 
 ## 1. Product boundary
 
@@ -141,13 +146,13 @@ not implemented yet.
 
 | Component | Responsibility | Status |
 | --- | --- | --- |
-| HDP wire codec | Header, payloads, framing, validation, test vectors | Implemented, tested (71 tests in `protocol/hdp`) |
-| HDP session engine | Handshake, requests, retry/dedup, cancellation, close/reset, health, proposed AUTH, bounded PARTIAL reassembly | Sans-I/O, implemented/tested; pinned duplicate cache bounded with `BUSY` backpressure and `BlockWrite + BUSY` retry fixed (audit #2/#3); 2026-12-19 HDP pass adds handshake `ERROR`/request-ID handling, AUTH feature/replay validation, `session_id`/sequence/terminal-state checks, negotiated `max_payload` on logical PARTIAL payloads, transient-error non-caching, and SUSPENDED-only reset; independent AUTH review remains |
+| HDP wire codec | Header, payloads, framing, validation, test vectors | Implemented, tested (72 tests in `protocol/hdp`: unit 8, malformed 8, protocol 7, session 48, vectors 1) |
+| HDP session engine | Handshake, requests, retry/dedup, cancellation, close/reset, health, proposed AUTH, bounded PARTIAL reassembly | Sans-I/O, implemented/tested; pinned duplicate cache bounded with `BUSY` backpressure and `BlockWrite + BUSY` retry fixed (audit #2/#3); 2026-12-19 HDP pass adds handshake `ERROR`/request-ID handling, AUTH feature/replay validation, `session_id`/sequence/terminal-state checks, negotiated `max_payload` on logical PARTIAL payloads, transient-error non-caching, and SUSPENDED-only reset; 2026-12-20 pass adds `ZeroizeOnDrop` non-`Copy` AUTH key types and borrowed auth key use; independent AUTH review remains |
 | Kotlin/JVM conformance | Independent vector parse/re-encode with JVM CRC32C | Implemented; run earlier on Linux, not on this host |
 | Android HDP server host | Serve authorized sessions over the storage adapter | Rust server host tested (5 tests); JNI/TLS loopback-tested; device pending |
 | Android storage engine | Sparse 4 KiB block mapping, journal, checksums, v1 plaintext and hardened v2 AES-256-GCM | Core implemented/tested (39 tests); v2 not wired to JNI/server/app; device/power-cut pending |
 | Block-store HDP adapter | Maps server requests to store operations, policy, error codes | Implemented/tested (8 tests); wired to server host/JNI |
-| Shared secure transport | TLS 1.3 mutual pinning, device identity, pairing offers, exporter material | Implemented/tested (11 tests); used by Android transport and Windows connection |
+| Shared secure transport | TLS 1.3 mutual pinning, device identity, pairing offers, exporter material | Implemented/tested (16 tests); key-match import validation, zeroizing identity bundles, private/redacted pairing values with per-IP/global failure limits; used by Android transport and Windows connection |
 | Shared frame I/O | Bounded blocking frame read/write over byte streams | Implemented/tested (2 tests) |
 | Android TLS transport | Listener, pairing server, paired fingerprints, exporter AUTH, session cleanup | Implemented/loopback-tested (3 tests); single-threaded; discovery/device runtime pending |
 | Windows connection runtime | TCP + pinned TLS 1.3 + HDP AUTH client driving the translator | Implemented/loopback-tested (2 tests); one in-flight operation; no reconnect helper |
@@ -155,9 +160,9 @@ not implemented yet.
 | Adaptive transport control | Weighted bearer selection, hysteresis, chunk sizing, migration state machine | Sans-I/O core tested (11 tests); not wired to service; single pinned TLS/TCP path used instead |
 | Platform-neutral bridge contract | Version 1 request/result model, validation, job transitions, translator mapping | Sans-I/O core tested (19 tests); separate from live driver bridge |
 | Windows cache | Bounded read cache and write-back cache | Tested (7 tests): durable-only eviction, `WriteBackFull`, read invalidation, overflow checks; not wired into live service I/O path |
-| Windows encryption core | AES-256-GCM with AAD binding, domain-separated nonces, Argon2id, key verifier/hierarchy/vault, toggle/rotation migration controller | Tested (16 tests); hierarchy lacks zeroization and uses SHA-256 epoch derivation; migration controller not used by live vault |
+| Windows encryption core | AES-256-GCM with AAD binding, domain-separated nonces, Argon2id, RFC 5869 HKDF-SHA256 epoch keys, zeroizing key verifier/hierarchy/vault, toggle/rotation migration controller | Tested (20 tests: unit 4, encryption 12, migration 4); `KeyHierarchy`/`Vault` implement `ZeroizeOnDrop` (derived epoch keys changed vs earlier SHA-256 builds; in-memory/legacy helpers with no persisted derivation compatibility); migration controller not used by live vault |
 | Windows DPAPI wrapper | Current-user DPAPI protect/unprotect | Tested on Windows (2 tests) |
-| Control API | Newline-delimited JSON over loopback TCP, bearer token handshake, redacted `Debug` | Tested (6 tests); client rejects non-loopback endpoints before dialing; includes `set_gaming_mode`, `set_iscsi`, and `StatusReport` bridge/Gaming Mode/iSCSI fields (`IscsiStatus`, `IscsiMetrics`) |
+| Control API | Newline-delimited JSON over loopback TCP, bearer token handshake, redacted `Debug` | Tested (7 tests); client rejects non-loopback endpoints before dialing; includes `set_gaming_mode`, `set_iscsi`, and `StatusReport` bridge/Gaming Mode/iSCSI fields (`IscsiStatus`, `IscsiMetrics`); `RemoteReadResult`/`VaultReadResult` redact `data` in `Debug` |
 | Loopback iSCSI target | Zero-dependency in-house RFC 7143 subset target (PDU/CRC32C, Login, FFP, Text/SendTargets, NOP, TMF, Logout, Reject, R2T/Data-Out writes, deferred commands, SCSI command set, unit attentions, metrics) + `ServiceIscsiBackend` | Locally implemented/tested against in-house loopback initiators (61 crate tests + 5 service integration tests); a 2026-12-19 user field run supplies `service.log` + diagnostics showing real Windows Initiator login/logout cycles, one active 1 GiB session, 41,326 SCSI commands, and zero protocol errors over ADB forwarding, and reports GPT/NTFS + CS 1.6; raw Disk Management/NTFS output, TRIM (`unmaps=0`), reconnect, Wi-Fi/tethering, SCM install, and performance unverified |
 | Windows IOCTL ABI | Envelope, request/completion headers, device config/state, version info, validation, IOCTL code `0x0004D038` | Rust mirror tested (8 tests); C header layout matches asserted sizes; driver 0.3.0 capabilities (`HDX_CAP_MULTI_QUEUE`, max in-flight 64) |
 | Windows service runtime | SCM host + `--console`, identity, pairing, paired registry, remote I/O, local encrypted vault, logs, driver bridge loop, Gaming Mode, loopback iSCSI target lifecycle + backend + `--iscsi`/`--iscsi-bind` | Implemented/tested (27 tests: 14 unit, 5 `iscsi`, 7 runtime, 1 legacy) + console/bridge/iSCSI smokes; user field run used console mode, 127.0.0.1:47610 control API, ADB-forwarded phone, iSCSI active; SCM/LocalSystem install and reproduction of real Initiator/NTFS use here unverified |
@@ -229,8 +234,13 @@ device identity), `control.token` (64 hex token compared in constant time),
 The service pairs with a phone by decoding an `HDX1:` offer, connecting with
 exact server-certificate pinning (`TlsClient::new_pinned`), and running
 `pair_as_client`; it stores the paired server record for later pinned
-connections. The live remote backend is a single `PinnedConnection` HDP AUTH
-session; there is no heartbeat/reconnect loop yet.
+connections. Pairing offers/requests keep tokens private with redacted `Debug`;
+the shared pairing server enforces per-IP failure limits (5 failures in 30 s
+block that IP without consuming the offer; up to 64 tracked IPs; 5 distinct IPs
+invalidate the offer). `DeviceIdentity` import verifies the private key matches
+the certificate, and identity bundles are zeroized in memory. The live remote
+backend is a single `PinnedConnection` HDP AUTH session; there is no
+heartbeat/reconnect loop yet.
 
 The local vault is a single format-v2 encrypted store (AES-256-GCM data slots,
 journal payloads, and encrypted checkpoints, Argon2id password key or
@@ -239,7 +249,10 @@ monotonic nonce allocator reserved in synced 65,536-sequence batches), max 1
 TiB, 1024 blocks per control I/O, default 4 MiB journal / 1 MiB checkpoint
 slots. It is independent of the remote Android disk and is managed through the
 control API. Whole-file rollback of the store to an older coherent snapshot
-remains undetectable without an external monotonic anchor.
+remains undetectable without an external monotonic anchor. Separate in-memory
+`KeyHierarchy`/`Vault` helpers now derive epoch keys with RFC 5869 HKDF-SHA256
+and zeroize on drop; they are legacy helpers with no persisted derivation
+compatibility (derived keys differ from earlier SHA-256 builds).
 
 The driver bridge loop (`driver_bridge.rs` pure logic + `driver_ioctl.rs` Win32
 transport) is off by default (`config.json` `"driver_bridge": true` or
@@ -322,8 +335,10 @@ listen_addr, target_name, read_only, metrics, error }`); new fields are
 counts connections/sessions, commands, SCSI commands, reads/writes/bytes,
 flushes/unmaps, logins/logouts, rejected logins, protocol errors, and the last
 error/timestamp (all zero while stopped). Line sizes are bounded;
-`ControlClient` filters resolved addresses to loopback only before dialing. The
-server does not yet bound connection threads or rate-limit bad tokens.
+`ControlClient` filters resolved addresses to loopback only before dialing.
+`RemoteReadResult`/`VaultReadResult` `Debug` output redacts `data` as
+`"<redacted>"`. The server does not yet bound connection threads or rate-limit
+bad tokens.
 
 ## 6. Android USB reality and transport decision
 
@@ -419,7 +434,14 @@ service identity with current-user DPAPI and stores paired-server fingerprints
 in `paired_servers.json`. Discovery, QR/SAS, per-computer permissions, and
 non-exportable hardware-backed TLS keys are not implemented. The proposed AUTH
 profile (and the pairing-key HMAC variant, which is session-engine-only) awaits
-independent review.
+independent review. Current secret-handling measures: `AuthKey`/`ClientAuth`/
+`ServerAuth` zeroize on drop and are non-`Copy` for client/server config;
+`DeviceIdentity` bundles are zeroizing with key/certificate match validation on
+import; pairing fields are private with zeroizing tokens and redacted `Debug`;
+pairing failures are tracked per IP and globally (5 failures/30 s per address
+blocks that address; 5 distinct addresses invalidate the offer; up to 64
+tracked addresses); control read results redact `data` in `Debug`. Zeroization
+is best-effort memory hygiene.
 
 At rest, two consumers exist:
 
@@ -428,8 +450,10 @@ At rest, two consumers exist:
   DPAPI-wrapped random key, constant-time key verifier, keyed superblock MAC,
   and a persisted monotonic nonce allocator. Known gaps: whole-file rollback to
   an older coherent snapshot is undetectable without external monotonic state,
-  no rekey/migration path, `KeyHierarchy`/`Vault` helpers lack zeroization and
-  use SHA-256 rather than HKDF for epoch keys.
+  and there is no rekey/migration path. Legacy in-memory `KeyHierarchy`/`Vault`
+  helpers now implement `ZeroizeOnDrop` and use RFC 5869 HKDF-SHA256 for epoch
+  keys (derived keys changed vs earlier SHA-256 builds; no persisted derivation
+  compatibility for these helpers).
 - **Android block store:** hardened v2 implementation exists in the storage
   engine and is tested, but Android JNI/server/app still open v1 plaintext
   stores. Volume-key wrapping with Android Keystore is not implemented.
@@ -518,13 +542,13 @@ tests/            Reserved for integration/fault-injection/benchmarks (none yet)
 | Phase | Description | Status |
 | --- | --- | --- |
 | 1 | Architecture, repo, HDP v1 spec, codec tests | Implemented and tested |
-| 2 | Session/auth/retry state machine, cross-language HDP tests | Session layer implemented/tested incl. bounded pinned dedup + `BlockWrite + BUSY` retry fixes (audit #2/#3); JVM vectors/fuzz smoke run earlier on Linux; remaining medium AUTH/PARTIAL gaps and independent review pending |
+| 2 | Session/auth/retry state machine, cross-language HDP tests | Session layer implemented/tested incl. bounded pinned dedup + `BlockWrite + BUSY` retry fixes (audit #2/#3), handshake `ERROR`/AUTH/PARTIAL hardening, and zeroizing non-`Copy` AUTH key types (`hdp` 72 tests); JVM vectors/fuzz smoke run earlier on Linux; independent AUTH review pending |
 | 3 | Android block storage engine + app | v1/v2 hardened core (39 tests), adapter, server host, JNI, TLS transport/pairing implemented and loopback/host tested; latest Kotlin UI uncompiled here; user reports debug APK built in GitHub Codespaces and run on a physical phone (field log shows pairing + active HDP connection; raw Gradle log not supplied); device power-cut, v2 JNI wiring pending |
 | 4 | Windows client, translator, service, desktop | Translator, connection, service runtime (Gaming Mode/bridge telemetry, loopback iSCSI target + backend), control API (`set_iscsi`), hardened v2 vault, driver bridge, redesigned desktop (seven sections incl. iSCSI Target, 11 unit tests), and binaries built/tested on Windows; user-reported field run shows real Windows iSCSI Initiator login/logout + SCSI I/O over ADB forwarding and reports GPT/NTFS + CS 1.6 (not reproduced here). SCM install, real driver bridge exchange, raw Disk Management/NTFS output, TRIM, reconnect, Wi-Fi/tethering, and reproduction remain pending |
 | 5 | Adaptive transports and failover | Sans-I/O control core tested; single pinned TLS/TCP path in use; discovery/multi-bearer/failover integration pending |
 | 6 | Windows driver in isolated VM | 0.3.0 64-slot multi-queue source, ABI, INF, project, scripts, VM plan written; stub compile + 327-check host harness; real WDK build, signing, install, and VM tests unverified |
 | 7 | Driver/user-mode integration | ABI v1, pure bridge executor, IOCTL transport with buffer reuse/telemetry/Gaming Mode idle hint, malformed salvage, and miniport 64-slot service IRP handler written; host harness + missing-device smoke only; real driver exchange unverified |
-| 8 | Cache, encryption, integrity, recovery | Cache core (7 tests), encryption/migration core (16 tests), format-v2 storage with monotonic nonce/authenticated checkpoints/HMAC superblocks (tested), DPAPI (2 tests), Windows vault integrated; whole-file rollback residual, HKDF/zeroization/rekey open |
+| 8 | Cache, encryption, integrity, recovery | Cache core (7 tests), encryption/migration core (20 tests: unit 4, encryption 12, migration 4), format-v2 storage with monotonic nonce/authenticated checkpoints/HMAC superblocks (tested), DPAPI (2 tests), Windows vault integrated; RFC 5869 HKDF-SHA256 epoch keys and `ZeroizeOnDrop` in `KeyHierarchy`/`Vault` implemented (legacy helpers; helper epoch keys changed vs SHA-256 builds); whole-file rollback and rekey remain open |
 | 9 | Full applications and UX | Desktop redesigned (7 sections incl. iSCSI Target, palette, confirmations, zeroize, Gaming tab, 11 tests + launch smoke); Android UI/service source updated (uncompiled here) incl. read-only TRIM fix, worker-thread actions, sensitive clipboard, Gaming guidance; user reports Codespaces APK build + phone use in field run; device tests pending |
 | 10 | Compatibility, performance, fault injection | Not started for benchmarks (Gaming Mode idle-CPU tradeoff, driver queue, and iSCSI path unmeasured; a 2026-12-19 user field run reports CS 1.6 on the iSCSI disk but supplies no storage benchmark) |
 

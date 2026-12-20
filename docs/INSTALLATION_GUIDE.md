@@ -1,6 +1,6 @@
 # HyperDrive X — Installation and Build Guide
 
-Status (2026-12-19): the Rust workspace, `hyperdrive-service.exe`, and
+Status (2026-12-20): the Rust workspace, `hyperdrive-service.exe`, and
 `hyperdrive-desktop.exe` build and pass tests/smoke checks on this Windows host.
 Windows installers and the `HyperDriveVmd` Storport driver package exist as
 scripts/source but have **not been executed end-to-end** (no admin rights, no
@@ -20,7 +20,7 @@ and launching Counter-Strike 1.6 from the disk. Raw Disk Management/NTFS
 output, TRIM (`unmaps=0`), reconnect, read-only, SCM install, Wi-Fi/tethering,
 and benchmarks remain unverified (see [ISCSI_TARGET.md](ISCSI_TARGET.md)).
 
-Date: 2026-12-19
+Date: 2026-12-20
 
 ## 1. What exists
 
@@ -63,7 +63,7 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-Expected: 313 tests pass, 0 failures; release binaries at
+Expected: 324 tests pass, 0 failures; release binaries at
 `target\release\hyperdrive-service.exe` and
 `target\release\hyperdrive-desktop.exe`. See `TEST_RESULTS.md` for the full
 breakdown and evidence.
@@ -318,15 +318,21 @@ See `installer/quarantine/README.md`.
 
 ## 8. What is verified vs not
 
-Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 313 tests including
-71 `hdp`, 61 `windows/iscsi` and 27 service tests, release build, service
+Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 324 tests including
+72 `hdp`, 16 `secure-transport`, 20 `encryption`, 7 `control-api`, 61
+`windows/iscsi` and 27 service tests, release build dated 2026-12-20:
+`hyperdrive-service.exe` 2,847,232 bytes, SHA-256
+`07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`;
+`hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
+`171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; service
 `--console` smoke with file creation and clean exit, iSCSI-enabled console smoke
 printing the listener banner on an ephemeral loopback port without persisting
 `iscsi_enabled`, default disabled smoke, earlier driver-bridge missing-device
 smoke, desktop window launch/close smoke, PowerShell parse + non-admin guards,
 stub-header C syntax compile). The console/desktop smokes ran on the earlier
-service build; the HDP-hardening rebuild passed fmt/clippy/313 tests/release
-build and its smokes were not repeated.
+2,840,576-byte service build; the HDP-hardening and 2026-12-20
+secret-hygiene/HKDF rebuilds passed fmt/clippy/tests/release build and their
+smokes were not repeated.
 
 Not verified here: in-house loopback tests of the iSCSI target and
 `ServiceIscsiBackend` cover correctness only. The user-reported field run on

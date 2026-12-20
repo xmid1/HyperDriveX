@@ -576,8 +576,8 @@ impl ClientSession {
         self.server_features = ack.server_features;
         self.server_nonce = ack.server_nonce;
 
-        if let Some(auth) = self.auth {
-            if ack.server_features & auth_feature(auth.method()) == 0 {
+        if let Some(auth_method) = self.auth.as_ref().map(ClientAuth::method) {
+            if ack.server_features & auth_feature(auth_method) == 0 {
                 self.fail_auth(
                     error_payload(
                         codes::UNAUTHENTICATED,
@@ -604,7 +604,11 @@ impl ClientSession {
     }
 
     fn advertised_features(&self) -> u32 {
-        self.config.features | self.auth.map_or(0, |auth| auth_feature(auth.method()))
+        self.config.features
+            | self
+                .auth
+                .as_ref()
+                .map_or(0, |auth| auth_feature(auth.method()))
     }
 
     fn handle_auth_challenge(
@@ -635,14 +639,15 @@ impl ClientSession {
             });
         }
         let challenge = AuthChallenge::decode(&frame.payload)?;
-        let Some(auth) = self.auth else {
+        let Some(auth) = self.auth.as_ref() else {
             self.fail_auth(
                 error_payload(codes::UNAUTHENTICATED, 0, 0, "server requires HDP AUTH"),
                 output,
             );
             return Ok(());
         };
-        if challenge.method != auth.method() {
+        let auth_method = auth.method();
+        if challenge.method != auth_method {
             self.fail_auth(
                 error_payload(
                     codes::UNAUTHENTICATED,
@@ -677,7 +682,10 @@ impl ClientSession {
     }
 
     fn build_auth_response_frame(&mut self, flags: Flags) -> Result<Frame, SessionError> {
-        let auth = self.auth.ok_or(SessionError::AuthenticationRequired)?;
+        let auth = self
+            .auth
+            .as_ref()
+            .ok_or(SessionError::AuthenticationRequired)?;
         let challenge = self
             .auth_challenge
             .ok_or(SessionError::AuthenticationFailed("missing AUTH challenge"))?;
@@ -703,7 +711,7 @@ impl ClientSession {
             client_device_name: &self.config.device_name,
             server_name: &self.server_name,
         })?;
-        let proof = compute_proof(client_auth_key(&auth), &transcript, &challenge)?;
+        let proof = compute_proof(client_auth_key(auth), &transcript, &challenge)?;
         let payload = AuthResponse {
             method: auth.method(),
             proof,

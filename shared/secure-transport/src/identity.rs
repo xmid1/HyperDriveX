@@ -8,7 +8,7 @@
 use std::fmt;
 
 use rcgen::{CertificateParams, DnType, KeyPair};
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -118,10 +118,21 @@ impl DeviceIdentity {
 
     /// Imports a DER certificate and PKCS#8 private key. Key custody is the
     /// caller's responsibility.
+    ///
+    /// The private key must parse and its public key must match the
+    /// certificate's SubjectPublicKeyInfo; otherwise import fails.
     pub fn from_der(
         device_id: [u8; DEVICE_ID_LEN],
         certificate_der: Vec<u8>,
         private_key_der: Vec<u8>,
+    ) -> Result<Self, IdentityError> {
+        Self::from_der_parts(device_id, certificate_der, Zeroizing::new(private_key_der))
+    }
+
+    fn from_der_parts(
+        device_id: [u8; DEVICE_ID_LEN],
+        certificate_der: Vec<u8>,
+        private_key_der: Zeroizing<Vec<u8>>,
     ) -> Result<Self, IdentityError> {
         if device_id.iter().all(|byte| *byte == 0) {
             return Err(IdentityError::InvalidDeviceId);
@@ -129,10 +140,25 @@ impl DeviceIdentity {
         if certificate_der.is_empty() {
             return Err(IdentityError::InvalidCertificate);
         }
-        let private_key_der = Zeroizing::new(private_key_der);
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private_key_der.to_vec()));
-        rustls::crypto::ring::sign::any_supported_type(&key)
+        if private_key_der.is_empty() {
+            return Err(IdentityError::InvalidPrivateKey);
+        }
+        // Parse the key from a borrowed DER view so no extra plaintext copy of
+        // the private key is created here.
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private_key_der.as_slice()));
+        let signing_key = rustls::crypto::ring::sign::any_supported_type(&key)
             .map_err(|_| IdentityError::InvalidPrivateKey)?;
+        let certified_key = rustls::sign::CertifiedKey::new(
+            vec![CertificateDer::from(certificate_der.clone())],
+            signing_key,
+        );
+        match certified_key.keys_match() {
+            Ok(()) => {}
+            Err(rustls::Error::InvalidCertificate(_)) => {
+                return Err(IdentityError::InvalidCertificate)
+            }
+            Err(_) => return Err(IdentityError::InvalidPrivateKey),
+        }
         let fingerprint = certificate_fingerprint(&certificate_der);
         Ok(Self {
             device_id,
@@ -143,16 +169,17 @@ impl DeviceIdentity {
     }
 
     /// Serializes the protected identity material for caller-managed
-    /// encryption at rest. Callers must encrypt this bundle before storage.
+    /// encryption at rest. Callers must encrypt this bundle before storage and
+    /// must not log it; the returned buffer is zeroized on drop.
     #[must_use]
-    pub fn to_bundle(&self) -> Vec<u8> {
-        let mut bundle = Vec::with_capacity(
+    pub fn to_bundle(&self) -> Zeroizing<Vec<u8>> {
+        let mut bundle = Zeroizing::new(Vec::with_capacity(
             BUNDLE_MAGIC.len()
                 + DEVICE_ID_LEN
                 + 8
                 + self.certificate_der.len()
                 + self.private_key_der.len(),
-        );
+        ));
         bundle.extend_from_slice(BUNDLE_MAGIC);
         bundle.extend_from_slice(&self.device_id);
         bundle.extend_from_slice(
@@ -180,15 +207,17 @@ impl DeviceIdentity {
         device_id.copy_from_slice(&bundle[BUNDLE_MAGIC.len()..header_len]);
         let mut offset = header_len;
         let certificate_der = read_bundle_field(bundle, &mut offset)?;
-        let private_key_der = read_bundle_field(bundle, &mut offset)?;
+        let private_key_der = Zeroizing::new(read_bundle_field(bundle, &mut offset)?);
         if offset != bundle.len() {
             return Err(IdentityError::InvalidBundle);
         }
-        Self::from_der(device_id, certificate_der, private_key_der).map_err(|error| match error {
-            IdentityError::InvalidDeviceId
-            | IdentityError::InvalidCertificate
-            | IdentityError::InvalidPrivateKey => IdentityError::InvalidBundle,
-            other => other,
+        Self::from_der_parts(device_id, certificate_der, private_key_der).map_err(|error| {
+            match error {
+                IdentityError::InvalidDeviceId
+                | IdentityError::InvalidCertificate
+                | IdentityError::InvalidPrivateKey => IdentityError::InvalidBundle,
+                other => other,
+            }
         })
     }
 
@@ -212,6 +241,8 @@ impl DeviceIdentity {
     }
 
     pub(crate) fn private_key(&self) -> Result<PrivateKeyDer<'static>, IdentityError> {
+        // rustls requires an owned key. Its ring provider wraps the DER in
+        // `Zeroizing` before parsing, so this copy is wiped by rustls.
         Ok(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
             self.private_key_der.to_vec(),
         )))

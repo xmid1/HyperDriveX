@@ -10,7 +10,7 @@ tests. The Windows service, desktop app, local encrypted vault, and IOCTL ABI
 are implemented and host-tested; the Storport miniport has source/INF/scripts
 only and is **UNVERIFIED**. Discovery, adaptive failover, multi-bearer
 migration, and recovery execution remain **PLANNED**, and the proposed AUTH
-transcript still awaits independent security review (`Date: 2026-12-19`).
+transcript still awaits independent security review (`Date: 2026-12-20`).
 
 Normative reference implementation: `protocol/hdp/`.
 Shared vectors: `protocol/test_vectors/hdp_v1_vectors.json`.
@@ -307,7 +307,12 @@ key material.
   `ClientConfig.features` or `ServerConfig.server_features` is rejected as
   invalid configuration. A server requiring AUTH rejects a HELLO lacking the
   matching feature bit with a single handshake `ERROR` (`UNAUTHENTICATED`,
-  HELLO request ID) and fails the session.
+  HELLO request ID) and fails the session. Implementation hygiene (2026-12-20):
+  `AuthKey`, `ClientAuth`, and `ServerAuth` implement `Zeroize`/`ZeroizeOnDrop`,
+  `ClientAuth`/`ServerAuth` no longer derive `Copy`, and the client/server
+  engines borrow configured AUTH keys for proof/transcript work. The wire
+  format and transcript are unchanged; zeroization is best-effort memory
+  hygiene.
 - Handshake `ERROR` responses are matched to the outstanding HELLO, AUTH_RESPONSE,
   or SESSION_OPEN request ID. The client fails on zero or mismatched request IDs
   (`UnexpectedRequestId`) and emits `HandshakeRejected` in `HELLO_SENT` /
@@ -406,6 +411,11 @@ exporter acquisition, identity wrapping, paired-fingerprint persistence, and
 transport integration live in the secure-transport and platform transport
 crates. The TLS-exporter method is used by the Android transport and Windows
 connection runtime; the pairing-key HMAC method remains session-engine-only.
+Implementation note (2026-12-20): `AuthKey`, `ClientAuth`, and `ServerAuth`
+zeroize on drop, `ClientAuth`/`ServerAuth` are non-`Copy`, and session engines
+borrow configured keys instead of moving them (unit 8 in `protocol/hdp` asserts
+the `ZeroizeOnDrop` bounds). This is key-handling hygiene only; it does not
+change the transcript or satisfy the independent review requirement.
 
 Feature advertisement:
 

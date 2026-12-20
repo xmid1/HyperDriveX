@@ -37,8 +37,8 @@ pub fn pair_with_offer(
     offer_text: &str,
 ) -> Result<PairOutcome, ServiceError> {
     let offer = decode_offer(offer_text)?;
-    let tcp = connect_endpoint(&offer.endpoint)
-        .map_err(|error| ServiceError::Pairing(format!("connect {}: {error}", offer.endpoint)))?;
+    let tcp = connect_endpoint(offer.endpoint())
+        .map_err(|error| ServiceError::Pairing(format!("connect {}: {error}", offer.endpoint())))?;
     tcp.set_nodelay(true)
         .map_err(|error| ServiceError::Pairing(format!("socket option: {error}")))?;
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT))
@@ -46,7 +46,7 @@ pub fn pair_with_offer(
     tcp.set_write_timeout(Some(CONNECT_TIMEOUT))
         .map_err(|error| ServiceError::Pairing(format!("socket option: {error}")))?;
 
-    let tls_client = TlsClient::new_pinned(identity, offer.server_fingerprint)
+    let tls_client = TlsClient::new_pinned(identity, *offer.server_fingerprint())
         .map_err(|error| ServiceError::Pairing(format!("TLS setup: {error}")))?;
     let mut stream = tls_client
         .connect(tcp)
@@ -56,7 +56,7 @@ pub fn pair_with_offer(
             "pairing connection did not negotiate TLS 1.3".to_owned(),
         ));
     }
-    if stream.peer_fingerprint() != &offer.server_fingerprint {
+    if stream.peer_fingerprint() != offer.server_fingerprint() {
         return Err(ServiceError::Pairing(
             "pairing peer fingerprint mismatch".to_owned(),
         ));
@@ -68,8 +68,8 @@ pub fn pair_with_offer(
         .map_err(|error| ServiceError::Pairing(format!("pairing exchange: {error}")))?;
     match status {
         PairingStatus::Accepted => Ok(PairOutcome {
-            endpoint: offer.endpoint,
-            fingerprint: offer.server_fingerprint,
+            endpoint: offer.endpoint().to_owned(),
+            fingerprint: *offer.server_fingerprint(),
         }),
         other => Err(ServiceError::Pairing(format!(
             "server rejected pairing: {other:?}"

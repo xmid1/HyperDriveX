@@ -14,7 +14,7 @@ RAM/GPU after loading, and `fps_max`/config affect the figure), not a storage
 benchmark. It must not be used to claim disk, game, iSCSI, transport, or
 Android runtime performance.
 
-Date: 2026-12-19
+Date: 2026-12-20
 
 ## 1. Session-layer evidence
 
@@ -28,11 +28,11 @@ throughput/latency numbers exist.
 | Metric | Result | Notes |
 | --- | --- | --- |
 | HDP release library build | 1.05 s | Phase 1 cached build; not re-benchmarked |
-| Workspace test runtime | not benchmarked | Historical Linux run: 157 Rust tests (51 HDP + 22 block store + 8 translator + 5 server host + 11 adaptive transport control + 19 bridge contract + 5 cache + 13 encryption/migration + 1 service + 4 Android JNI host + 11 secure transport + 2 HDP frame I/O + 3 Android TLS transport + 2 Windows connection), debug profile. Later Windows host runs: **222 Rust tests, 0 failed** (2026-12-18) and **296 Rust tests, 0 failed** (2026-12-19, adds `windows/iscsi` 61 and service `iscsi` 5 + 4 backend unit, control-api 6, desktop 11), and **313 Rust tests, 0 failed** (2026-12-19 HDP hardening pass: `hdp` 54→71, session 33→48); not timed |
+| Workspace test runtime | not benchmarked | Historical Linux run: 157 Rust tests (51 HDP + 22 block store + 8 translator + 5 server host + 11 adaptive transport control + 19 bridge contract + 5 cache + 13 encryption/migration + 1 service + 4 Android JNI host + 11 secure transport + 2 HDP frame I/O + 3 Android TLS transport + 2 Windows connection), debug profile. Later Windows host runs: **222 Rust tests, 0 failed** (2026-12-18) and **296 Rust tests, 0 failed** (2026-12-19, adds `windows/iscsi` 61 and service `iscsi` 5 + 4 backend unit, control-api 6, desktop 11), and **313 Rust tests, 0 failed** (2026-12-19 HDP hardening pass: `hdp` 54→71, session 33→48), and **324 Rust tests, 0 failed** (2026-12-20 secret-hygiene/HKDF pass: `hdp` 71→72, `encryption` 16→20, `control-api` 6→7, `secure-transport` 11→16); not timed |
 | Android native cross-build | about 1.5 min | Release `.so` for `arm64-v8a`, `armeabi-v7a`, `x86_64`; debug APK builds (21,939,540 bytes), no device run in that historical build; user reports a 2026-12-19 Codespaces build and physical-phone run (not reproduced here; raw build log/screenshots not supplied) — no storage benchmark |
 | HDP test vectors | 28 | Complete frames, byte-for-byte re-encode |
 | Kotlin/JVM conformance | PASS | 28 vectors, independent JVM CRC32C |
-| HDP runtime dependencies | 3 (`crc32c`, `sha2`, `hmac`) | HDP core uses no async runtime; the standalone secure-transport core adds rustls/rcgen for TLS 1.3/pairing |
+| HDP runtime dependencies | 4 (`crc32c`, `sha2`, `hmac`, `zeroize`) | HDP core uses no async runtime; the standalone secure-transport core adds rustls/rcgen for TLS 1.3/pairing |
 | Codec throughput | not measured | No benchmark harness yet |
 | Windows virtual disk throughput | not measured | No WDK-built/installed driver or VM; driver 0.3.0 C source (64-slot FIFO queue) is unverified. Service bridge buffer reuse, 250 ms idle state poll, and Gaming Mode's `yield_now` idle loop are implemented but unmeasured |
 | Transport throughput/latency | not measured | Loopback TCP + Rustls/TLS transport tests only; no benchmark or real-network/device run; adaptive selection remains sans-I/O |

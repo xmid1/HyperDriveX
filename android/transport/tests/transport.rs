@@ -177,17 +177,24 @@ fn establish_pairing(server: &TransportServer, client_identity: &DeviceIdentity)
         .create_pairing_offer("127.0.0.1", unix_ms())
         .expect("pairing offer");
     let offer = PairingOffer::decode(&encoded).expect("decode offer");
-    assert_eq!(offer.endpoint, format!("127.0.0.1:{}", server.port()));
+    assert_eq!(offer.endpoint(), format!("127.0.0.1:{}", server.port()));
 
-    let mut wrong_stream = connect_tls(client_identity, offer.server_fingerprint, &offer.endpoint);
+    let mut wrong_stream = connect_tls(
+        client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
     let wrong_status =
         pair_as_client(&mut wrong_stream, &[0x99; 32]).expect("wrong pairing response");
     assert_eq!(wrong_status, PairingStatus::InvalidToken);
     drop(wrong_stream);
     assert_eq!(server.snapshot().paired_clients, 0);
 
-    let mut pairing_stream =
-        connect_tls(client_identity, offer.server_fingerprint, &offer.endpoint);
+    let mut pairing_stream = connect_tls(
+        client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
     let status = pair_as_client(&mut pairing_stream, offer.token()).expect("pairing");
     assert_eq!(status, PairingStatus::Accepted);
     drop(pairing_stream);
@@ -238,7 +245,11 @@ fn pairs_rejects_bad_token_then_serves_authenticated_storage_and_session_reset()
     let client_identity = DeviceIdentity::generate().expect("client identity");
     let offer = establish_pairing(&running.transport, &client_identity);
 
-    let mut stream = connect_tls(&client_identity, offer.server_fingerprint, &offer.endpoint);
+    let mut stream = connect_tls(
+        &client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
     let mut exporter = [0_u8; 32];
     stream
         .export_keying_material(&mut exporter, AUTH_TLS_EXPORTER_LABEL, None)
@@ -313,8 +324,11 @@ fn pairs_rejects_bad_token_then_serves_authenticated_storage_and_session_reset()
     let first = running.transport.snapshot();
     assert_eq!(first.total_sessions, 1);
 
-    let mut second_stream =
-        connect_tls(&client_identity, offer.server_fingerprint, &offer.endpoint);
+    let mut second_stream = connect_tls(
+        &client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
     let mut second_exporter = [0_u8; 32];
     second_stream
         .export_keying_material(&mut second_exporter, AUTH_TLS_EXPORTER_LABEL, None)
@@ -369,7 +383,11 @@ fn wrong_tls_exporter_proof_is_rejected() {
     let client_identity = DeviceIdentity::generate().expect("client identity");
     let offer = establish_pairing(&running.transport, &client_identity);
 
-    let mut stream = connect_tls(&client_identity, offer.server_fingerprint, &offer.endpoint);
+    let mut stream = connect_tls(
+        &client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
     let mut session = ClientSession::new(client_config())
         .expect("client session")
         .with_auth(ClientAuth::tls_exporter([0xAA; 32]));

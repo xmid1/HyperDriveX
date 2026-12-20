@@ -250,7 +250,7 @@ fn control_api_pairs_connects_and_serves_remote_io_and_driver_packets() {
     assert_eq!(paired.server.endpoint, phone.endpoint());
     assert_eq!(
         paired.server.fingerprint,
-        hex::encode(offer.server_fingerprint)
+        hex::encode(offer.server_fingerprint())
     );
     assert_eq!(paired.server.server_id, paired.server.fingerprint);
     let server_id = paired.server.server_id.clone();
@@ -547,7 +547,7 @@ fn pairing_ignores_local_clock_and_relies_on_server_expiry_validation() {
     let endpoint = format!("127.0.0.1:{port}");
     let offer = PairingOffer::with_ttl(endpoint.clone(), fingerprint, 1_000_000, 120_000).unwrap();
     let encoded = offer.encode();
-    assert!(offer.expires_at_ms < unix_ms());
+    assert!(offer.expires_at_ms() < unix_ms());
     drop(offer);
     let encoded_for_thread = encoded.clone();
 

@@ -146,7 +146,7 @@ fn make_offer(server: &TransportServer) -> PairingOffer {
 
 fn pair(server: &TransportServer, client: &DeviceIdentity) -> PairingOffer {
     let offer = make_offer(server);
-    let mut stream = connect_tls(client, offer.server_fingerprint, &offer.endpoint);
+    let mut stream = connect_tls(client, *offer.server_fingerprint(), offer.endpoint());
     assert_eq!(
         pair_as_client(&mut stream, offer.token()).expect("pairing response"),
         PairingStatus::Accepted
@@ -190,8 +190,8 @@ fn connects_with_auth_reads_writes_flushes_unmaps_and_reconnects() {
 
     let mut connection = PinnedConnection::connect(
         &client_identity,
-        offer.server_fingerprint,
-        &offer.endpoint,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
         config.clone(),
     )
     .expect("connect");
@@ -215,8 +215,8 @@ fn connects_with_auth_reads_writes_flushes_unmaps_and_reconnects() {
 
     let mut reconnected = PinnedConnection::connect(
         &client_identity,
-        offer.server_fingerprint,
-        &offer.endpoint,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
         config,
     )
     .expect("reconnect");
@@ -244,7 +244,7 @@ fn connect_fails_when_server_pin_is_wrong() {
     let result = PinnedConnection::connect(
         &client_identity,
         wrong_fingerprint,
-        &offer.endpoint,
+        offer.endpoint(),
         ConnectionConfig::new(client_config()),
     );
     assert!(matches!(result, Err(ConnectionError::Tls(_))));

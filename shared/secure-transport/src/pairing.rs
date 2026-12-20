@@ -5,7 +5,9 @@
 //! single-use token. This module does not implement the SAS fallback or
 //! low-entropy PIN KDF.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::net::IpAddr;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -23,6 +25,8 @@ const REQUEST_LEN: usize = 37;
 const RESPONSE_LEN: usize = 6;
 const MAX_ENDPOINT_LEN: usize = 255;
 const MAX_FAILED_ATTEMPTS: u8 = 5;
+const MAX_TRACKED_IPS: usize = 64;
+const FAILURE_WINDOW_MS: u64 = 30_000;
 
 /// Pairing protocol or offer validation error.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,10 +72,10 @@ impl std::error::Error for PairingError {}
 
 /// Short-lived QR/manual pairing offer.
 pub struct PairingOffer {
-    pub endpoint: String,
-    pub server_fingerprint: [u8; 32],
+    endpoint: String,
+    server_fingerprint: [u8; 32],
     token: Zeroizing<[u8; 32]>,
-    pub expires_at_ms: u64,
+    expires_at_ms: u64,
 }
 
 impl fmt::Debug for PairingOffer {
@@ -131,6 +135,25 @@ impl PairingOffer {
     #[must_use]
     pub fn token(&self) -> &[u8; 32] {
         &self.token
+    }
+
+    /// The pairing endpoint advertised in the QR/manual offer.
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// The pinned server certificate fingerprint.
+    #[must_use]
+    pub const fn server_fingerprint(&self) -> &[u8; 32] {
+        &self.server_fingerprint
+    }
+
+    /// Unix timestamp (milliseconds) when the server considers the offer
+    /// expired.
+    #[must_use]
+    pub const fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
     }
 
     /// Encodes the offer as `HDX1:<base64url>` for QR display.
@@ -234,10 +257,20 @@ fn validate_fingerprint(fingerprint: &[u8; 32]) -> Result<(), PairingError> {
 }
 
 /// Pairing request payload sent inside the TLS 1.3 channel.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PairingRequest {
-    pub protocol_version: u8,
-    pub token: [u8; 32],
+    protocol_version: u8,
+    token: Zeroizing<[u8; 32]>,
+}
+
+impl fmt::Debug for PairingRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PairingRequest")
+            .field("protocol_version", &self.protocol_version)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 impl PairingRequest {
@@ -247,8 +280,20 @@ impl PairingRequest {
         }
         Ok(Self {
             protocol_version: PAIRING_PROTOCOL_VERSION,
-            token,
+            token: Zeroizing::new(token),
         })
+    }
+
+    /// The request protocol version.
+    #[must_use]
+    pub const fn protocol_version(&self) -> u8 {
+        self.protocol_version
+    }
+
+    /// The one-time pairing token.
+    #[must_use]
+    pub fn token(&self) -> &[u8; 32] {
+        &self.token
     }
 }
 
@@ -256,7 +301,7 @@ pub fn encode_pairing_request(request: &PairingRequest) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(REQUEST_LEN);
     bytes.extend_from_slice(REQUEST_MAGIC);
     bytes.push(request.protocol_version);
-    bytes.extend_from_slice(&request.token);
+    bytes.extend_from_slice(request.token.as_slice());
     bytes
 }
 
@@ -274,7 +319,7 @@ pub fn decode_pairing_request(bytes: &[u8]) -> Result<PairingRequest, PairingErr
     }
     Ok(PairingRequest {
         protocol_version: PAIRING_PROTOCOL_VERSION,
-        token,
+        token: Zeroizing::new(token),
     })
 }
 
@@ -311,6 +356,11 @@ impl From<PairingError> for PairingStatus {
             PairingError::InvalidToken => Self::InvalidToken,
             PairingError::TooManyAttempts => Self::TooManyAttempts,
             PairingError::UnsupportedVersion => Self::UnsupportedVersion,
+            // Framing, fingerprint, and self-pairing failures are reported as
+            // an invalid token instead of the misleading `NoActiveOffer`.
+            PairingError::InvalidEncoding
+            | PairingError::InvalidFingerprint
+            | PairingError::SelfPairing => Self::InvalidToken,
             _ => Self::NoActiveOffer,
         }
     }
@@ -353,11 +403,14 @@ pub struct PairedDevice {
 }
 
 /// Single-use pairing server state. The offer is consumed on success and
-/// invalidated after expiry or repeated failures.
+/// invalidated after expiry, after failures from five distinct peer addresses,
+/// or after five failed attempts from one peer address (that address alone is
+/// then blocked for the offer's failure window).
 #[derive(Debug, Default)]
 pub struct PairingServer {
     active: Option<ActiveOffer>,
     failed_attempts: u8,
+    ip_failures: HashMap<IpAddr, IpFailure>,
 }
 
 #[derive(Debug)]
@@ -365,6 +418,13 @@ struct ActiveOffer {
     token: Zeroizing<[u8; 32]>,
     server_fingerprint: [u8; 32],
     expires_at_ms: u64,
+}
+
+#[derive(Debug)]
+struct IpFailure {
+    failures: u8,
+    window_start_ms: u64,
+    counted_global: bool,
 }
 
 impl PairingServer {
@@ -377,10 +437,10 @@ impl PairingServer {
     pub fn register_offer(&mut self, offer: &PairingOffer) {
         self.active = Some(ActiveOffer {
             token: Zeroizing::new(*offer.token()),
-            server_fingerprint: offer.server_fingerprint,
-            expires_at_ms: offer.expires_at_ms,
+            server_fingerprint: *offer.server_fingerprint(),
+            expires_at_ms: offer.expires_at_ms(),
         });
-        self.failed_attempts = 0;
+        self.reset_failures();
     }
 
     #[must_use]
@@ -392,45 +452,143 @@ impl PairingServer {
 
     /// Consumes the active offer if the token matches and the peer is distinct
     /// from the pairing server identity.
+    ///
+    /// Failures are tracked per peer address. An address is blocked after five
+    /// failures in the failure window; the offer remains usable by other
+    /// addresses. The offer is invalidated only after failures from five
+    /// distinct addresses, limiting single-host denial of service.
     pub fn accept(
         &mut self,
+        peer_ip: IpAddr,
         token: &[u8; 32],
         peer_fingerprint: [u8; 32],
         now_ms: u64,
     ) -> Result<PairedDevice, PairingError> {
-        let Some(offer) = self.active.as_ref() else {
+        let Some((token_matches, server_fingerprint, expires_at_ms)) =
+            self.active.as_ref().map(|offer| {
+                (
+                    token.ct_eq(offer.token.as_ref()).unwrap_u8() == 1,
+                    offer.server_fingerprint,
+                    offer.expires_at_ms,
+                )
+            })
+        else {
             return Err(PairingError::NoActiveOffer);
         };
-        if now_ms > offer.expires_at_ms {
+        if now_ms > expires_at_ms {
             self.active = None;
-            self.failed_attempts = 0;
+            self.reset_failures();
             return Err(PairingError::Expired);
         }
-        if token.ct_eq(offer.token.as_ref()).unwrap_u8() != 1 {
-            self.failed_attempts = self.failed_attempts.saturating_add(1);
-            if self.failed_attempts >= MAX_FAILED_ATTEMPTS {
-                self.active = None;
-                self.failed_attempts = 0;
-                return Err(PairingError::TooManyAttempts);
-            }
-            return Err(PairingError::InvalidToken);
+        if self.ip_blocked(peer_ip, now_ms) {
+            return Err(PairingError::TooManyAttempts);
+        }
+        if !token_matches {
+            return Err(self.note_failure(peer_ip, now_ms, PairingError::InvalidToken));
         }
         if peer_fingerprint.iter().all(|byte| *byte == 0) {
-            return Err(PairingError::InvalidFingerprint);
+            return Err(self.note_failure(peer_ip, now_ms, PairingError::InvalidFingerprint));
         }
-        if peer_fingerprint
-            .ct_eq(&offer.server_fingerprint)
-            .unwrap_u8()
-            == 1
-        {
-            return Err(PairingError::SelfPairing);
+        if peer_fingerprint.ct_eq(&server_fingerprint).unwrap_u8() == 1 {
+            return Err(self.note_failure(peer_ip, now_ms, PairingError::SelfPairing));
         }
         self.active = None;
-        self.failed_attempts = 0;
+        self.reset_failures();
         Ok(PairedDevice {
             computer_fingerprint: peer_fingerprint,
             paired_at_ms: now_ms,
         })
+    }
+
+    /// Accounts for a request that failed before token comparison (malformed
+    /// framing or an unsupported version) and returns the status to answer.
+    pub fn record_rejected_request(
+        &mut self,
+        peer_ip: IpAddr,
+        now_ms: u64,
+        error: &PairingError,
+    ) -> PairingStatus {
+        let Some(expires_at_ms) = self.active.as_ref().map(|offer| offer.expires_at_ms) else {
+            return PairingStatus::NoActiveOffer;
+        };
+        if now_ms > expires_at_ms {
+            self.active = None;
+            self.reset_failures();
+            return PairingStatus::Expired;
+        }
+        if self.ip_blocked(peer_ip, now_ms) {
+            return PairingStatus::TooManyAttempts;
+        }
+        let base_error = match error {
+            PairingError::UnsupportedVersion => PairingError::UnsupportedVersion,
+            _ => PairingError::InvalidToken,
+        };
+        PairingStatus::from(self.note_failure(peer_ip, now_ms, base_error))
+    }
+
+    fn ip_blocked(&self, peer_ip: IpAddr, now_ms: u64) -> bool {
+        self.ip_failures.get(&peer_ip).is_some_and(|failure| {
+            now_ms.saturating_sub(failure.window_start_ms) <= FAILURE_WINDOW_MS
+                && failure.failures >= MAX_FAILED_ATTEMPTS
+        })
+    }
+
+    fn note_failure(
+        &mut self,
+        peer_ip: IpAddr,
+        now_ms: u64,
+        base_error: PairingError,
+    ) -> PairingError {
+        if !self.ip_failures.contains_key(&peer_ip) && self.ip_failures.len() >= MAX_TRACKED_IPS {
+            self.prune_ip_failures(now_ms);
+            if self.ip_failures.len() >= MAX_TRACKED_IPS {
+                if let Some(oldest_ip) = self
+                    .ip_failures
+                    .iter()
+                    .min_by_key(|(_, failure)| failure.window_start_ms)
+                    .map(|(ip, _)| *ip)
+                {
+                    self.ip_failures.remove(&oldest_ip);
+                }
+            }
+        }
+        let entry = self.ip_failures.entry(peer_ip).or_insert(IpFailure {
+            failures: 0,
+            window_start_ms: now_ms,
+            counted_global: false,
+        });
+        if now_ms.saturating_sub(entry.window_start_ms) > FAILURE_WINDOW_MS {
+            entry.failures = 0;
+            entry.window_start_ms = now_ms;
+        }
+        let first_failure_in_window = entry.failures == 0;
+        entry.failures = entry.failures.saturating_add(1);
+        if first_failure_in_window && !entry.counted_global {
+            // Count each distinct address once per offer so a single host
+            // cannot burn the offer for everyone else.
+            entry.counted_global = true;
+            self.failed_attempts = self.failed_attempts.saturating_add(1);
+        }
+        if entry.failures >= MAX_FAILED_ATTEMPTS {
+            return PairingError::TooManyAttempts;
+        }
+        if self.failed_attempts >= MAX_FAILED_ATTEMPTS {
+            self.active = None;
+            self.reset_failures();
+            return PairingError::TooManyAttempts;
+        }
+        base_error
+    }
+
+    fn prune_ip_failures(&mut self, now_ms: u64) {
+        self.ip_failures.retain(|_, failure| {
+            now_ms.saturating_sub(failure.window_start_ms) <= FAILURE_WINDOW_MS
+        });
+    }
+
+    fn reset_failures(&mut self) {
+        self.failed_attempts = 0;
+        self.ip_failures.clear();
     }
 }
 

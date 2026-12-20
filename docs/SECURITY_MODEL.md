@@ -2,14 +2,18 @@
 
 Status: **PARTIAL IMPLEMENTATION**. Implemented pieces: TLS 1.3 (Rustls 0.23 +
 ring) with exact certificate pinning, mutual certificates, one-time `HDX1:`
-pairing offers, TLS-exporter HDP AUTH; Android Keystore AES-256-GCM wrapping of
-the device identity bundle; Windows current-user DPAPI identity custody and
-DPAPI-wrapped vault keys; format-v2 AES-256-GCM at-rest encryption of data
-slots, journal payloads, and checkpoint run lists (Argon2id password KDF or
-raw/DPAPI key, key verifier, domain-separated nonces/AAD) with a persisted,
-HMAC-SHA256-authenticated monotonic nonce allocator and authenticated
-superblocks; loopback-only token-authenticated control API with redacted
-`Debug`; versioned IOCTL ABI with validation; optional loopback-only,
+pairing offers, TLS-exporter HDP AUTH with zeroizing AUTH key types; Android
+Keystore AES-256-GCM wrapping of the device identity bundle; Windows
+current-user DPAPI identity custody and DPAPI-wrapped vault keys; format-v2
+AES-256-GCM at-rest encryption of data slots, journal payloads, and checkpoint
+run lists (Argon2id password KDF or raw/DPAPI key, key verifier,
+domain-separated nonces/AAD) with a persisted, HMAC-SHA256-authenticated
+monotonic nonce allocator and authenticated superblocks; RFC 5869 HKDF-SHA256
+epoch key derivation and zeroizing key helpers in `windows/encryption`;
+identity import key-match validation, zeroizing identity bundles, private
+pairing fields with redacted `Debug`, and per-IP/global pairing failure
+limits; loopback-only token-authenticated control API with redacted `Debug`;
+versioned IOCTL ABI with validation; optional loopback-only,
 unauthenticated (`AuthMethod=None`) iSCSI target whose in-house loopback tests
 pass and which a user reports using with the real Windows iSCSI Initiator in a
 2026-12-19 field run over ADB forwarding (`service.log` + diagnostics supplied;
@@ -24,7 +28,7 @@ driver itself (written but never
 built against the real WDK or run). The HDP CRC fields are not security
 features; iSCSI CRC-32C digests are integrity checks, not authentication.
 
-Date: 2026-12-19
+Date: 2026-12-20
 
 ## 1. Security goals
 
@@ -61,20 +65,20 @@ Date: 2026-12-19
 
 | Asset | Protection today | Gaps / notes |
 | --- | --- | --- |
-| Block data and journal in transit | TLS 1.3 with mutual certificates, client certificate fingerprint allow-list on Android, HDP AUTH over TLS exporter | AUTH profile unreviewed; no device/two-machine verification here |
+| Block data and journal in transit | TLS 1.3 with mutual certificates, client certificate fingerprint allow-list on Android, HDP AUTH over TLS exporter; AUTH key types zeroize on drop and engines borrow configured keys | AUTH profile unreviewed; no device/two-machine verification here |
 | Block data and journal at rest | Format v2 AES-256-GCM for data slots, journal payloads, and checkpoints; HMAC-SHA256-authenticated superblocks with a persisted monotonic nonce allocator (Windows vault uses it; Android engine supports it but Android JNI/app still open v1) | Whole-file rollback to an older coherent snapshot is not detectable without trusted external state; no rekey/key-rotation path; not wired into Android app |
-| Android device identity bundle | AES-256-GCM wrapped by Android Keystore key in app-private preferences | Key is not a non-exportable Keystore TLS key; untested on device; Keystore not always hardware-backed |
+| Android device identity bundle | AES-256-GCM wrapped by Android Keystore key in app-private preferences; `to_bundle()` returns `Zeroizing<Vec<u8>>` and `from_der` verifies the private key matches the certificate | Key is not a non-exportable Keystore TLS key; untested on device; Keystore not always hardware-backed |
 | Android volume key | None | No Keystore-wrapped volume key or encryption UI |
-| Windows service identity | `identity.dpapi` protected with current-user DPAPI (no `CRYPTPROTECT_LOCAL_MACHINE`) | Under LocalSystem, DPAPI is machine/service-account bound; not yet verified in SCM install; not portable between accounts |
+| Windows service identity | `identity.dpapi` protected with current-user DPAPI (no `CRYPTPROTECT_LOCAL_MACHINE`); identity bundle zeroized in memory and key-match validated on import | Under LocalSystem, DPAPI is machine/service-account bound; not yet verified in SCM install; not portable between accounts |
 | Windows control token | `control.token` (64 hex), compared in constant time; server validates loopback bind; client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. No per-user auth, rate limiting, or connection cap |
-| Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`) | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; `KeyHierarchy`/`Vault` helpers lack zeroization |
+| Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`); `KeyHierarchy`/`Vault` helpers use RFC 5869 HKDF-SHA256 epoch derivation and implement `ZeroizeOnDrop` | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; helper epoch keys changed vs older SHA-256 builds and helpers are in-memory/legacy with no persisted derivation compatibility to preserve |
 | Paired records (Android/Wnd) | Android: in app-private preferences; Windows: `paired_servers.json` (fingerprints, endpoints, names, timestamps) | No integrity binding or per-computer permissions |
 | Session state | Memory only; random IDs; expiration on Android session engine | Service heartbeat disabled; no automatic reconnect |
 | HDP traffic | TLS 1.3 confidentiality/integrity | — |
 | Driver control interface | Kernel IOCTL validation in `service.c`; device accessible only through Storport-owned device object | No restrictive custom security descriptor; default device ACL not verified; driver not yet built/run |
 | Loopback iSCSI target (`windows/iscsi`) | Bound to loopback only (config validation + server validation); off by default (`iscsi_enabled=false`); optional forced `iscsi_read_only`; CRC-32C header/data digests; bounded connections/logins/text/deferred bytes/remote payload; malformed PDUs rejected or connection closed; SCSI commands still gated by the phone's negotiated policy over the pinned HDP connection | **No iSCSI authentication (`AuthMethod=None`, no CHAP):** any local process/user that can connect to `127.0.0.1:3260` while enabled can log in and issue SCSI commands within phone/read-only policy. CRC-32C is not authentication. No persistent reservations/MPIO/iSER/boot; real Microsoft iSCSI Initiator behavior is user-reported in one 2026-12-19 field run (not reproduced here; raw Disk Management/NTFS output, TRIM/`unmaps=0`, reconnect, and benchmarks unverified); keep disabled when not in use |
 | Driver bridge diagnostics / Gaming Mode | Read-only bridge diagnostics in `StatusReport.driver_bridge`; Gaming Mode toggle (`set_gaming_mode`) requires the same bearer-token control auth and is persisted in `config.json`; bridge completes salvageable truncated packets with `INVALID_REQUEST` | Diagnostics reflect host-harness/stub behavior only until a real driver exists; Gaming Mode only changes the connected idle wait (`yield_now`), intentionally burning one CPU core while idle with no performance/anti-cheat guarantee |
-| Pairing codes | Single-use 32-byte token, 120-second TTL, exact server certificate pin; Android expiry checked with its own clock; Windows pairing client only decodes framing and does not locally judge expiry | Manual copy only; no QR/SAS; per-IP abuse limiting incomplete |
+| Pairing codes | Single-use 32-byte token, 120-second TTL, exact server certificate pin; Android expiry checked with its own clock; Windows pairing client only decodes framing and does not locally judge expiry; private fields with accessors, `Zeroizing` token, redacted `Debug`; per-IP failures (5 in 30 s block that IP; up to 64 IPs tracked) and five distinct IPs invalidate the offer | Manual copy only; no QR/SAS; five addresses can still burn an offer (single host cannot alone); does not prevent distributed abuse; independent review pending |
 
 ## 4. Threat model
 
@@ -116,11 +120,17 @@ a pairing server with one-time 32-byte tokens, rate limiting, and a 120-second
 offer TTL. Both Android transport and the Windows connection runtime/service use
 this stack; neither uses Conscrypt/Schannel today. The stack and its
 configuration require independent security review before production claims.
+Pairing offers carry a `Zeroizing` token and private fields with redacted
+`Debug`, and the pairing server applies per-IP and global failure limits.
 
-No custom cipher, MAC, or KDF is invented. Nonce derivation for block/journal
+No custom cipher or MAC is invented. Nonce derivation for block/journal
 encryption and key-verifier derivation use project-defined domain-separated
-SHA-256 (section 7); this is not a standard KDF/DRBG construction and requires
-review.
+SHA-256 (section 7); that is not a standard KDF/DRBG construction and requires
+review. Per-epoch data keys in the `windows/encryption` `KeyHierarchy`/`Vault`
+helpers now use RFC 5869 HKDF-SHA256 (fixed salt `HDX-DATA-KEY-SALT-V1`, info
+`HDX-DATA-KEY-V1 || epoch_le`) built on `hmac` + `sha2`; that changes helper
+derived epoch keys compared with earlier SHA-256 builds (no persisted
+derivation compatibility exists for these in-memory/legacy helpers).
 
 ### 5.2 Peer authentication
 
@@ -138,9 +148,16 @@ review.
   partial records at the JNI boundary.
 - Certificate rotation, per-computer key custody, and revocation beyond
   forgetting all paired fingerprints are not implemented.
-- Known gap (audit): `DeviceIdentity::from_der` does not verify that the private
-  key matches the certificate public key; `to_bundle()` and private key copies are
-  not zeroized.
+- `DeviceIdentity::from_der` now verifies that the private key parses and
+  matches the certificate public key using `CertifiedKey::keys_match`;
+  malformed certificates map to `InvalidCertificate`, malformed/unknown keys
+  or mismatches to `InvalidPrivateKey`. `to_bundle()` returns
+  `Zeroizing<Vec<u8>>`, `from_bundle` wraps extracted private-key bytes in
+  `Zeroizing`, and parsing borrows the DER slice without an extra key copy.
+  `private_key()` still returns an owned DER copy required by rustls; its
+  comment documents that the ring provider wraps it in `Zeroizing`. Zeroization
+  is best-effort memory hygiene. Identity keys remain exportable software keys
+  (not non-exportable Keystore/CNG TLS keys).
 
 ### 5.3 Pairing
 
@@ -154,8 +171,19 @@ review.
 3. The client sends the pairing request (including its own certificate
    fingerprint/identity as required by the protocol) over TLS and the service
    records `paired_servers.json` on success.
-4. The Android transport validates the token, enforces rate limiting, and
-   persists the Windows client fingerprint.
+4. The Android transport validates the token, tracks failures per peer IP (and
+   globally), and persists the Windows client fingerprint. `PairingOffer` and
+   `PairingRequest` fields are private with accessors; tokens are `Zeroizing`
+   and `Debug` prints `token: "<redacted>"`. Malformed, unsupported-version,
+   self-pairing, and invalid-fingerprint requests are counted and answered with
+   `InvalidToken`/`UnsupportedVersion` instead of `NoActiveOffer`.
+   `PairingServer::accept` blocks an address after five failures within 30
+   seconds without consuming the offer; the offer is invalidated after failures
+   from five distinct addresses (each address counted once per offer via
+   `counted_global`, up to 64 tracked addresses, so one address cannot burn the
+   offer alone). Window expiry resets an address's local count without
+   re-enabling its global count. A distributed attacker with five addresses can
+   still burn an offer, and the 64-address table can evict the oldest entry.
 
 There is no QR code, SAS/PIN flow, per-computer permission dialog, individual
 revocation, or active-session kill UI. Paired fingerprints live in app-private
@@ -187,6 +215,10 @@ in the sans-I/O session engine:
 
 The TLS-exporter method is wired into the Android transport and Windows
 connection/service. The pairing-key HMAC method has no transport custody path.
+`AuthKey`, `ClientAuth`, and `ServerAuth` implement `Zeroize`/`ZeroizeOnDrop`;
+`ClientAuth`/`ServerAuth` are no longer `Copy`, and the session engines borrow
+configured keys instead of moving or copying them. Because the wire format and
+transcript are unchanged, existing transcript tests still pin the bytes.
 The transport and transcript remain untrusted until independently reviewed and
 tested end-to-end on target devices.
 
@@ -211,7 +243,8 @@ tested end-to-end on target devices.
   from `SUSPENDED`; transient `ERROR` responses (`NOT_READY`, `BUSY`, `TIMEOUT`,
   `TRANSPORT_ERROR`) are not cached and retryable writes re-execute under
   duplicate detection; handshake `ERROR` and AUTH request-ID/replay validation
-  are enforced. AUTH transcript review and secret zeroization remain open.
+  are enforced. AUTH key types now zeroize on drop and configured keys are
+  borrowed; independent AUTH transcript review remains open.
 - On Windows, heartbeats are disabled in the live client configuration
   (`heartbeat_interval_ms = 0`, `heartbeat_timeout_ms = 0`), and the connection
   runtime has no reconnect helper. A silently dead link is noticed only on I/O.
@@ -283,8 +316,10 @@ Implemented in `windows/encryption` and `android/storage-engine`
    external anti-rollback anchor (TPM/secure storage or remote monotonic state).
 2. **No rekey/key-rotation or format migration path** for existing v2 files;
    all sequences advance monotonically under key epoch 1. `KeyHierarchy`/`Vault`
-   in `windows/encryption` are separate helpers, lack `ZeroizeOnDrop`, and derive
-   epoch keys with `Sha256(wrapping_key || epoch_le)` instead of HKDF. The
+   in `windows/encryption` are separate in-memory/legacy helpers; they now
+   implement `ZeroizeOnDrop` and derive epoch keys with RFC 5869 HKDF-SHA256
+   (changing those helper-derived epoch keys compared with earlier SHA-256
+   builds, with no persisted derivation compatibility to preserve). The
    toggle/rotation migration state machine is sans-I/O and not used by the live
    vault.
 3. **Android integration is incomplete:** `android/jni`, `android/server`, and
@@ -301,8 +336,10 @@ Implemented in `windows/encryption` and `android/storage-engine`
 - The local vault is a separate encrypted store under `vault/`. Password mode
   requires the password on each unlock; DPAPI mode creates a random 32-byte key
   wrapped with current-user DPAPI in `vault.key.dpapi`. `VaultCreateParams`
-  debug output redacts the password; vault data is zeroized on lock for key
-  buffers where implemented.
+  debug output redacts the password; vault data and key buffers are zeroized on
+  lock/drop where implemented, including `KeyHierarchy`/`Vault`'s
+  `ZeroizeOnDrop` implementation (best-effort memory hygiene, not a guarantee
+  against core dumps/swap).
 - Installer ACLs: data directory `SYSTEM`/`Administrators` full control, local
   `Users` read/execute, `control.token` readable by `Users` (and `config.json`
   read/execute) so the desktop app running as the logged-in user can connect.
@@ -413,14 +450,18 @@ Never log passwords, PINs, pairing tokens, KEKs/DEKs, TLS secrets, block
 contents, file contents, or raw HDP payloads with user data. The service log file
 records events, component names, and error messages; the control API logs
 response is for diagnostics. Control API request/response models redact secrets
-and block data in `Debug` (`RemoteReadResult`, `VaultReadResult`, pair requests,
-vault create params). Logs are local; there is no telemetry. Diagnostic bundles
-and scrubbing do not exist yet.
+and block data in `Debug` (`RemoteReadResult` and `VaultReadResult` print
+`data: "<redacted>"`; pair requests and vault create params redact secrets).
+Pairing offers/requests redact tokens, identity bundle APIs return `Zeroizing`,
+and AUTH/encryption key types implement zeroization where noted above.
+Zeroization is best-effort and cannot erase copies made by third-party
+libraries or captured in crash dumps. Logs are local; there is no telemetry.
+Diagnostic bundles and scrubbing do not exist yet.
 
 ## 10. Supply chain and updates
 
-- Pin dependency versions and commit the lockfile. There is no `.git` repository
-  in this working directory and no CI pipeline.
+- Pin dependency versions and commit the lockfile. The repository has a `.git`
+  history and GitHub `origin/main`, but no CI pipeline yet.
 - Service/desktop binaries and installer scripts are not code-signed; no update
   mechanism or update signing exists.
 - The kernel driver requires Microsoft attestation/HLK signing for distribution;
@@ -439,7 +480,15 @@ and scrubbing do not exist yet.
 - TLS configuration tests: version/cipher policy, pin mismatch, expired cert,
   wrong identity, replayed token, concurrent pairing attempts.
 - Pairing tests: token reuse, expiry, rate limiting, revocation, certificate
-  rotation; QR/SAS once implemented.
+  rotation; QR/SAS once implemented. Loopback tests now cover single-use
+  consumption, per-IP blocking and recovery after the 30-second window,
+  distinct-IP offer invalidation, malformed/unsupported/self-pairing requests
+  over TLS, private fields/accessors, and redacted `Debug`. Revocation and
+  QR/SAS remain pending.
+- Secret-hygiene tests: RFC 5869 HKDF-SHA256 vectors (Case 1 PRK/OKM plus
+  epoch-bound `derive_data_key` vectors), `ZeroizeOnDrop` assertions for AUTH
+  and encryption types, identity key/certificate mismatch rejection, and
+  redaction tests for read results and pairing values.
 - Storage tests: tampered ciphertext, nonce reuse regression (`windows/encryption`
   has a distinct-sequence regression test), rollback/forgery of superblocks,
   checkpoints and journal records (tested in `android/storage-engine`, 32 store
@@ -471,9 +520,13 @@ and scrubbing do not exist yet.
 1. Format-v2 whole-file rollback to an older coherent snapshot (or replaying a
    leftover older-generation journal after a superblock rollback) remains
    undetectable without a trusted external monotonic anchor; no rekey path yet.
-2. Unreviewed AUTH/pairing design and remaining secure-transport/secret-hygiene
-   audit gaps (key-match verification, zeroization, pairing token redaction and
-   per-IP failure limits).
+2. Unreviewed AUTH/pairing design. Secret-hygiene items (HKDF-SHA256 epoch
+   keys, AUTH/encryption zeroization, identity bundle zeroization and
+   key-match validation, pairing token redaction and private fields, read-data
+   `Debug` redaction) are implemented, and per-IP pairing limits exist, but the
+   limiter tracks at most 64 addresses and five distinct addresses can still
+   invalidate an offer; format-v2 nonce/verifier KDFs remain project-defined
+   SHA-256; zeroization is best-effort.
 3. Control token readable by local Users by installer design; no per-user control
    authorization; unbounded control threads / no rate limiting.
 4. Unverified driver and device ACL; unsigned binaries; no production signing.

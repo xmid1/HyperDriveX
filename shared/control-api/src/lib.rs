@@ -512,13 +512,25 @@ pub struct DisconnectResult {
 }
 
 /// Result of a remote HDP read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteReadResult {
     pub lba: u64,
     pub block_count: u32,
     /// Base64-encoded block data.
     pub data: String,
     pub byte_len: usize,
+}
+
+impl fmt::Debug for RemoteReadResult {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RemoteReadResult")
+            .field("lba", &self.lba)
+            .field("block_count", &self.block_count)
+            .field("data", &"<redacted>")
+            .field("byte_len", &self.byte_len)
+            .finish()
+    }
 }
 
 /// Result of a remote HDP write.
@@ -544,13 +556,25 @@ pub struct RemoteUnmapResult {
 }
 
 /// Result of an encrypted-vault read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultReadResult {
     pub lba: u64,
     pub block_count: u32,
     /// Base64-encoded plaintext block data.
     pub data: String,
     pub byte_len: usize,
+}
+
+impl fmt::Debug for VaultReadResult {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("VaultReadResult")
+            .field("lba", &self.lba)
+            .field("block_count", &self.block_count)
+            .field("data", &"<redacted>")
+            .field("byte_len", &self.byte_len)
+            .finish()
+    }
 }
 
 /// Result of an encrypted-vault write.
@@ -1048,5 +1072,32 @@ mod tests {
         assert_eq!(partial.reads, 3);
         assert_eq!(partial.writes, 0);
         assert_eq!(partial.last_error, None);
+    }
+
+    #[test]
+    fn read_result_debug_output_redacts_data() {
+        let remote = RemoteReadResult {
+            lba: 7,
+            block_count: 2,
+            data: "c2VjcmV0LXBsYWludGV4dA==".to_owned(),
+            byte_len: 21,
+        };
+        let debug = format!("{remote:?}");
+        assert!(debug.contains("RemoteReadResult"));
+        assert!(debug.contains("data: \"<redacted>\""));
+        assert!(!debug.contains("c2VjcmV0"));
+        assert!(debug.contains("lba: 7"));
+
+        let vault = VaultReadResult {
+            lba: 9,
+            block_count: 1,
+            data: "YW5vdGhlci1zZWNyZXQ=".to_owned(),
+            byte_len: 14,
+        };
+        let debug = format!("{vault:?}");
+        assert!(debug.contains("VaultReadResult"));
+        assert!(debug.contains("data: \"<redacted>\""));
+        assert!(!debug.contains("YW5vdGhlci1zZWNyZXQ"));
+        assert!(debug.contains("lba: 9"));
     }
 }

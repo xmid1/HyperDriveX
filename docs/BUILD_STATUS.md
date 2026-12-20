@@ -1,6 +1,6 @@
 # HyperDrive X — Build Status
 
-Updated: 2026-12-19
+Updated: 2026-12-20
 
 Legend: PLANNED, IN_PROGRESS, IMPLEMENTED (source written), TESTED (automated
 tests pass in this workspace), VERIFIED (reproducible evidence on the target
@@ -40,10 +40,15 @@ TRIM/UNMAP, reconnect, and real performance remain unverified.**
 
 - **Rust workspace:** 19 crates; `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass
-  with **313 tests, 0 failures** (breakdown in section 3).
-- **Windows binaries:** `target/release/hyperdrive-service.exe` (2,845,184
-  bytes) and `target/release/hyperdrive-desktop.exe` (7,499,776 bytes) build
-  and pass console/window smoke tests on this host.
+  with **324 tests, 0 failures** (breakdown in section 3).
+- **Windows binaries:** `target/release/hyperdrive-service.exe` (2,847,232
+  bytes, SHA-256 `07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`)
+  and `target/release/hyperdrive-desktop.exe` (7,499,776 bytes, SHA-256
+  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) build
+  in release mode on this host. The binary smokes in section 4 used an earlier
+  2,840,576-byte service build; the HDP-hardening and 2026-12-20 secret-hygiene
+  rebuilds passed fmt/clippy/workspace tests/release build but their smokes
+  were not repeated. Local binaries are unsigned and unpublished.
 - **Windows service:** real `HyperDriveXService` SCM host + `--console` mode,
   DPAPI-protected identity, paired-server registry, pinned TLS 1.3 + HDP AUTH
   client, authenticated loopback control API, encrypted format-v2 local vault,
@@ -112,8 +117,8 @@ TRIM/UNMAP, reconnect, and real performance remain unverified.**
 
 | Component | Status | Evidence / gaps |
 | --- | --- | --- |
-| HDP v1 wire codec, payloads, framing | TESTED | 71 tests in `protocol/hdp` (unit 7, malformed 8, protocol 7, session 48, vectors 1) |
-| HDP session engine (sans-I/O) | TESTED | Handshake including `ERROR`/request-ID checks (`HandshakeRejected`/`AuthFailed`/`OpenRejected`), retries/dedup with bounded pinned cache + `BUSY` backpressure, `BlockWrite + BUSY` retry acceptance, cancel, close/reset (reset only in `SUSPENDED`), heartbeat, proposed AUTH with feature-bit enforcement and challenge replay, bounded `PARTIAL` reassembly with negotiated `max_payload` on logical payloads, transient errors uncached, response-flagged `DISCONNECT`/client `ERROR` rejection; independent AUTH review remains |
+| HDP v1 wire codec, payloads, framing | TESTED | 72 tests in `protocol/hdp` (unit 8, malformed 8, protocol 7, session 48, vectors 1); AUTH key/config types zeroize on drop |
+| HDP session engine (sans-I/O) | TESTED | Handshake including `ERROR`/request-ID checks (`HandshakeRejected`/`AuthFailed`/`OpenRejected`), retries/dedup with bounded pinned cache + `BUSY` backpressure, `BlockWrite + BUSY` retry acceptance, cancel, close/reset (reset only in `SUSPENDED`), heartbeat, proposed AUTH with feature-bit enforcement and challenge replay, bounded `PARTIAL` reassembly with negotiated `max_payload` on logical payloads, transient errors uncached, response-flagged `DISCONNECT`/client `ERROR` rejection; AUTH key material (`AuthKey`/`ClientAuth`/`ServerAuth`) zeroizes on drop and is borrowed for proof work; independent AUTH review remains |
 | Kotlin/JVM vector conformance + fuzz targets | IMPLEMENTED (historically run) | Harness and fuzz crate exist; not run on this host |
 | Block store v1 (plaintext) | TESTED | 39 storage-engine tests total; Linux/Windows Rust tests only, no device power-cut test |
 | Block store v2 (AES-256-GCM) | TESTED (core) | 39 storage-engine tests total; encrypted data slots, journal payloads, and checkpoints; keyed HMAC-SHA256 superblocks; persisted monotonic nonce allocator with 65,536-sequence synced reservations and high-water recovery; Argon2id password KDF or raw/DPAPI key; used by Windows vault; not wired to Android JNI/app/server; whole-file rollback residual risk |
@@ -121,9 +126,9 @@ TRIM/UNMAP, reconnect, and real performance remain unverified.**
 | Android TLS 1.3 transport + pairing | TESTED (loopback) | 3 tests; single-threaded server; not tested on device |
 | Android JNI boundary | TESTED (host) | 4 host tests; no `Java_*` device tests; no `catch_unwind`; no workspace lints inherited |
 | Android Compose app / foreground service | IMPLEMENTED (user-reported build/run; uncompiled here) | MainActivity redesigned (edge-to-edge/`safeDrawingPadding`, custom palette, read-only forces TRIM off, worker-thread polling/actions, sensitive clipboard on API 33+, Gaming guidance card), `HyperDriveService` uses `allowTrim && !readOnly`, manifest `adjustResize`; user reports APK built in GitHub Codespaces and run on a physical phone (field-run log shows pairing + ACTIVE HDP connection over ADB forwarding; raw Gradle log/screenshots not supplied); no Gradle/Kotlin compile on this host |
-| Shared secure transport | TESTED | 11 tests: TLS 1.3 pinning, identity, pairing offers, exporter AUTH |
+| Shared secure transport | TESTED | 16 tests: TLS 1.3 pinning, identity import key-match verification and zeroizing bundle, pairing offers/requests with private fields and redacted `Debug`, per-IP/global pairing failure limiter, malformed/unsupported-version TLS pairing accounting, exporter AUTH |
 | Shared frame I/O | TESTED | 2 tests |
-| Shared control API | TESTED | 6 tests; `set_gaming_mode` and `set_iscsi` wire formats, `DriverBridgeStatus`/`IscsiStatus`/`IscsiMetrics`/`StatusReport` fields (default-compatible), rejects non-loopback endpoints before dialing; token handshake; redacted `Debug` |
+| Shared control API | TESTED | 7 tests; `set_gaming_mode` and `set_iscsi` wire formats, `DriverBridgeStatus`/`IscsiStatus`/`IscsiMetrics`/`StatusReport` fields (default-compatible), rejects non-loopback endpoints before dialing; token handshake; redacted `Debug` for secrets and `RemoteReadResult`/`VaultReadResult` block data |
 | Shared Windows ABI | TESTED | 8 tests; IOCTL code `0x0004D038`, envelope/packet/config/state/version layouts, overflow checks incl. `HDX_OP_WRITE`, 0.3.0 version/capabilities |
 | Loopback iSCSI target (`windows/iscsi`) | TESTED (in-house loopback) + user-reported field run | 61 tests (45 unit + 16 loopback): framing/CRC32C, login/negotiation, CmdSN window, R2T/Data-Out, deferred commands, SCSI command set, unit attentions, Text/NOP/TMF/Logout/Reject, metrics. User field run (2026-12-19, `service.log` + diagnostics) shows real Windows iSCSI Initiator login/logout cycles, active 1 GiB session, 41,326 SCSI commands, reads/writes/2 flushes, zero protocol errors over ADB forwarding, and reports Disk Management/GPT/NTFS + CS 1.6; raw Disk Management/NTFS output, UNMAP/TRIM (`unmaps=0`), reconnect, Wi-Fi/tethering, and benchmarks unverified |
 | Windows translator | TESTED | 8 tests against mock HDP server |
@@ -131,7 +136,7 @@ TRIM/UNMAP, reconnect, and real performance remain unverified.**
 | Windows adaptive transport control | TESTED (core) | 11 tests; not wired to service |
 | Windows bridge contract | TESTED (core) | 19 tests; separate from live driver bridge |
 | Windows read/write-back cache | TESTED | 7 tests; durable-only eviction, `WriteBackFull`, LBA overflow checks, read invalidation |
-| Windows encryption core | TESTED | 16 tests (12 encryption + 4 migration); `KeyHierarchy`/`Vault` lack `ZeroizeOnDrop`, epoch derivation uses SHA-256 not HKDF |
+| Windows encryption core | TESTED | 20 tests (unit 4, encryption 12, migration 4); RFC 5869 HKDF-SHA256 epoch derivation (`HDX-DATA-KEY-SALT-V1` / `HDX-DATA-KEY-V1 || epoch_le`), `KeyHierarchy`/`Vault` implement `ZeroizeOnDrop`; derived epoch keys differ from earlier SHA-256 builds (in-memory/legacy helpers, no persisted derivation compatibility to preserve); migration controller not used by live vault |
 | Windows DPAPI wrapper | TESTED | 2 tests on Windows; current-user DPAPI only |
 | Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 27 tests (14 unit incl. 4 iSCSI backend tests + 5 `tests/iscsi.rs` + 7 runtime + 1 legacy); `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run |
 | Windows desktop app | TESTED (unit) + smoke | 11 unit tests; seven-section sidebar (incl. iSCSI Target with copied `iscsicli` commands); launches with window `HyperDrive X`, responsive, closes cleanly; no automated UI integration tests |
@@ -143,32 +148,49 @@ TRIM/UNMAP, reconnect, and real performance remain unverified.**
 
 ## 3. Tests on this host
 
-`cargo test --workspace` on 2026-12-19: **313 passed, 0 failed** (31 test
+`cargo test --workspace` on 2026-12-20: **324 passed, 0 failed** (31 test
 binaries with tests + 18 doc-test suites; 0 ignored; 0 doc tests; 43 test
 harness invocations including empty unit-test targets).
 
 | Suite | Tests |
 | --- | ---: |
-| `hdp` (unit, malformed, protocol, session, vectors) | 71 |
+| `hdp` (unit 8, malformed 8, protocol 7, session 48, vectors 1) | 72 |
 | `hyperdrive-android` (JNI host) | 4 |
 | `hyperdrive-android-transport` | 3 |
 | `hyperdrive-storage` (unit 3 + service 4 + store 32) | 39 |
 | `hyperdrive-server` | 5 |
 | `hyperdrive-bridge` (adapter + bridge) | 19 |
 | `hyperdrive-cache` | 7 |
-| `hyperdrive-control-api` | 6 |
+| `hyperdrive-control-api` | 7 |
 | `hyperdrive-dpapi` | 2 |
-| `hyperdrive-encryption` (encryption + migration) | 16 |
+| `hyperdrive-encryption` (unit 4 + encryption 12 + migration 4) | 20 |
 | `hyperdrive-hdp-io` | 2 |
 | `hyperdrive-iscsi` (unit 45 + loopback 16) | 61 |
-| `hyperdrive-secure-transport` | 11 |
+| `hyperdrive-secure-transport` | 16 |
 | `hyperdrive-service` (unit 14 + iscsi 5 + runtime 7 + legacy 1) | 27 |
 | `hyperdrive-translator` | 8 |
 | `hyperdrive-transport` | 11 |
 | `hyperdrive-windows-abi` | 8 |
 | `hyperdrive-windows-connection` | 2 |
 | `hyperdrive-desktop` | 11 |
-| **Total** | **313** |
+| **Total** | **324** |
+
+Coverage added in the 2026-12-20 secret-hygiene/HKDF/secure-transport pass:
+
+- `hdp` unit 8: `auth_types_zeroize_on_drop`; `ClientAuth`/`ServerAuth` are no
+  longer `Copy` and engines borrow configured keys; existing 48 session tests
+  pass.
+- `windows/encryption` 20 (+4 unit): RFC 5869 Case 1 HKDF-SHA256 PRK/OKM vectors,
+  epoch-bound `derive_data_key` vectors for epochs 1 and 2, `ZeroizeOnDrop` for
+  `EncryptionEngine`/`KeyHierarchy`/`Vault`, and key-hierarchy Debug redaction.
+- `shared/control-api` 7 (+1): `RemoteReadResult`/`VaultReadResult` `Debug`
+  output prints `data: "<redacted>"`.
+- `shared/secure-transport` 16 (net +5): `DeviceIdentity::from_der` rejects
+  certificate/key mismatch and bad encodings; `PairingRequest`/`PairingOffer`
+  private accessors and redacted `Debug`; per-IP 5-failure/30-second limiter
+  (blocked address cannot consume offer, distinct-IP global limit of five,
+  recovery after window); malformed and unsupported-version requests over TLS
+  are counted and answered with the corresponding status.
 
 Coverage added in the 2026-12-19 HDP hardening pass (71 `hdp` tests, 48
 session):
@@ -204,7 +226,8 @@ Coverage added in the 2026-12-19 iSCSI pass:
   24-byte UNMAP, metrics, logout, and phone-store verification; disconnected
   NOT READY `02/04/02`, reconnect UA `06/28/00`, no UA on disconnect; read-only
   export (`07/27/00`, MODE SENSE WP bit, phone store untouched).
-- Control API (6 tests): `set_iscsi` wire format, `IscsiStatus`/`IscsiMetrics`
+- Control API (6 tests then; 7 now with read-result `Debug` redaction):
+  `set_iscsi` wire format, `IscsiStatus`/`IscsiMetrics`
   round-trip, older status payload defaults, partial metrics tolerance.
 - Desktop (11 tests): adds `iscsi_setup_commands_use_listen_endpoint_and_target`
   and iSCSI diagnostics lines.
@@ -232,9 +255,15 @@ Verified on this host:
 
 - `cargo fmt --all -- --check` clean.
 - `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- `cargo test --workspace`: 313 passed, 0 failed (2026-12-19).
-- `cargo build --workspace --release` succeeds (service 2,845,184 bytes;
-  desktop 7,499,776 bytes).
+- `cargo test --workspace`: 324 passed, 0 failed (2026-12-20).
+- `cargo build --workspace --release` succeeds (service 2,847,232 bytes,
+  SHA-256 `07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`;
+  desktop 7,499,776 bytes, SHA-256
+  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`).
+- Binary smokes below (iSCSI console, default console, driver-bridge missing
+  device, desktop launch) were run on the earlier 2,840,576-byte service build;
+  they were not repeated on the HDP-hardening (2,845,184-byte) or current
+  secret-hygiene (2,847,232-byte) rebuilds.
 - Service iSCSI console smoke (`--console --data-dir <temp> --bind-addr
   127.0.0.1:0 --iscsi --iscsi-bind 127.0.0.1:0 --run-seconds 2`): exits 0,
   prints iSCSI listening banner, logs listener start/stop, keeps
@@ -314,12 +343,12 @@ Unverified (must not be claimed as verified on this host):
    real driver (IOCTL exchange) and benchmark Gaming Mode's yield tradeoff.
 4. Fix remaining open audit risks: heartbeat/reconnect and `SESSION_RESET`
    reconnect; control-server connection/rate limits and own `is_loopback`
-   re-check; standard HKDF and zeroization for `KeyHierarchy`/`Vault`,
-   `AuthKey`, `DeviceIdentity`, `PairingRequest`, redaction of pairing/control
-   read data, secure-transport key-match verification and per-IP pairing failure
-   limits; Android single-threaded/IPv4-only/`SystemTime` transport, JNI
+   re-check; Android single-threaded/IPv4-only/`SystemTime` transport, JNI
    `catch_unwind`/race/lints, remaining Android lifecycle/start-button/erase-UUID/
-   `PairingStore` issues.
+   `PairingStore` issues; independent AUTH/pairing review and device tests.
+   (The 2026-12-20 pass closed HKDF/zeroization for `KeyHierarchy`/`Vault`,
+   `AuthKey`/`ClientAuth`/`ServerAuth`, `DeviceIdentity`, `PairingRequest`,
+   read-data redaction, key-match verification, and per-IP pairing limits.)
 5. Wire format v2 encryption into Android JNI/server/app with Keystore-wrapped
    volume keys, compile the updated Kotlin UI with Gradle, and test on devices.
 6. Run Android device/emulator tests, real two-machine tests, fault injection,

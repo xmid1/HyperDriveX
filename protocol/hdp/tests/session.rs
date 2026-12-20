@@ -80,6 +80,8 @@ fn open_pair_with_auth(
     client_auth: ClientAuth,
     server_auth: ServerAuth,
 ) -> (ClientSession, ServerSession) {
+    let client_feature = client_auth_feature(&client_auth);
+    let server_feature = server_auth_feature(&server_auth);
     let mut client = ClientSession::new(client_config())
         .expect("client config")
         .with_auth(client_auth);
@@ -91,7 +93,7 @@ fn open_pair_with_auth(
         .expect("hello payload")
         .features;
     assert_ne!(
-        hello_features & client_auth_feature(client_auth),
+        hello_features & client_feature,
         0,
         "client HELLO must advertise its AUTH method"
     );
@@ -107,7 +109,7 @@ fn open_pair_with_auth(
     assert_eq!(challenge.header.message_type, MessageType::AuthChallenge);
     let ack = hdp::payload::HelloAck::decode(&hello_ack.payload).expect("hello ack payload");
     assert_ne!(
-        ack.server_features & server_auth_feature(server_auth),
+        ack.server_features & server_feature,
         0,
         "HELLO_ACK must advertise the server AUTH method"
     );
@@ -154,7 +156,7 @@ fn open_pair_with_auth(
     (client, server)
 }
 
-fn client_auth_feature(auth: ClientAuth) -> u32 {
+fn client_auth_feature(auth: &ClientAuth) -> u32 {
     match auth.method() {
         hdp::payload::AUTH_METHOD_PAIRING_HMAC_SHA256 => FEATURE_AUTH_PAIRING_HMAC_SHA256,
         hdp::payload::AUTH_METHOD_TLS_EXPORTER => FEATURE_AUTH_TLS_EXPORTER,
@@ -162,7 +164,7 @@ fn client_auth_feature(auth: ClientAuth) -> u32 {
     }
 }
 
-fn server_auth_feature(auth: ServerAuth) -> u32 {
+fn server_auth_feature(auth: &ServerAuth) -> u32 {
     match auth.method() {
         hdp::payload::AUTH_METHOD_PAIRING_HMAC_SHA256 => FEATURE_AUTH_PAIRING_HMAC_SHA256,
         hdp::payload::AUTH_METHOD_TLS_EXPORTER => FEATURE_AUTH_TLS_EXPORTER,

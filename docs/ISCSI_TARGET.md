@@ -1,6 +1,6 @@
 # HyperDrive X — Loopback iSCSI Target
 
-Status (2026-12-19): **implemented and verified against in-house loopback
+Status (2026-12-20): **implemented and verified against in-house loopback
 initiator harnesses on this host; real Windows initiator use is reported
 working in a user field run, not reproduced here.** The zero-dependency target
 crate (`windows/iscsi`), its service backend, the control API toggle/status,
@@ -575,9 +575,13 @@ Field-run notes (2026-12-19 user run, from the supplied log/diagnostics):
 Verified on this Windows host (2026-12-19):
 
 > Note: this section records the iSCSI-pass verification with its build. The
-> later HDP-hardening pass raised the workspace total to **313 tests** (`hdp`
-> 71) and rebuilt the service binary to 2,845,184 bytes; iSCSI-specific results
-> below are unchanged.
+> later 2026-12-19 HDP-hardening pass raised the workspace total to **313 tests**
+> (`hdp` 71) and rebuilt the service binary to 2,845,184 bytes. The 2026-12-20
+> secret-hygiene/HKDF pass raised the total to **324 tests** (`hdp` 72,
+> `secure-transport` 16, `control-api` 7, `encryption` 20) and rebuilt
+> `hyperdrive-service.exe` (2,847,232 bytes) and `hyperdrive-desktop.exe`
+> (7,499,776 bytes); iSCSI-specific results below are unchanged, and the
+> console/iSCSI smokes were not repeated on the newest binaries.
 
 - `cargo fmt --all -- --check`: clean (rerun after the last code edit; docs-only
   changes after that do not affect Rust formatting).
