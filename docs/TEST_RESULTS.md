@@ -876,3 +876,56 @@ Not verified yet (do not claim as CI evidence):
   signing, dependency/secret scanning, SBOM, fuzzing, benchmark, or security
   review step. `rust-lint` Clippy on Ubuntu does not see `#[cfg(windows)]`
   modules; the Windows job's clippy step covers those paths.
+
+## 10. Disposable-VM WDK build attempt (2026-12-20, in progress)
+
+A user-provided Windows 11 Enterprise multi-session VM
+(`10.0.22631`, 4 vCPU, 15.9 GB RAM, `SecureBoot=True`) was provisioned to make
+the first real WDK build of `HyperDriveVmd`. The repository was cloned to
+`C:\HyperDriveX` at `a6b8ed0`. Installed and verified on the VM:
+
+- Git `2.56.1.windows.2`; Rust/Cargo `1.100.1`.
+- Visual Studio 2022 Build Tools `17.14.38010.16` with MSVC `14.44.35207`,
+  the `WindowsKernelModeDriver10.0` toolset, and Spectre-mitigated x86/x64
+  libraries (`...\VC\Tools\MSVC\14.44.35207\lib\spectre`).
+- Windows SDK `10.0.26100.0` and WDK `10.1.26100.6584`; matching
+  `Include\10.0.26100.0\km\storport.h`, `Lib\10.0.26100.0\km\x64\storport.lib`,
+  `build\10.0.26100.0\WindowsDriver.common.targets`, and `Inf2Cat.exe` exist.
+
+`.\driver\build-driver.ps1 -Configuration Release -Platform x64` reached the
+MSVC compile step but failed before producing any driver binary:
+
+```text
+driver.c
+C:\HyperDriveX\driver\virtual_disk\hyperdrive_vmd.h(29,10): error C1083:
+Cannot open include file: 'ntddk.h': No such file or directory
+```
+
+Setting `$env:WDKContentRoot` in the PowerShell session did not fix it.
+MSBuild `/getProperty` diagnostics showed:
+
+```text
+WDKContentRoot = C:\Program Files (x86)\Windows Kits\10\
+WDKBuildFolder = 10.0
+WDKKitVersion = 10.0
+MicrosoftKitRoot =
+KM_IncludePath =
+IncludePath = MSVC/SDK paths only (no WDK km path)
+```
+
+The installed WDK build folder is `10.0.26100.0`, and the toolset's
+`Toolset.props`/`Toolset.targets` import
+`$(WDKContentRoot)\build\$(WDKBuildFolder)\...`. Because `WDKBuildFolder`
+defaulted to `10.0`, those imports were silently skipped (the common targets
+import is conditional on `Exists(...)`), leaving `ntddk.h` off the include
+path.
+
+`driver/build-driver.ps1` now discovers the `build\<version>` directory that
+contains `WindowsDriver.common.targets`, matches it against the installed
+Storport header version, and passes both `/p:WDKContentRoot=...` and
+`/p:WDKBuildFolder=...` to MSBuild. The corrected script has not yet been run
+on the VM, so there is still no `.sys`, `.inf`, or `.cat` artifact from a real
+WDK build. Secure Boot remains enabled, test signing is not enabled, and no
+driver has been signed, installed, or run. This section will be updated with
+the full build output, artifact sizes, SHA-256 hashes, and `dumpbin /imports`
+results after the rerun.

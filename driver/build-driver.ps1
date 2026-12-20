@@ -134,6 +134,44 @@ This host cannot compile or link HyperDriveVmd.sys without the WDK.
 Write-Host "kernel storport.h: $($storportHeaders[0].FullName) ($($storportHeaders.Count) version(s))"
 Write-Host "kernel storport.lib: $($storportLibs[0])"
 
+# The WDK Visual Studio toolset defaults WDKBuildFolder to "10.0", while a
+# real WDK installs its MSBuild targets under build\<full version>, e.g.
+# build\10.0.26100.0. Without the full folder the toolset silently skips all
+# WDK imports and the compiler cannot find ntddk.h. Discover the folder that
+# matches the installed Storport headers and pass both properties to MSBuild.
+$wdkBuildRoot = Join-Path $kitsRoot "build"
+$wdkBuildFolders = @()
+if (Test-Path -LiteralPath $wdkBuildRoot) {
+    $wdkBuildFolders = @(Get-ChildItem -LiteralPath $wdkBuildRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "WindowsDriver.common.targets") } |
+        Select-Object -ExpandProperty Name)
+}
+$headerVersions = @($storportHeaders | ForEach-Object {
+    if ($_.FullName -match '\\Include\\([^\\]+)\\km\\storport\.h$') {
+        $Matches[1]
+    }
+} | Sort-Object -Descending -Unique)
+$wdkBuildFolder = $null
+foreach ($version in $headerVersions) {
+    if ($wdkBuildFolders -contains $version) {
+        $wdkBuildFolder = $version
+        break
+    }
+}
+if (-not $wdkBuildFolder) {
+    Stop-Build @"
+The WDK MSBuild targets were not found for the installed Storport headers.
+    Header version(s):  $($headerVersions -join ', ')
+    Build folder(s):    $($wdkBuildFolders -join ', ')
+Expected:
+    $wdkBuildRoot\<version>\WindowsDriver.common.targets
+Install a complete Windows Driver Kit (headers, libraries, and MSBuild
+integration) matching the installed Windows SDK, then rerun:
+    driver\build-driver.ps1 -Configuration $Configuration -Platform $Platform
+"@
+}
+Write-Host "WDK build folder: $wdkBuildFolder"
+
 if (-not $inf2cat) {
     Write-Warning "Inf2Cat.exe was not found under $binDir; the build may fail to produce HyperDriveVmd.cat."
 }
@@ -166,7 +204,19 @@ workload is installed for the matching Visual Studio instance.
 Write-Host "Driver toolset: $toolsetFound"
 
 Write-Step "Building HyperDriveVmd ($Configuration|$Platform)"
-& $msbuild $projectPath /nologo /m /t:Rebuild "/p:Configuration=$Configuration" "/p:Platform=$Platform" /p:SignMode=Off /v:minimal
+$msbuildArgs = @(
+    $projectPath
+    "/nologo"
+    "/m"
+    "/t:Rebuild"
+    "/p:Configuration=$Configuration"
+    "/p:Platform=$Platform"
+    "/p:SignMode=Off"
+    "/p:WDKContentRoot=$kitsRoot"
+    "/p:WDKBuildFolder=$wdkBuildFolder"
+    "/v:minimal"
+)
+& $msbuild @msbuildArgs
 if ($LASTEXITCODE -ne 0) {
     Stop-Build "MSBuild failed with exit code $LASTEXITCODE. Review the build output above."
 }

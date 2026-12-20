@@ -552,6 +552,15 @@ Unverified (must not be claimed as verified on this host):
   the driver, Driver Verifier, HLK, sustained fuzzing, independent security
   review.
 - ARM64 driver build; Microsoft production signing.
+- Real WDK build progress (2026-12-20): a disposable Windows 11 VM now has VS
+  2022 Build Tools, Windows SDK `10.0.26100.0`, WDK `10.1.26100.6584`, the
+  `WindowsKernelModeDriver10.0` toolset, and Spectre-mitigated runtimes. The
+  first `build-driver.ps1` runs reached MSVC but failed with
+  `C1083: ntddk.h` because `WDKBuildFolder` evaluated to `10.0` while the WDK
+  targets live under `build\10.0.26100.0`. The script now discovers that
+  folder and passes `WDKContentRoot`/`WDKBuildFolder` to MSBuild. The rerun has
+  not been executed yet, so no `.sys`/`.inf`/`.cat` exists and the driver build
+  remains unverified (details in `TEST_RESULTS.md` section 10).
 
 ## 5. Remaining high-priority work
 
