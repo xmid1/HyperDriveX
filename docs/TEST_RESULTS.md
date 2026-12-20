@@ -1003,3 +1003,94 @@ so no `.sys`, `.inf`, or `.cat` artifact exists yet; Secure Boot remains
 enabled, test signing is not enabled, and no driver has been signed,
 installed, or run. The next rerun output will be recorded here with artifact
 sizes, SHA-256 hashes, and `dumpbin /imports`.
+
+### 10.3 Fourth VM build attempt, compiled artifacts, and packaging fixes (2026-12-20)
+
+After pulling `0b03d3a`, the VM ran
+`.\driver\build-driver.ps1 -Configuration Release -Platform x64`. Preflight
+found `storport.h` (1 version), `storport.lib`, `WDK build folder:
+10.0.26100.0`, and the `WindowsKernelModeDriver10.0` toolset. MSBuild resolved
+to the 32-bit `...\MSBuild\Current\Bin\MSBuild.exe`. This run compiled all
+three sources, linked the driver, and generated and stamped a catalog, but the
+script exited 1:
+
+```text
+C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\WindowsDriver.common.targets(698,5): error : INF verification exception: Unable to load DLL 'x86\InfVerif.dll': The specified module could not be found. (Exception from HRESULT: 0x8007007E) [C:\HyperDriveX\driver\HyperDriveVmd.vcxproj]
+  driver.c
+  scsi.c
+  service.c
+  Generating Code...
+  HyperDriveVmd.vcxproj -> C:\HyperDriveX\artifacts\driver\Release\x64\HyperDriveVmd.sys
+  Signability test complete.
+  Errors:
+  None
+  Warnings:
+  None
+  Catalog generation complete.
+  C:\HyperDriveX\artifacts\driver\Release\x64\HyperDriveVmd\hyperdrivevmd.cat
+  Set catalog attribute.
+  WdkVersion: 10.0.26100.0
+  Set catalog attribute.
+  WdkAssemblyVersion: 10.0.26100.6584
+
+==> Checking driver package artifacts
+Catalog not produced by MSBuild; running Inf2Cat directly...
+Operating systems parameter invalid.
+
+BUILD PRECONDITION FAILED:
+Inf2Cat failed with exit code -1.
+```
+
+Three separate issues caused that script failure:
+
+1. **INF verifier DLL architecture mismatch (with MSBuild exiting 0).**
+   `WindowsDriver.common.targets(698,5)` is the `DPVerifierTask` backed by
+   `build\10.0.26100.0\bin\Microsoft.DriverKit.Build.Tasks.PackageVerifier.17.0.dll`.
+   That task references `x64\InfVerif.dll`, `x86\InfVerif.dll`, and
+   `arm64\InfVerif.dll`; the official WDK NuGet `microsoft.windows.wdk.x64`
+   `10.0.26100.6584` ships only `build\10.0.26100.0\bin\x64\infverif.dll` and
+   `bin\arm64\infverif.dll` (no x86 copy). The 32-bit MSBuild process therefore
+   looked for the missing `x86\InfVerif.dll`. MSBuild still returned exit code 0
+   despite logging the error, so the script's exit-code check did not stop.
+2. **Catalog/package directory mismatch.** WDK
+   `WindowsDriver.Common.targets` defines
+   `PackageDir = $(OutDir)$(ProjectName)\` and defaults `Inf2CatSource` and
+   `CatalogSource` to it. `DriverPackageTarget` copies the linked `.sys` and
+   the stamped INF there, so Inf2Cat/DrvCat wrote the catalog to
+   `artifacts\driver\Release\x64\HyperDriveVmd\hyperdrivevmd.cat`. The script
+   expected flat artifacts in `artifacts\driver\Release\x64\`, searched only
+   `artifacts\obj\driver\...` for an existing catalog, and then ran the
+   fallback against `$outDir` after overwriting the stamped INF with the raw
+   source INF.
+3. **Invalid direct Inf2Cat `/os` list.** The fallback passed
+   `/os:10_X64,10_ARM64`, which Inf2Cat rejected with `Operating systems
+   parameter invalid.`. WDK `WindowsDriver.OS.Props` defaults for
+   `TargetVersion=Windows10` are `10_x64` for x64 and `Server10_arm64` for
+   ARM64 (not `10_ARM64`).
+
+Fixes applied to `driver/build-driver.ps1`: it now prefers Visual Studio's
+amd64 `MSBuild.exe` (`vswhere -find MSBuild\**\Bin\amd64\MSBuild.exe`) so the
+PackageVerifier task loads `x64\InfVerif.dll`, warns if only a non-amd64
+MSBuild is available, writes `/flp:LogFile=...;Verbosity=minimal` to the build
+log and fails if the log contains `INF verification exception` even when
+MSBuild exits 0; it no longer copies the raw INF over the stamped package INF,
+verifies `HyperDriveVmd.sys/.inf/.cat` in the WDK package folder
+`artifacts\driver\<Configuration>\<Platform>\HyperDriveVmd\`, hashes exactly
+those three artifacts, prefers x64 `Inf2Cat.exe`, and uses `/os:10_x64` (x64)
+or `/os:Server10_arm64` (ARM64) if the direct fallback is needed.
+`install-driver.ps1`, `sign-driver-test.ps1`, and `install.ps1` now discover
+only complete packages (sibling `.sys`/`.cat` present) so the stamped INF at
+the top of `artifacts\driver\Release\x64\` is not selected without a catalog.
+Docs and `vm-test-plan.md` paths were updated to the package folder.
+
+Local validation of the fixes: PowerShell AST parser reported no errors in the
+four edited scripts; an amd64 MSBuild probe accepted the `/flp:LogFile=...`
+argument and wrote the log; a local PowerShell dry run selected
+`...\BuildTools\MSBuild\Current\Bin\amd64\MSBuild.exe` and stopped at the
+expected missing-WDK preflight (this host has no installed WDK). A local
+candidate-selection probe picked only the complete package folder. The
+corrected scripts have **not** been rerun on the VM yet; no artifact sizes,
+SHA-256 hashes, or `dumpbin /imports` output have been captured. Secure Boot
+remains enabled, test signing is not enabled, and no driver has been signed,
+installed, or run. The next VM rerun output will be recorded here with full
+artifact hashes and import-table inspection.

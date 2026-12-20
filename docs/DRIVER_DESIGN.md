@@ -367,12 +367,20 @@ tests exercise its telemetry path. It has never exchanged an IOCTL with a real
   literal `10.0` breaks the WDK `MatchingWdkPresent` check),
   `WindowsKernelModeDriver10.0`, `ConfigurationType=Driver`, `DriverType=WDM`,
   `TargetVersion=Windows10`, `SignMode=Off`, `EnableInf2cat=true`,
-  `Inf2CatUseLocalTime=true`, output `..\artifacts\driver\$(Configuration)\$(Platform)\`,
-  intermediate `..\artifacts\obj\driver\...`, W4 + warnings as errors, no
-  exceptions/RTTI, includes `virtual_disk` and `interfaces`, links
-  `storport.lib`.
+  `Inf2CatUseLocalTime=true`, link output
+  `..\artifacts\driver\$(Configuration)\$(Platform)\HyperDriveVmd.sys`, WDK
+  `PackageDir` default
+  `..\artifacts\driver\$(Configuration)\$(Platform)\HyperDriveVmd\` (staged
+  `HyperDriveVmd.sys`, stamped `HyperDriveVmd.inf`, Inf2Cat-generated
+  `HyperDriveVmd.cat`), intermediate `..\artifacts\obj\driver\...`, W4 +
+  warnings as errors, no exceptions/RTTI, includes `virtual_disk` and
+  `interfaces`, links `storport.lib`.
 - Build: `driver\build-driver.ps1` (MSBuild + Inf2Cat for the selected
-  configuration/platform, x64 default). See `driver\vm-test-plan.md`.
+  configuration/platform, x64 default). It prefers Visual Studio's amd64
+  `MSBuild.exe` (WDK 10.0.26100 no longer ships `x86\InfVerif.dll` for the
+  32-bit MSBuild path), verifies the WDK `PackageDir` artifacts, and falls
+  back to direct Inf2Cat with `/os:10_x64` or `/os:Server10_arm64`. See
+  `driver\vm-test-plan.md`.
 - Install: `driver\install-driver.ps1` — `pnputil /add-driver <inf> /install`
   plus `newdev.dll!UpdateDriverForPlugAndPlayDevicesW` with
   `INSTALLFLAG_FORCE|INSTALLFLAG_NONINTERACTIVE` (`0x5`) so the root-enumerated

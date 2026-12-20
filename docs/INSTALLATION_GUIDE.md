@@ -171,8 +171,9 @@ What `install.ps1` does (each step is a child script run with `powershell.exe
    shortcut `HyperDrive X.lnk` (plus a Public Desktop shortcut with
    `-DesktopShortcut`; `-NoShortcut` skips shortcuts).
 3. **`driver\install-driver.ps1`** (only with `-WithDriver`) — uses the newest
-   `HyperDriveVmd.inf` under `artifacts\driver` unless `-DriverInfPath` is
-   given. See section 4: a WDK-built, signed (test-signed in a disposable VM)
+   complete package (`HyperDriveVmd.inf` with sibling `.sys` and `.cat` under
+   `artifacts\driver\*\*\HyperDriveVmd\`) unless `-DriverInfPath` is given.
+   See section 4: a WDK-built, signed (test-signed in a disposable VM)
    package must exist first. `-WithDriver` also enables the service driver
    bridge unless `-DisableDriverBridge` is passed.
 
@@ -259,13 +260,15 @@ bcdedit /set testsigning on
 shutdown /r /t 0
 
 # After reboot, elevated PowerShell in the repo root:
-.\driver\build-driver.ps1             # MSBuild + Inf2Cat -> artifacts\driver (x64 Release default)
+.\driver\build-driver.ps1             # MSBuild + Inf2Cat -> artifacts\driver\Release\x64\HyperDriveVmd
 .\driver\sign-driver-test.ps1         # creates test cert in LocalMachine store, signs .cat, verifies /pa /v
 .\driver\install-driver.ps1           # pnputil /add-driver /install + UpdateDriverForPlugAndPlayDevicesW
 ```
 
 `build-driver.ps1` takes `-Configuration` (default `Release`) and `-Platform`
-(default `x64`). `sign-driver-test.ps1` creates a `CN=HyperDrive X Test Driver
+(default `x64`); it prefers Visual Studio's amd64 `MSBuild.exe` and verifies
+`HyperDriveVmd.sys`, `HyperDriveVmd.inf` and `HyperDriveVmd.cat` in the WDK
+package folder `artifacts\driver\<Configuration>\<Platform>\HyperDriveVmd\`. `sign-driver-test.ps1` creates a `CN=HyperDrive X Test Driver
 (DISPOSABLE VM)` code-signing cert in `Cert:\LocalMachine\My`, trusts it in
 LocalMachine Root + TrustedPublisher, exports the public cert to
 `%ProgramData%\HyperDriveX-test-signing\HyperDriveXTestRoot.cer`, signs the
@@ -275,8 +278,11 @@ does not enable test signing or reboot. `install-driver.ps1` accepts
 fallback `Remove-PnpDevice`) and the staged driver package.
 
 Production distribution requires a Microsoft-signed package (attestation or
-HLK); none exists. The driver has never been built against a real WDK here —
-only a stub-header C syntax compile was done. While the driver is absent, the
+HLK); none exists. The driver has not yet completed a clean recorded VM
+build/packaging pass: the fourth VM attempt compiled, linked, and generated an
+Inf2Cat catalog, but `build-driver.ps1` exited 1 on packaging-path/InfVerif
+issues (`docs/TEST_RESULTS.md` section 10.3); no driver has been signed,
+installed, or run. While the driver is absent, the
 service's driver bridge logs the missing device and retries; pairing, remote
 disk I/O, and the encrypted vault work without the driver (the 2026-12-19
 field-run log + diagnostics, not reproduced here, show pairing and an active

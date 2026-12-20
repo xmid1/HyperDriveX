@@ -19,8 +19,8 @@
 
 .PARAMETER InfPath
     Path to the built HyperDriveVmd.inf (next to HyperDriveVmd.sys/.cat).
-    Defaults to the newest artifacts\driver\*\*\HyperDriveVmd.inf found in
-    the repository.
+    Defaults to the newest complete package (HyperDriveVmd.inf with sibling
+    .sys/.cat) under artifacts\driver\*\*\HyperDriveVmd\.
 #>
 [CmdletBinding()]
 param(
@@ -58,7 +58,12 @@ $hardwareId = "ROOT\HYPERDRIVEVMD"
 
 Write-Step "Locating the driver package"
 if (-not $InfPath) {
-    $candidates = @(Get-ChildItem -Path (Join-Path $repoRoot "artifacts\driver") -Recurse -Filter "HyperDriveVmd.inf" -ErrorAction SilentlyContinue |
+    $candidates = @(Get-ChildItem -Path (Join-Path $repoRoot "artifacts\driver") -Recurse -Filter "HyperDriveVmd.inf" -File -ErrorAction SilentlyContinue |
+        Where-Object {
+            $candidateDir = Split-Path -Parent $_.FullName
+            (Test-Path -LiteralPath (Join-Path $candidateDir "HyperDriveVmd.sys")) -and
+            (Test-Path -LiteralPath (Join-Path $candidateDir "HyperDriveVmd.cat"))
+        } |
         Sort-Object LastWriteTime -Descending)
     if ($candidates.Count -gt 0) {
         $InfPath = $candidates[0].FullName
@@ -74,7 +79,8 @@ if (-not $InfPath -or -not (Test-Path -LiteralPath $InfPath)) {
 HyperDriveVmd.inf was not found.
 Build the driver on a WDK-equipped host first:
     driver\build-driver.ps1 -Configuration Release -Platform x64
-then copy artifacts\driver\Release\x64 to this machine and pass:
+then copy the whole artifacts\driver\Release\x64\HyperDriveVmd package folder
+to this machine and pass:
     -InfPath <path\to\HyperDriveVmd.inf>
 "@
 }

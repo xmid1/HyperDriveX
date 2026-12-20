@@ -22,7 +22,7 @@
 
 .PARAMETER CatPath
     Path to HyperDriveVmd.cat. Defaults to the newest
-    artifacts\driver\*\*\HyperDriveVmd.cat in this repository.
+    artifacts\driver\*\*\HyperDriveVmd\HyperDriveVmd.cat in this repository.
 
 .PARAMETER CertSubject
     Subject for the generated test certificate.
@@ -70,7 +70,12 @@ $repoRoot = Split-Path -Parent $driverDir
 
 Write-Step "Locating HyperDriveVmd.cat"
 if (-not $CatPath) {
-    $candidates = @(Get-ChildItem -Path (Join-Path $repoRoot "artifacts\driver") -Recurse -Filter "HyperDriveVmd.cat" -ErrorAction SilentlyContinue |
+    $candidates = @(Get-ChildItem -Path (Join-Path $repoRoot "artifacts\driver") -Recurse -Filter "HyperDriveVmd.cat" -File -ErrorAction SilentlyContinue |
+        Where-Object {
+            $candidateDir = Split-Path -Parent $_.FullName
+            (Test-Path -LiteralPath (Join-Path $candidateDir "HyperDriveVmd.sys")) -and
+            (Test-Path -LiteralPath (Join-Path $candidateDir "HyperDriveVmd.inf"))
+        } |
         Sort-Object LastWriteTime -Descending)
     if ($candidates.Count -gt 0) {
         $CatPath = $candidates[0].FullName

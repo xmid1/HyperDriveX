@@ -65,22 +65,27 @@ cd C:\HyperDriveX
 driver\build-driver.ps1 -Configuration Release -Platform x64
 ```
 
-Expected artifacts under `artifacts\driver\Release\x64\`:
+Expected package under `artifacts\driver\Release\x64\HyperDriveVmd\` (the WDK
+`PackageDir`; the linker also writes
+`artifacts\driver\Release\x64\HyperDriveVmd.sys`):
 
-- `HyperDriveVmd.sys`
-- `HyperDriveVmd.inf`
+- `HyperDriveVmd.sys` (staged package copy)
+- `HyperDriveVmd.inf` (stamped INF)
 - `HyperDriveVmd.cat` (produced by Inf2Cat; `build-driver.ps1` verifies all three)
 
-The script stops early with a clear message if MSBuild, the WDK kernel
-Storport headers/libraries, or the driver toolset is missing. A non-zero exit
-or any missing artifact is a build failure.
+The script prefers Visual Studio's amd64 `MSBuild.exe` so the WDK
+`PackageVerifier` task loads `x64\InfVerif.dll` (recent WDKs do not ship the
+32-bit INF verifier DLL). It stops early with a clear message if MSBuild, the
+WDK kernel Storport headers/libraries, or the driver toolset is missing. A
+non-zero exit, an INF verification exception, or any missing artifact is a
+build failure.
 
 Optional import-table sanity check (must not reference NDIS, WDF, WinSock, or
 TLS libraries; expected imports are Storport/ntoskrnl/HAL-style kernel
 routines):
 
 ```powershell
-dumpbin /imports artifacts\driver\Release\x64\HyperDriveVmd.sys
+dumpbin /imports artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.sys
 ```
 
 Record: compiler/WDK versions, full build output, SHA-256 of each artifact.
@@ -100,7 +105,7 @@ catalog with a disposable test certificate (run from an elevated PowerShell;
 `sign-driver-test.ps1` automates the steps below and prints reminders):
 
 ```powershell
-driver\sign-driver-test.ps1 -CatPath artifacts\driver\Release\x64\HyperDriveVmd.cat
+driver\sign-driver-test.ps1 -CatPath artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.cat
 ```
 
 Manual equivalent:
@@ -114,8 +119,8 @@ $cert = New-SelfSignedCertificate -Type CodeSigningCert `
 Export-Certificate -Cert $cert -FilePath C:\hdx-test\HyperDriveXTestRoot.cer
 Import-Certificate -FilePath C:\hdx-test\HyperDriveXTestRoot.cer -CertStoreLocation Cert:\LocalMachine\Root
 Import-Certificate -FilePath C:\hdx-test\HyperDriveXTestRoot.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
-signtool sign /v /fd SHA256 /sha1 $cert.Thumbprint /s My artifacts\driver\Release\x64\HyperDriveVmd.cat
-signtool verify /pa /v artifacts\driver\Release\x64\HyperDriveVmd.cat
+signtool sign /v /fd SHA256 /sha1 $cert.Thumbprint /s My artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.cat
+signtool verify /pa /v artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.cat
 ```
 
 Never reuse this test certificate outside the disposable VM. Production
@@ -127,7 +132,7 @@ Dev Center; that path is not covered here.
 1. Install the driver package from an elevated PowerShell:
 
    ```powershell
-   driver\install-driver.ps1 -InfPath artifacts\driver\Release\x64\HyperDriveVmd.inf
+   driver\install-driver.ps1 -InfPath artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.inf
    ```
 
    Expected: `pnputil /add-driver ... /install` stages the package,

@@ -88,7 +88,7 @@ workload + matching Windows SDK/WDK:
 
 ```powershell
 # Elevated PowerShell in the repo root
-.\driver\build-driver.ps1            # MSBuild + Inf2Cat into artifacts\driver
+.\driver\build-driver.ps1            # MSBuild + Inf2Cat -> artifacts\driver\Release\x64\HyperDriveVmd
 .\driver\sign-driver-test.ps1        # test cert in LocalMachine store, signs .cat
 .\driver\install-driver.ps1          # pnputil + root device creation/bind
 ```

@@ -219,8 +219,22 @@ exists.
   expanded the version. The stale property was removed from
   `HyperDriveVmd.vcxproj` so the WDK resolves the full installed SDK/WDK pair
   (ordering verified only with local MSBuild probes of the official WDK props),
-  and the corrected project has not been rerun on the VM. There is still no
-  real WDK-linked `.sys`, no Inf2Cat `.cat`, and no install/test evidence.
+  and the corrected project has not been rerun on the VM. At that point there
+  was still no real WDK-linked `.sys`, no Inf2Cat `.cat`, and no install/test
+  evidence. A fourth VM run after `0b03d3a` compiled and linked
+  `HyperDriveVmd.sys`, and WDK Inf2Cat/DrvCat generated and stamped
+  `HyperDriveVmd.cat` under `artifacts\driver\Release\x64\HyperDriveVmd\`, but
+  `build-driver.ps1` exited 1 before verifying the package: 32-bit MSBuild
+  logged `Unable to load DLL 'x86\InfVerif.dll'` (while returning 0), the
+  script looked for the catalog outside the WDK `PackageDir`, and its direct
+  Inf2Cat fallback used invalid `/os:10_X64,10_ARM64`. The script now prefers
+  amd64 MSBuild, fails on INF verification exceptions in its MSBuild file log,
+  verifies/hashes the WDK package folder, stops overwriting the stamped INF,
+  and uses `10_x64`/`Server10_arm64`; install/sign discovery requires complete
+  packages with sibling `.sys`/`.cat`. The corrected scripts have not been
+  rerun on the VM, so clean build exit, recorded artifact hashes, signing,
+  installation, and runtime tests remain unverified (`TEST_RESULTS.md` section
+  10.3).
 - **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage

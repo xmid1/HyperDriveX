@@ -14,7 +14,8 @@
     The current repository development host has MSVC and an SDK but no WDK,
     so this script is expected to stop early with a clear preflight error
     there. It never claims a successful build unless HyperDriveVmd.sys,
-    HyperDriveVmd.inf and HyperDriveVmd.cat exist in the output directory.
+    HyperDriveVmd.inf and HyperDriveVmd.cat exist in the WDK package directory
+    artifacts\driver\<Configuration>\<Platform>\HyperDriveVmd\.
 
     The produced driver package is UNSIGNED (SignMode=Off). Signing for a
     disposable test VM (test signing) or production (Microsoft attestation /
@@ -53,7 +54,6 @@ function Stop-Build([string]$Message) {
 $driverDir = $PSScriptRoot
 $repoRoot = Split-Path -Parent $driverDir
 $projectPath = Join-Path $driverDir "HyperDriveVmd.vcxproj"
-$infSource = Join-Path $driverDir "HyperDriveVmd.inf"
 $archDir = "x64"
 if ($Platform -eq "ARM64") {
     $archDir = "arm64"
@@ -74,7 +74,13 @@ $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer
 $msbuild = $null
 $vsRoots = @()
 if (Test-Path -LiteralPath $vswhere) {
-    $found = @(& $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" 2>$null)
+    # Prefer 64-bit MSBuild. Under 32-bit MSBuild the WDK PackageVerifier task
+    # tries to load x86\InfVerif.dll (absent in WDK 10.0.26100.6584, which
+    # ships only x64/arm64 InfVerif.dll); 64-bit MSBuild loads x64\InfVerif.dll.
+    $found = @(& $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\amd64\MSBuild.exe" 2>$null)
+    if ($found.Count -eq 0 -or -not $found[0]) {
+        $found = @(& $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" 2>$null)
+    }
     if ($found.Count -gt 0 -and $found[0]) {
         $msbuild = $found[0].Trim()
     }
@@ -94,6 +100,9 @@ Install Visual Studio 2022 (or Visual Studio Build Tools) with the
 "@
 }
 Write-Host "MSBuild: $msbuild"
+if ($msbuild -notmatch '\\amd64\\MSBuild\.exe$') {
+    Write-Warning "MSBuild is not the amd64 build; WDK 10.0.26100 INF verification may fail to load x86\InfVerif.dll."
+}
 
 Write-Step "Checking Windows Driver Kit (Storport kernel headers/libraries + Inf2Cat)"
 $kitsRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10"
@@ -113,7 +122,12 @@ if (Test-Path -LiteralPath $libDir) {
 $binDir = Join-Path $kitsRoot "bin"
 if (Test-Path -LiteralPath $binDir) {
     $inf2catMatch = Get-ChildItem -LiteralPath $binDir -Recurse -Filter "Inf2Cat.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\x64\\Inf2Cat\.exe$' } |
         Sort-Object FullName -Descending | Select-Object -First 1
+    if (-not $inf2catMatch) {
+        $inf2catMatch = Get-ChildItem -LiteralPath $binDir -Recurse -Filter "Inf2Cat.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+    }
     if ($inf2catMatch) {
         $inf2cat = $inf2catMatch.FullName
     }
@@ -204,6 +218,10 @@ workload is installed for the matching Visual Studio instance.
 Write-Host "Driver toolset: $toolsetFound"
 
 Write-Step "Building HyperDriveVmd ($Configuration|$Platform)"
+$buildObjDir = Join-Path $repoRoot "artifacts\obj\driver\$Configuration\$Platform"
+New-Item -ItemType Directory -Path $buildObjDir -Force | Out-Null
+$buildLogPath = Join-Path $buildObjDir "build-driver.log"
+Remove-Item -LiteralPath $buildLogPath -Force -ErrorAction SilentlyContinue
 $msbuildArgs = @(
     $projectPath
     "/nologo"
@@ -220,27 +238,34 @@ $msbuildArgs = @(
     "/p:WDKContentRoot=$kitsRoot\\"
     "/p:WDKBuildFolder=$wdkBuildFolder"
     "/v:minimal"
+    # DPVerifierTask previously logged an INF verification exception while
+    # MSBuild still exited 0; keep a file log so the script fails honestly
+    # even when the exit code does not reflect that error.
+    "/flp:LogFile=$buildLogPath;Verbosity=minimal"
 )
 & $msbuild @msbuildArgs
-if ($LASTEXITCODE -ne 0) {
-    Stop-Build "MSBuild failed with exit code $LASTEXITCODE. Review the build output above."
+$msbuildExit = $LASTEXITCODE
+if ($msbuildExit -ne 0) {
+    Stop-Build "MSBuild failed with exit code $msbuildExit. Review the build output above."
+}
+if ((Test-Path -LiteralPath $buildLogPath) -and
+        (Select-String -LiteralPath $buildLogPath -Pattern "INF verification exception" -Quiet)) {
+    Stop-Build "MSBuild exited 0 but logged an INF verification exception. The INF was not verified; use the amd64 MSBuild with a complete WDK installation."
 }
 
 Write-Step "Checking driver package artifacts"
 $outDir = Join-Path $repoRoot "artifacts\driver\$Configuration\$Platform"
-$sysPath = Join-Path $outDir "HyperDriveVmd.sys"
-$infPath = Join-Path $outDir "HyperDriveVmd.inf"
-$catPath = Join-Path $outDir "HyperDriveVmd.cat"
+# WDK DriverPackageTarget stages the installable package (sys + stamped INF)
+# in $(OutDir)$(ProjectName)\; Inf2Cat/DrvCat create and stamp the catalog
+# there. OutDir also holds the raw link output and stamped INF.
+$packageDir = Join-Path $outDir "HyperDriveVmd"
+$linkSysPath = Join-Path $outDir "HyperDriveVmd.sys"
+$sysPath = Join-Path $packageDir "HyperDriveVmd.sys"
+$infPath = Join-Path $packageDir "HyperDriveVmd.inf"
+$catPath = Join-Path $packageDir "HyperDriveVmd.cat"
 
-if (-not (Test-Path -LiteralPath $sysPath)) {
-    Stop-Build "MSBuild succeeded but $sysPath is missing. Check OutDir/TargetName in HyperDriveVmd.vcxproj."
-}
-Copy-Item -LiteralPath $infSource -Destination $infPath -Force
-
-$existingCat = @(Get-ChildItem -Path (Join-Path $repoRoot "artifacts\obj\driver\$Configuration\$Platform") -Recurse -Filter "HyperDriveVmd.cat" -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1)
-if ($existingCat.Count -gt 0 -and -not (Test-Path -LiteralPath $catPath)) {
-    Copy-Item -LiteralPath $existingCat[0].FullName -Destination $catPath -Force
+if (-not (Test-Path -LiteralPath $linkSysPath)) {
+    Stop-Build "MSBuild succeeded but $linkSysPath is missing. Check OutDir/TargetName in HyperDriveVmd.vcxproj."
 }
 
 if (-not (Test-Path -LiteralPath $catPath)) {
@@ -248,11 +273,17 @@ if (-not (Test-Path -LiteralPath $catPath)) {
         Stop-Build @"
 $sysPath and $infPath were built, but HyperDriveVmd.cat is missing and
 Inf2Cat.exe is not available. Install the WDK or run Inf2Cat manually against
-$outDir.
+$packageDir.
 "@
     }
-    Write-Host "Catalog not produced by MSBuild; running Inf2Cat directly..."
-    & $inf2cat "/driver:$outDir" /os:10_X64,10_ARM64 /verbose
+    # Match the WDK defaults in WindowsDriver.OS.Props: x64 uses 10_x64 and
+    # ARM64 (TargetVersion=Windows10) uses Server10_arm64.
+    $inf2catOs = "10_x64"
+    if ($Platform -eq "ARM64") {
+        $inf2catOs = "Server10_arm64"
+    }
+    Write-Host "Catalog not produced by MSBuild; running Inf2Cat directly (/os:$inf2catOs)..."
+    & $inf2cat "/driver:$packageDir" "/os:$inf2catOs" "/verbose"
     if ($LASTEXITCODE -ne 0) {
         Stop-Build "Inf2Cat failed with exit code $LASTEXITCODE."
     }
@@ -265,9 +296,11 @@ foreach ($artifact in @($sysPath, $infPath, $catPath)) {
 }
 
 Write-Step "Build complete (UNSIGNED package)"
-Get-ChildItem -LiteralPath $outDir | ForEach-Object {
-    $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
-    Write-Host ("  {0,-22} {1,10} bytes  SHA256 {2}" -f $_.Name, $_.Length, $hash)
+Write-Host "Package directory: $packageDir"
+foreach ($artifact in @($sysPath, $infPath, $catPath)) {
+    $item = Get-Item -LiteralPath $artifact
+    $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
+    Write-Host ("  {0,-22} {1,10} bytes  SHA256 {2}" -f $item.Name, $item.Length, $hash)
 }
 Write-Host ""
 Write-Host "IMPORTANT: SignMode=Off was used, so HyperDriveVmd.sys/.cat are unsigned." -ForegroundColor Yellow

@@ -575,9 +575,32 @@ Unverified (must not be claimed as verified on this host):
   `MatchingWdkPresent` check look for `Include\10.0\km\ntddk.h` before VS
   expanded the version to `10.0.26100.0`. The stale property was removed from
   `HyperDriveVmd.vcxproj` so the WDK resolves the full installed SDK/WDK pair
-  (local MSBuild probes of the ordering only). The corrected project has not
-  been rebuilt on the VM yet; still no driver artifacts, signing, install, or
-  runtime evidence (`TEST_RESULTS.md` section 10.2).
+  (local MSBuild probes of the ordering only). The corrected project had not
+  been rebuilt on the VM yet, so at that point there were still no driver
+  artifacts, signing, install, or runtime evidence (`TEST_RESULTS.md` section
+  10.2). A fourth VM run after `0b03d3a` compiled `driver.c`/`scsi.c`/
+  `service.c`, linked `artifacts\driver\Release\x64\HyperDriveVmd.sys`, and
+  WDK Inf2Cat reported `Signability test complete. Errors: None Warnings:
+  None` with `Catalog generation complete.` at
+  `artifacts\driver\Release\x64\HyperDriveVmd\hyperdrivevmd.cat`; DrvCat set
+  `WdkVersion: 10.0.26100.0` and `WdkAssemblyVersion: 10.0.26100.6584`. The
+  script still exited 1 because (a) 32-bit MSBuild made `DPVerifierTask` log
+  `Unable to load DLL 'x86\InfVerif.dll'` while MSBuild returned 0 (the WDK
+  package ships x64/arm64 `InfVerif.dll` only), (b) the script checked/search
+  the flat OutDir/obj while WDK `PackageDir` is `OutDir\HyperDriveVmd\`, and
+  (c) its direct Inf2Cat fallback passed `/os:10_X64,10_ARM64`, which Inf2Cat
+  rejected (`Operating systems parameter invalid.`). `build-driver.ps1` now
+  prefers Visual Studio's amd64 `MSBuild.exe`, checks the MSBuild file log for
+  `INF verification exception`, verifies/hashes the WDK package folder's
+  `.sys`/`.inf`/`.cat`, stops overwriting the stamped INF with the raw source
+  INF, and uses `10_x64`/`Server10_arm64` for a direct Inf2Cat fallback;
+  install/sign discovery now requires complete packages with sibling
+  `.sys`/`.cat`. Locally only PowerShell AST checks, an MSBuild file-logger
+  probe, and a missing-WDK dry run passed; the corrected scripts have not been
+  rerun on the VM. There is still no clean script exit, recorded artifact
+  sizes/SHA-256, or `dumpbin /imports` evidence, and no signing, install, or
+  runtime evidence; Secure Boot remains enabled and test signing is not
+  enabled (`TEST_RESULTS.md` section 10.3).
 
 ## 5. Remaining high-priority work
 

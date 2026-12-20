@@ -15,9 +15,9 @@
     Prerequisites:
       * Release binaries built: cargo build --release -p hyperdrive-service -p hyperdrive-desktop
       * For -WithDriver: the driver package built on a WDK-equipped machine and
-        copied to artifacts\driver\Release\x64 (or pass -DriverInfPath). Read
-        driver\vm-test-plan.md first; the driver is not required for pairing,
-        remote disk I/O, or the encrypted vault.
+        placed at artifacts\driver\Release\x64\HyperDriveVmd (or pass
+        -DriverInfPath). Read driver\vm-test-plan.md first; the driver is not
+        required for pairing, remote disk I/O, or the encrypted vault.
 
 .EXAMPLE
     .\install.ps1
@@ -174,7 +174,12 @@ if ($WithDriver) {
     if ($DriverInfPath) {
         $driverArgs += @("-InfPath", $DriverInfPath)
     } else {
-        $candidates = @(Get-ChildItem -Path (Join-Path $repoRoot "artifacts\driver") -Recurse -Filter "HyperDriveVmd.inf" -ErrorAction SilentlyContinue |
+        $candidates = @(Get-ChildItem -Path (Join-Path $repoRoot "artifacts\driver") -Recurse -Filter "HyperDriveVmd.inf" -File -ErrorAction SilentlyContinue |
+            Where-Object {
+                $candidateDir = Split-Path -Parent $_.FullName
+                (Test-Path -LiteralPath (Join-Path $candidateDir "HyperDriveVmd.sys")) -and
+                (Test-Path -LiteralPath (Join-Path $candidateDir "HyperDriveVmd.cat"))
+            } |
             Sort-Object LastWriteTime -Descending)
         if ($candidates.Count -gt 0) {
             $driverArgs += @("-InfPath", $candidates[0].FullName)

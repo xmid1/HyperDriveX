@@ -677,7 +677,7 @@ Remove-Item -LiteralPath 'H:\hdx-test-64m.bin' -Force
    ```
 3. بعد إعادة التشغيل، من PowerShell مرتفع في جذر المشروع داخل الـ VM:
    ```powershell
-   .\driver\build-driver.ps1             # يبني -> artifacts\driver
+   .\driver\build-driver.ps1             # يبني -> artifacts\driver\Release\x64\HyperDriveVmd
    .\driver\sign-driver-test.ps1         # شهادة اختبار + توقيع catalog
    .\driver\install-driver.ps1           # pnputil + ربط الجهاز
    # ثم فعّل driver bridge في الخدمة: install.ps1 -WithDriver أو شغّل service مع --driver-bridge
