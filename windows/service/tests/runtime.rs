@@ -14,10 +14,11 @@ use base64::Engine as _;
 use hdp::session::ServerConfig;
 use hyperdrive_android_transport::{TransportConfig, TransportServer};
 use hyperdrive_control_api::{
-    ApiError, ConnectResult, ControlClient, ControlClientError, ControlCommand, DisconnectResult,
-    GamingModeResult, LogEntry, PairResult, PairedServerSummary, RemoteFlushResult,
-    RemoteReadResult, RemoteUnmapResult, RemoteWriteResult, VaultFlushResult, VaultReadResult,
-    VaultStatus, VaultTrimResult, VaultWriteResult,
+    read_json_line, write_json_line, ApiError, AuthRequest, AuthResponse, ConnectResult,
+    ControlClient, ControlClientError, ControlCommand, DisconnectResult, GamingModeResult,
+    LogEntry, PairResult, PairedServerSummary, RemoteFlushResult, RemoteReadResult,
+    RemoteUnmapResult, RemoteWriteResult, VaultFlushResult, VaultReadResult, VaultStatus,
+    VaultTrimResult, VaultWriteResult, MAX_AUTH_LINE_BYTES,
 };
 use hyperdrive_secure_transport::{
     accept_pairing_connection, DeviceIdentity, PairingAcceptance, PairingOffer, PairingServer,
@@ -25,7 +26,10 @@ use hyperdrive_secure_transport::{
 };
 use hyperdrive_server::ServerHost;
 use hyperdrive_service::driver_bridge::build_request_packet;
-use hyperdrive_service::{ControlServer, Runtime, ServiceConfig, ServicePaths, VaultCreateParams};
+use hyperdrive_service::{
+    ControlServer, ControlServerConfig, Runtime, ServiceConfig, ServiceError, ServicePaths,
+    VaultCreateParams,
+};
 use hyperdrive_storage::{
     Durability, StorageDeviceInfo, StoragePolicy, StorageService, Store, StoreConfig, BLOCK_SIZE,
 };
@@ -168,14 +172,19 @@ struct ServiceHarness {
 
 impl ServiceHarness {
     fn start(name: &str) -> Self {
+        Self::start_with_control_config(name, ControlServerConfig::default())
+    }
+
+    fn start_with_control_config(name: &str, control_config: ControlServerConfig) -> Self {
         let dir = TestDir::new(name);
         let paths = ServicePaths::new(dir.path.clone());
         let runtime = Arc::new(Runtime::new(paths, test_config()).expect("runtime"));
         let stop = Arc::new(AtomicBool::new(false));
-        let server = ControlServer::start(
+        let server = ControlServer::start_with_config(
             Arc::clone(&runtime),
             "127.0.0.1:0".parse().expect("bind address"),
             Arc::clone(&stop),
+            control_config,
         )
         .expect("control server");
         let addr = server.bound_addr().to_string();
@@ -215,6 +224,40 @@ fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) {
         assert!(start.elapsed() < timeout, "condition timed out");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn try_auth_attempt(addr: &str, token: &str) -> Result<AuthResponse, String> {
+    let stream = TcpStream::connect(addr).map_err(|error| format!("connect: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|error| format!("read timeout: {error}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .map_err(|error| format!("write timeout: {error}"))?;
+    let mut writer = stream
+        .try_clone()
+        .map_err(|error| format!("clone stream: {error}"))?;
+    let mut reader = io::BufReader::new(stream);
+    let request = AuthRequest {
+        token: token.to_owned(),
+    };
+    write_json_line(&mut writer, &request).map_err(|error| format!("write auth: {error}"))?;
+    let line = read_json_line(&mut reader, MAX_AUTH_LINE_BYTES)
+        .map_err(|error| format!("read auth response: {error}"))?;
+    serde_json::from_slice(&line).map_err(|error| format!("parse auth response: {error}"))
+}
+
+fn auth_attempt(addr: &str, token: &str) -> AuthResponse {
+    try_auth_attempt(addr, token).expect("control auth attempt")
+}
+
+fn read_auth_response(stream: TcpStream) -> AuthResponse {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    let mut reader = io::BufReader::new(stream);
+    let line = read_json_line(&mut reader, MAX_AUTH_LINE_BYTES).expect("read auth response");
+    serde_json::from_slice(&line).expect("parse auth response")
 }
 
 #[derive(Debug)]
@@ -1119,4 +1162,115 @@ fn dpapi_vault_roundtrips_without_password_and_key_is_protected() {
         })
         .unwrap();
     assert_eq!(BASE64.decode(&read.data).unwrap(), data);
+}
+
+#[test]
+fn control_server_rejects_non_loopback_bind_address() {
+    let dir = TestDir::new("control-non-loopback");
+    let paths = ServicePaths::new(dir.path.clone());
+    let runtime = Arc::new(Runtime::new(paths, test_config()).expect("runtime"));
+    let stop = Arc::new(AtomicBool::new(false));
+    let error = ControlServer::start(
+        Arc::clone(&runtime),
+        "0.0.0.0:0".parse().expect("bind address"),
+        stop,
+    )
+    .expect_err("non-loopback bind must be rejected");
+    assert!(matches!(error, ServiceError::Config(_)));
+    assert_eq!(error.code(), "config_error");
+    assert!(error.to_string().contains("loopback"));
+}
+
+#[test]
+fn control_server_bounds_concurrent_connections_and_recovers() {
+    let harness = ServiceHarness::start_with_control_config(
+        "control-connection-cap",
+        ControlServerConfig {
+            max_connections: 2,
+            ..ControlServerConfig::default()
+        },
+    );
+    let first = TcpStream::connect(&harness.addr).expect("first idle connection");
+    let second = TcpStream::connect(&harness.addr).expect("second idle connection");
+    // Let the accept loop consume both idle connections (one permit each).
+    thread::sleep(Duration::from_millis(250));
+
+    let rejected = TcpStream::connect(&harness.addr).expect("third connection");
+    let rejected = read_auth_response(rejected);
+    assert!(!rejected.ok);
+    assert!(
+        rejected
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("too many concurrent connections")),
+        "unexpected response: {rejected:?}"
+    );
+
+    // Dropping one idle client releases its permit for a new authenticated
+    // connection. Retry through transient rejection/RST while the slot frees.
+    drop(first);
+    wait_for(Duration::from_secs(3), || {
+        matches!(
+            try_auth_attempt(&harness.addr, harness.runtime.control_token()),
+            Ok(response) if response.ok
+        )
+    });
+    drop(second);
+}
+
+#[test]
+fn control_server_rate_limits_invalid_tokens_and_recovers() {
+    let harness = ServiceHarness::start_with_control_config(
+        "control-rate-limit",
+        ControlServerConfig {
+            max_connections: 4,
+            auth_failure_limit: 3,
+            global_auth_failure_limit: 100,
+            auth_failure_window: Duration::from_millis(250),
+            max_tracked_auth_peers: 8,
+        },
+    );
+    let wrong = "0".repeat(64);
+    for _ in 0..3 {
+        let response = auth_attempt(&harness.addr, &wrong);
+        assert!(!response.ok);
+        assert_eq!(response.error.as_deref(), Some("invalid control token"));
+    }
+    let limited = auth_attempt(&harness.addr, &wrong);
+    assert!(!limited.ok);
+    assert!(
+        limited
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("too many failed authentication attempts")),
+        "unexpected response: {limited:?}"
+    );
+
+    // A valid token is not blocked by invalid-token failures from the same
+    // peer and does not reset the failure window.
+    let accepted = auth_attempt(&harness.addr, harness.runtime.control_token());
+    assert!(accepted.ok, "unexpected response: {accepted:?}");
+    assert_eq!(accepted.service.as_deref(), Some("hyperdrive-service"));
+
+    let still_limited = auth_attempt(&harness.addr, &wrong);
+    assert!(!still_limited.ok);
+    assert!(
+        still_limited
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("too many failed authentication attempts")),
+        "unexpected response: {still_limited:?}"
+    );
+
+    // Once the fixed window expires, invalid attempts are counted fresh.
+    wait_for(Duration::from_secs(3), || {
+        matches!(
+            try_auth_attempt(&harness.addr, &wrong),
+            Ok(response)
+                if !response.ok
+                    && response.error.as_deref() == Some("invalid control token")
+        )
+    });
+    let client = harness.client();
+    drop(client);
 }

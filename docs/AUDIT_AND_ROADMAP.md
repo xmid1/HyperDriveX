@@ -8,6 +8,7 @@
 > **تحديث المتابعة الخامس (2026-12-19 — متانة HDP):** أُغلقت فجوات البروتوكول المتوسطة في HDP (معالجة `ERROR` أثناء المصافحة، `observe_sequence` بعد فحص الحالة/`session_id`، تحقق AUTH ومعرّفات الطلب وفصل domain الـexporter، حد `max_payload` على الحمولة المُعاد تجميعها في `PARTIAL`، `SESSION_RESET` في `SUSPENDED` فقط، عدم تخزين الأخطاء العابرة، ورفض `DISCONNECT`/`ERROR` باتجاه response) مع **313 اختبار Rust ناجحاً** (منها 71 لـ`hdp` و48 لـ`session`). التفاصيل في **القسم 12**؛ أُغلق بند نظافة الأسرار/HKDF في تحديث المتابعة السادس — **القسم 13**.
 > **تحديث المتابعة السادس (2026-12-20 — نظافة الأسرار، HKDF، وتحقق النقل الآمن):** أُضيف Zeroize/ZeroizeOnDrop لأنواع AUTH ومفاتيح الخزنة، وتحويل اشتقاق مفاتيح الحقب إلى RFC 5869 HKDF-SHA256، وتصفير حزم الهوية، وتحقق تطابق مفتاح `DeviceIdentity` مع الشهادة، وإخفاء حقول الاقتران مع حدّ فشل لكل IP، وتصفير بيانات `RemoteReadResult`/`VaultReadResult` في `Debug`. النتيجة المحلية: **324 اختبار Rust ناجحاً** (`hdp` 72، `encryption` 20، `control-api` 7، `secure-transport` 16) مع fmt/clippy/release؛ ثنائيات release محلية جديدة غير موقّعة وغير منشورة، ولم تُعَد اختبارات الدخان عليها. التفاصيل في **القسم 13**.
 > **تحديث المتابعة السابع (2026-12-20 — نبضات HDP وإعادة الاتصال بـ`SESSION_RESET`):** فُعّلت النبضات في عميل Windows (2 ث/10 ث)، وأُضيف `maintain()` و`ensure_ready()` وإعادة اتصال كسولة مع TLS مثبّت و`SESSION_RESET` + bootstrap تحافظ على الجلسة، وربط الخدمة بدورة الصيانة دون تعطيل حلقة الخدمة، وتوزيع أول إطار في نقل أندرويد بين `HELLO` الجديد و`SESSION_RESET` للجلسة المعلّقة. الفشل أثناء العملية الجارية يُبلَّغ بصدق دون إعادة إرسال خفية، ورفض إعادة الضبط نهائي. النتيجة المحلية: **330 اختبار Rust ناجحاً** (`android/transport` 5، `windows/connection` 5، `windows/service` 28 منها 8 runtime) مع fmt/clippy/release؛ خدمة `hyperdrive-service.exe` = 2,874,880 بايت. التفاصيل في **القسم 14**.
+> **تحديث المتابعة الثامن (2026-12-20 — تقوية Control Server):** أُضيف رفض عناوين non-loopback داخل `ControlServer::start_with_config` قبل bind، وحدّ للاتصالات المتزامنة/الخيوط (16 افتراضياً) مع رد busy وإغلاق عند التشبع، ومحدّد معدّل ثابت النافذة للتوكنات الخاطئة لكل IP/عام (5 لكل IP و32 عام لكل 60 ثانية، بحد أقصى 64 IP متتبع) مع استعادة بعد النافذة. التوكن الصحيح يُقبل دائماً ولا يُعيد ضبط النافذة، وJSON المصادقة المشوّه لا يُحسب. النتيجة المحلية: **338 اختبار Rust ناجحاً** (`windows/service` 36: وحدة 19 منها 5 control-server + `iscsi` 5 + runtime 11 + legacy 1) مع fmt/clippy/release؛ `hyperdrive-service.exe` = 2,895,872 بايت (SHA-256 `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`)، ولم تُعَد اختبارات الدخان. التفاصيل في **القسم 15**.
 
 ---
 
@@ -208,7 +209,7 @@
 | `protocol/jvm-conformance` | 28 vector (تاريخي على Linux) | فحص payloads وأعلام `PARTIAL`/`RETRANSMIT`/`URGENT` |
 | **الإجمالي** | **198 Rust على Windows + 7 JUnit + 28 JVM vector تاريخياً على Linux** | *(الرقم القديم في التوثيق السابق كان 157)* |
 
-> **ملاحظة (تحديث 2026-12-20):** الجدول أعلاه سجل تاريخي لتحديث 2026-12-18 (198 اختباراً). الأعداد الحالية بعد تحديثات iSCSI وHDP ونظافة الأسرار/HKDF وإعادة الاتصال هي **330 اختباراً** موزعة في `docs/TEST_RESULTS.md` و**القسمان 13.2 و14.2** أدناه.
+> **ملاحظة (تحديث 2026-12-20):** الجدول أعلاه سجل تاريخي لتحديث 2026-12-18 (198 اختباراً). الأعداد الحالية بعد تحديثات iSCSI وHDP ونظافة الأسرار/HKDF وإعادة الاتصال وتقوية control server هي **338 اختباراً** موزعة في `docs/TEST_RESULTS.md` و**الأقسام 13.2 و14.2 و15.2** أدناه.
 
 *(تم تشغيل `cargo test --workspace` فعلياً في تحديث المتابعة: 198 passed / 0 failed، مع fmt وclippy وبناء release وsmoke للخدمة وسطح المكتب؛ التفاصيل في `docs/TEST_RESULTS.md`.)*
 
@@ -471,4 +472,36 @@
 - كلفة استطلاع الصيانة (قراءة بمهلة 5ms لكل دورة خدمة) غير مقاسة على المدى الطويل.
 - اختبارات إعادة الاتصال كلها loopback على المضيف؛ لم تُختبر إعادة اتصال فعلية على هاتف/شبكة حقيقية أو انقطاع Wi-Fi/USB أثناء تركيب NTFS.
 - إذا أُعيد تشغيل عملية أندرويد وفُقدت الجلسة المعلّقة، فإن `SESSION_RESET` من عميل Windows سيُرفض (نهائي) بدل إنشاء جلسة جديدة تلقائياً؛ يلزم إعادة اتصال يدوية/جديدة.
-- لا يزال تصميم AUTH/pairing بلا مراجعة أمنية مستقلة، وتبقى بنود 13.3 الأخرى (حدود control server، فجوات أندرويد، v2 في أندرويد، عزل `KeyHierarchy`/`Vault`، CI، اختبارات جهاز/WDK/VM، fuzzing، القياسات) مفتوحة.
+- لا يزال تصميم AUTH/pairing بلا مراجعة أمنية مستقلة، وتبقى بنود 13.3 الأخرى (حدود control server، فجوات أندرويد، v2 في أندرويد، عزل `KeyHierarchy`/`Vault`، CI، اختبارات جهاز/WDK/VM، fuzzing، القياسات) مفتوحة. أُغلقت حدود control server في القسم 15 أدناه، وتبقى مصادقة لكل مستخدم وحماية التوكن الصحيح المسرّب مفتوحة.
+
+---
+
+## 15. تحديث المتابعة الثامن (2026-12-20): تقوية `ControlServer` (رفض non-loopback، حد الاتصالات، وتحديد التوكنات الخاطئة)
+
+> يُغلق هذا القسم بند حدود control server وإعادة فحص `is_loopback` المذكور في 13.2/13.3، دون تغيير توقيع `ControlServer::start(runtime, addr, stop)`. الثنائيات المبنية محلياً غير موقّعة وغير منشورة، ولم تُعَد اختبارات الدخان على الثنائي الجديد. كل الاختبارات الجديدة loopback على هذا المضيف، ولا تُثبت سلوكاً حقيقياً متعدد المستخدمين أو عبر جلسة Desktop/خدمة مثبتة.
+
+### 15.1 ما أُصلح
+- **`windows/service/src/control_server.rs`:**
+  - أُضيف `ControlServerConfig` عام مع `Default` و`DEFAULT_MAX_CONTROL_CONNECTIONS = 16`، `DEFAULT_AUTH_FAILURE_LIMIT = 5`، `DEFAULT_GLOBAL_AUTH_FAILURE_LIMIT = 32`، `DEFAULT_AUTH_FAILURE_WINDOW = 60s`، و`DEFAULT_MAX_TRACKED_AUTH_PEERS = 64`، وتُصدَّر من `hyperdrive_service` في `lib.rs`.
+  - `ControlServer::start` يحتفظ بتوقيعه ويستدعي `start_with_config(..., ControlServerConfig::default())`؛ التحقق من القيم الصفرية (الاتصالات/الحد لكل IP/العام/النافذة/عدد المتتبع) يفشل بـ`ServiceError::Config` قبل أي bind أو spawn.
+  - `validate_bind_addr` داخل `start_with_config` يرفض أي عنوان غير loopback (`addr.ip().is_loopback()`) بـ`ServiceError::Config` قبل bind الخادم، وليس فقط عبر تحقق `ServiceConfig`.
+  - `ConnectionPermit` بـRAII وعدّاد ذري (CAS) يفرض سقف الاتصالات المتزامنة/خيوط المعالجة؛ يُنقل التصريح إلى closure المعالج فيُحرَّر عند كل مسار خروج بما فيه فشل spawn. الاتصال الزائد عند التشبع يستقبل `AuthResponse { ok: false, error: Some("control server busy: too many concurrent connections") }` مع مهلة كتابة 100ms ثم يُغلق.
+  - `AuthRateLimiter` يحتفظ في `Mutex` (مع استعادة عند السم) بخريطة نوافذ ثابتة لكل IP (`HashMap<IpAddr, FailureWindow>`) ونافذة عامة؛ النوافذ المنتهية تُقلَّم ويُستبعد الأقدم عند بلوغ `max_tracked_auth_peers`؛ تجاوز ميزانية IP أو العام يُعيد `RateLimited` دون تمديد النافذة. الافتراضات: 5 إخفاقات لكل IP و32 عاماً لكل 60 ثانية، بحد أقصى 64 IP متتبع.
+  - التوكن الصحيح يُفحَص أولاً ويُقبل دائماً ولا يمس نوافذ الإخفاق؛ التوكن الخاطئ ضمن الميزانية يُسجَّل ويُرد بـ`"invalid control token"`، والمحدود يُرد بـ`"too many failed authentication attempts; retry later"` دون تسجيل تحذير لكل محاولة. JSON مصادقة مشوّه لا يُحسب كإخفاق توكن.
+- **`windows/service/tests/runtime.rs`:** أُضيفت مساعدات `ServiceHarness::start_with_control_config` و`AuthRequest`/`AuthResponse` عبر JSON، وثلاثة اختبارات تكامل: رفض non-loopback عبر `ControlServer::start`، تشبع سقف اتصالين ورد busy ثم تحرير المقعد بعد إغلاق عميل خامل، وتحديد التوكنات الخاطئة مع قبول التوكن الصحيح واستعادة الميزانية بعد نافذة قصيرة.
+- **اختبارات الوحدة الخمسة الجديدة في `control_server.rs`:** `validate_bind_addr_accepts_only_loopback`، `config_validation_rejects_zero_limits`، `peer_failures_are_rate_limited_and_recover_after_window`، `global_failure_limit_is_shared_across_peers_and_recovers`، و`tracked_peers_are_bounded_and_expired_entries_pruned`.
+
+### 15.2 الاختبارات والتحقق (2026-12-20)
+- `cargo fmt --all -- --check`: ناجح.
+- `cargo clippy --workspace --all-targets -- -D warnings`: ناجح.
+- `cargo test --workspace`: **338 ناجحاً، 0 فاشل، 0 متجاهل** (31 ثنائي اختبار غير فارغ، 43 استدعاء harness مع أهداف الوحدة الفارغة، 18 مجموعة doc-test بصفر اختبارات doc):
+  - `windows/service`: **36** (صافي +8) — وحدة 19 (منها 5 control-server جديدة)، `iscsi` 5، runtime 11 (منها 3 جديدة)، legacy 1.
+  - بقية الحزم بلا تغيير: `hdp` 72، `storage` 39، `bridge` 19، `encryption` 20، `secure-transport` 16، `transport` ويندوز 11، `desktop` 11، `iscsi` 61، `translator` 8، `windows-abi` 8، `control-api` 7، `cache` 7، `windows/connection` 5، `server` 5، `android/transport` 5، `jni` 4، `dpapi` 2، `hdp-io` 2.
+- `cargo build --workspace --release`: ناجح؛ `hyperdrive-service.exe` = 2,895,872 بايت، SHA-256 `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`؛ `hyperdrive-desktop.exe` دون تغيير 7,499,776 بايت، SHA-256 `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130` (لم يُعَد بناؤه في هذه الدفعة).
+- **اختبارات الدخان:** لم تُعَد على الثنائي الجديد؛ آخر اختبارات دخان (console/iSCSI/desktop) استخدمت بناء الخدمة الأقدم 2,840,576 بايت.
+
+### 15.3 ما بقي مفتوحاً
+- **لا مصادقة لكل مستخدم:** أي مستخدم محلي يقرأ `control.token` يستطيع إرسال الأوامر؛ الحدود الجديدة لا تحلّ ACL/التفويض متعدد المستخدمين.
+- **التوكن الصحيح يتجاوز المحدد:** المحاولات الصحيحة لا تُحدَّد ولا تُعيد ضبط النافذة، لذا توكن مسرّب/مقروء محلياً يظل فعّالاً؛ الحالة in-memory وتُصفَّر عند إعادة تشغيل الخدمة.
+- **العناوين المحلية تشترك في `127.0.0.1`:** حدّ «لكل IP» فعلياً حدّ لكل مضيف في نشر loopback؛ رفض التشبع/المعدل مُختبر بعملاء TCP محليين فقط، وليس مع Desktop حقيقي أو خدمة SCM أو عدة مستخدمين.
+- ما زالت بنود 13.3/14.3 الأخرى مفتوحة: فجوات أندرويد (transport أحادي الخيط/IPv4/`SystemTime`، JNI `catch_unwind`/سباقات/لينتات، دورة حياة/زر البدء/`eraseStore`/`PairingStore`/`dataExtractionRules`/release-R8)، ربط v2 بتطبيق أندرويد، عزل `KeyHierarchy`/`Vault` أو rekey، CI، اختبارات جهاز/SCM/WDK/VM، fuzzing مطوّل، والقياسات الحقيقية، والمراجعة الأمنية المستقلة.

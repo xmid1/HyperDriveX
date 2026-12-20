@@ -1,14 +1,15 @@
 # HyperDrive Desktop (Windows)
 
 Status: **IMPLEMENTED on Windows; partially verified.** The Rust workspace
-builds on Windows and all 330 workspace tests pass on the Windows host (see
+builds on Windows and all 338 workspace tests pass on the Windows host (see
 `../docs/TEST_RESULTS.md`), including 72 `hdp` tests, 16 `secure-transport`,
 20 `encryption`, 7 `control-api`, 5 connection runtime, 61 tests for the
-in-house loopback iSCSI target and 28 for the service. Release binaries
+in-house loopback iSCSI target and 36 for the service. Release binaries
 `hyperdrive-service.exe` and `hyperdrive-desktop.exe` were built and
-smoke-tested (the latest 2026-12-20 heartbeat/reconnect rebuild passed
-tests/release build; the console/iSCSI smokes were run on the earlier
-2,840,576-byte build). The kernel driver package
+smoke-tested (the latest 2026-12-20 control-server hardening rebuild passed
+tests/release build; desktop is unchanged from the heartbeat/reconnect build;
+the console/iSCSI smokes were run on the earlier 2,840,576-byte build; later
+rebuilds were not smoke-tested). The kernel driver package
 and installer/SCM path remain unverified. The loopback iSCSI target is verified
 locally only with in-house loopback initiators; in a user field run on
 2026-12-19 (console-mode service, ADB forwarding to `127.0.0.1:41443`), the
@@ -132,7 +133,11 @@ after an `AuthRequest` token handshake. Commands: `ping`, `status`, `logs`,
 `StatusReport` carries bridge/Gaming Mode fields plus `iscsi: IscsiStatus`
 (`enabled`, `running`, `bind_addr`, `listen_addr`, `target_name`, `read_only`,
 `metrics: IscsiMetrics`, `error`); new fields are `#[serde(default)]`. Secrets
-and block data are redacted from `Debug`.
+and block data are redacted from `Debug`. The server rejects non-loopback bind
+addresses itself, caps concurrent connections/threads (default 16; saturated
+clients receive a busy `AuthResponse` and close), and rate-limits invalid
+tokens per peer/global (defaults 5 per peer and 32 global per 60 s, 64 tracked
+peers); valid tokens always pass, and no per-user authorization exists yet.
 
 Vault: single local format-v2 encrypted store; key from Argon2id password or a
 random 32-byte key wrapped with current-user DPAPI. Limits: 1 TiB max, 1024
@@ -185,21 +190,24 @@ core with the in-memory `Vault` and is kept for API/test compatibility
 ## Verified on this host
 
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
-  warnings`, `cargo test --workspace`: PASS (330 tests, including 72 `hdp`, 16
+  warnings`, `cargo test --workspace`: PASS (338 tests, including 72 `hdp`, 16
   `secure-transport`, 20 `encryption`, 7 `control-api`, 5 connection, 61
-  `hyperdrive-iscsi`, 28 service, 11 desktop).
-- Release build of service and desktop (2026-12-20 heartbeat/reconnect pass):
-  PASS (`hyperdrive-service.exe` 2,874,880 bytes, SHA-256
-  `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`;
-  `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
+  `hyperdrive-iscsi`, 36 service, 11 desktop).
+- Release build of service and desktop (2026-12-20 control-server hardening
+  pass): PASS (`hyperdrive-service.exe` 2,895,872 bytes, SHA-256
+  `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`;
+  `hyperdrive-desktop.exe` unchanged from the heartbeat/reconnect build at
+  7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`). The
   console/iSCSI smoke rows below were run on the earlier 2,840,576-byte
-  service build; the HDP-hardening, secret-hygiene/HKDF, and heartbeat/reconnect
-  rebuilds passed fmt/clippy/tests/release build and their smokes were not
-  repeated.
-- Service integration tests (`tests/runtime.rs`): transport-loss suspension and
-  lazy `SESSION_RESET` reconnect preserving the session ID (including the
-  driver-packet path), among the 8 runtime tests.
+  service build; the HDP-hardening, secret-hygiene/HKDF, heartbeat/reconnect,
+  and control-server hardening rebuilds passed fmt/clippy/tests/release build
+  and their smokes were not repeated.
+- Service integration tests (`tests/runtime.rs`, 11 tests): transport-loss
+  suspension and lazy `SESSION_RESET` reconnect preserving the session ID
+  (including the driver-packet path), plus non-loopback bind rejection,
+  two-connection saturation/busy rejection/permit release, and invalid-token
+  limit/window recovery with valid-token acceptance.
 - Service `--version`, `--help`, foreground `--console` smoke (ready banner,
   files created, clean stop), iSCSI console smoke (`--iscsi --iscsi-bind
   127.0.0.1:0`: listening banner printed, listener start/stop logged, exit 0,

@@ -56,9 +56,14 @@ exists.
   `control.token` is readable by `Users` so the desktop app (running as the
   logged-in user) can connect. Any local user who can read that token can issue
   control commands to the service, including I/O on an unlocked vault or the
-  active remote connection. There is no per-user authorization, connection cap,
-  or bad-token rate limiting yet; treat the control API as same-machine trusted,
-  not multi-user safe.
+  active remote connection. There is still no per-user authorization, but the
+  control server now rejects non-loopback bind addresses itself, bounds
+  concurrent connections (default 16; saturated clients get a busy
+  `AuthResponse` and close), and rate-limits invalid tokens per peer and
+  globally (default 5 per peer/60 s and 32 global/60 s, tracking at most 64
+  peers). Valid tokens always bypass the limiter, loopback peers all share
+  `127.0.0.1`, and a leaked valid token is not rate-limited; treat the control
+  API as same-machine trusted, not multi-user safe.
 - `HyperDriveXService` has only been run with `--console` as the current
   non-admin user; SCM installation/start, LocalSystem DPAPI custody, and service
   ACLs are unverified. Current-user DPAPI data is not portable to another user
@@ -76,9 +81,18 @@ exists.
     is covered only by loopback tests on this host, not a real phone/field
     disconnect. Each maintenance pass reads with a 5 ms timeout; idle overhead
     over long periods is unmeasured.
-  - The control server spawns an unbounded thread per accepted loopback
-    connection, has no rate limiting for bad tokens, and `ControlServer::start`
-    relies on config validation rather than re-checking `is_loopback` itself.
+  - Control-server limits are process-level and loopback-tested only:
+    `ControlServer::start`/`start_with_config` reject non-loopback bind
+    addresses before binding, cap concurrent connections/threads (default 16;
+    a saturated connection receives `AuthResponse { ok: false, error: "control
+    server busy: too many concurrent connections" }` and closes), and limit
+    invalid tokens per peer IP and globally (defaults 5 per peer and 32 global
+    per 60 s, 64 tracked peer buckets, fixed window). Valid tokens are accepted
+    first and never reset/extend failure windows; malformed auth JSON is not
+    counted. All loopback clients appear as `127.0.0.1`, so the per-peer budget
+    is effectively host-wide; there is no per-user authorization or protection
+    for a leaked valid token, and limiter state is in-memory (reset on service
+    restart).
   - The driver bridge has never exchanged an IOCTL with a real driver (only
     pure tests, the host C harness, and a missing-device smoke). It now exposes
     live diagnostics through `StatusReport.driver_bridge` /
@@ -364,23 +378,24 @@ exists.
 - No admin rights, WDK kernel headers, or Windows 11 VM on this host; no Android
   SDK/NDK/Gradle on this host. `cargo fmt`, `clippy`, workspace tests, release
   build, service/desktop/iSCSI console smoke, driver stub compile and the
-  327-check host harness are the verified local evidence (**330 Rust tests**,
+  327-check host harness are the verified local evidence (**338 Rust tests**,
   including 72 `hdp`, 20 `encryption`, 16 `secure-transport`, 7 `control-api`,
-  61 `windows/iscsi`, 5 `windows/connection`, and 28 service tests). The
-  2026-12-20 heartbeat/reconnect release rebuild
-  (`hyperdrive-service.exe` 2,874,880 bytes, SHA-256
-  `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`;
-  `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
+  61 `windows/iscsi`, 5 `windows/connection`, and 36 service tests). The
+  2026-12-20 control-server hardening release rebuild
+  (`hyperdrive-service.exe` 2,895,872 bytes, SHA-256
+  `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`;
+  `hyperdrive-desktop.exe` unchanged at 7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) passed
   fmt/clippy/tests/release,
   but the console/iSCSI/desktop smokes were last run on the earlier
-  2,840,576-byte service build and were not repeated. Real Microsoft iSCSI
-  Initiator login and Disk Management/NTFS use require an elevated machine and
-  were not reproduced on this host; a user-reported field run on 2026-12-19
-  supplied `service.log` + diagnostics and reports them working (see
-  `ISCSI_TARGET.md` §9.1). The latest Android Kotlin edits are uncompiled here.
+  2,840,576-byte service build and were not repeated on the later rebuilds.
+  Real Microsoft iSCSI Initiator login and Disk Management/NTFS use require an
+  elevated machine and were not reproduced on this host; a user-reported field
+  run on 2026-12-19 supplied `service.log` + diagnostics and reports them working
+  (see `ISCSI_TARGET.md` §9.1). The latest Android Kotlin edits are uncompiled
+  here.
 - PowerShell scripts are only syntax- and guard-checked.
 - No CI pipeline exists. A `.git` repository and GitHub `origin/main` history
-  now exist, but no CI artifact trail exists.
+  now exist, but no CI workflow/artifact trail exists.
 - No code signing for service/desktop binaries; the driver package is unsigned.
 - No benchmark or fault-injection data exists.

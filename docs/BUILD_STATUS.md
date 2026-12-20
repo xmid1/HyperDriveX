@@ -22,7 +22,10 @@ mounting is user-reported working through the loopback iSCSI target (not
 reproduced here); the kernel driver path, SCM installation, Wi-Fi/tethering,
 TRIM/UNMAP, real mid-mount reconnect, and real performance remain unverified.
 Heartbeat detection and `SESSION_RESET` reconnect are now implemented and
-loopback-tested in the Windows connection/service runtime and Android transport.**
+loopback-tested in the Windows connection/service runtime and Android transport.
+Loopback validation, bounded concurrent connections, and invalid-token rate
+limits are also implemented and loopback-tested in `windows/service`'s
+`ControlServer`.**
 
 - **User-reported field run (2026-12-19, not reproduced here):** console-mode
   service (`%LOCALAPPDATA%\HyperDriveX-Dev`), 1 GiB phone store
@@ -42,16 +45,18 @@ loopback-tested in the Windows connection/service runtime and Android transport.
 
 - **Rust workspace:** 19 crates; `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass
-  with **330 tests, 0 failures** (breakdown in section 3).
-- **Windows binaries:** `target/release/hyperdrive-service.exe` (2,874,880
-  bytes, SHA-256 `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`)
-  and `target/release/hyperdrive-desktop.exe` (7,499,776 bytes, SHA-256
-  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) build
-  in release mode on this host. The binary smokes in section 4 used an earlier
-  2,840,576-byte service build; the HDP-hardening, 2026-12-20 secret-hygiene,
-  and heartbeat/reconnect rebuilds passed fmt/clippy/workspace tests/release
-  build but their smokes were not repeated. Local binaries are unsigned and
-  unpublished.
+  with **338 tests, 0 failures** (breakdown in section 3).
+- **Windows binaries:** `target/release/hyperdrive-service.exe` (2,895,872
+  bytes, SHA-256 `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`)
+  was rebuilt for the 2026-12-20 control-server hardening pass, and
+  `target/release/hyperdrive-desktop.exe` (7,499,776 bytes, SHA-256
+  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`) remains
+  from the earlier heartbeat/reconnect build; both build in release mode on
+  this host. The binary smokes in section 4 used an earlier 2,840,576-byte
+  service build; the HDP-hardening, 2026-12-20 secret-hygiene,
+  heartbeat/reconnect, and control-server hardening rebuilds passed
+  fmt/clippy/workspace tests/release build but their smokes were not repeated.
+  Local binaries are unsigned and unpublished.
 - **Windows service:** real `HyperDriveXService` SCM host + `--console` mode,
   DPAPI-protected identity, paired-server registry, pinned TLS 1.3 + HDP AUTH
   client, authenticated loopback control API, encrypted format-v2 local vault,
@@ -69,6 +74,12 @@ loopback-tested in the Windows connection/service runtime and Android transport.
   connection suspended, and the next I/O lazily reconnects with `SESSION_RESET`
   + bootstrap preserving the HDP session. In-flight failures are returned
   honestly without hidden resubmission; rejected resets are terminal.
+  The loopback `ControlServer` rejects non-loopback bind addresses itself,
+  bounds concurrent connections/handler threads (default 16; saturated clients
+  receive a busy `AuthResponse` and close), and applies bounded invalid-token
+  rate limits per peer IP and globally (defaults 5 per peer and 32 global per
+  60 s fixed window, 64 tracked peers). Valid tokens always pass without
+  resetting failure windows; there is no per-user authorization yet.
   SCM install/start not tested (needs admin).
 - **Loopback iSCSI target:** new zero-dependency `windows/iscsi` crate
   (`hyperdrive-iscsi`) implementing an RFC 7143 subset target (CRC32C digests,
@@ -147,7 +158,7 @@ loopback-tested in the Windows connection/service runtime and Android transport.
 | Windows read/write-back cache | TESTED | 7 tests; durable-only eviction, `WriteBackFull`, LBA overflow checks, read invalidation |
 | Windows encryption core | TESTED | 20 tests (unit 4, encryption 12, migration 4); RFC 5869 HKDF-SHA256 epoch derivation (`HDX-DATA-KEY-SALT-V1` / `HDX-DATA-KEY-V1 || epoch_le`), `KeyHierarchy`/`Vault` implement `ZeroizeOnDrop`; derived epoch keys differ from earlier SHA-256 builds (in-memory/legacy helpers, no persisted derivation compatibility to preserve); migration controller not used by live vault |
 | Windows DPAPI wrapper | TESTED | 2 tests on Windows; current-user DPAPI only |
-| Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 28 tests (14 unit incl. 4 iSCSI backend tests + 5 `tests/iscsi.rs` + 8 runtime + 1 legacy); runtime includes transport-loss suspension and lazy `SESSION_RESET` reconnect through a cuttable loopback proxy, plus driver-bridge reconnect; `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run |
+| Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 36 tests (19 unit incl. 4 iSCSI backend + 5 control-server tests + 5 `tests/iscsi.rs` + 11 runtime + 1 legacy); control server enforces loopback binds, a 16-connection default cap, and per-peer/global invalid-token limits; runtime includes transport-loss suspension and lazy `SESSION_RESET` reconnect through a cuttable loopback proxy, plus driver-bridge reconnect; `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run |
 | Windows desktop app | TESTED (unit) + smoke | 11 unit tests; seven-section sidebar (incl. iSCSI Target with copied `iscsicli` commands); launches with window `HyperDrive X`, responsive, closes cleanly; no automated UI integration tests |
 | IOCTL ABI header | TESTED (mirror) | C header layout matches Rust sizes asserted in `shared/windows-abi` tests; driver minor 3 / ABI v1 unchanged |
 | Storport miniport C source | IMPLEMENTED; UNVERIFIED | 0.3.0 64-slot FIFO multi-queue; syntax/warning-only compile with MSVC against stub WDK headers + 327-check host harness; no real WDK build/link/install/VM test |
@@ -157,7 +168,7 @@ loopback-tested in the Windows connection/service runtime and Android transport.
 
 ## 3. Tests on this host
 
-`cargo test --workspace` on 2026-12-20: **330 passed, 0 failed** (31 test
+`cargo test --workspace` on 2026-12-20: **338 passed, 0 failed** (31 test
 binaries with tests + 18 doc-test suites; 0 ignored; 0 doc tests; 43 test
 harness invocations including empty unit-test targets).
 
@@ -176,13 +187,31 @@ harness invocations including empty unit-test targets).
 | `hyperdrive-hdp-io` | 2 |
 | `hyperdrive-iscsi` (unit 45 + loopback 16) | 61 |
 | `hyperdrive-secure-transport` | 16 |
-| `hyperdrive-service` (unit 14 + iscsi 5 + runtime 8 + legacy 1) | 28 |
+| `hyperdrive-service` (unit 19 + iscsi 5 + runtime 11 + legacy 1) | 36 |
 | `hyperdrive-translator` | 8 |
 | `hyperdrive-transport` | 11 |
 | `hyperdrive-windows-abi` | 8 |
 | `hyperdrive-windows-connection` | 5 |
 | `hyperdrive-desktop` | 11 |
-| **Total** | **330** |
+| **Total** | **338** |
+
+Coverage added in the 2026-12-20 control-server hardening pass:
+
+- `windows/service` unit 19 (+5): loopback-only bind validation, zero-limit
+  config rejection, per-peer fixed-window limiting and recovery, shared global
+  failure budget/recovery, and bounded tracked-peer pruning/oldest eviction.
+- `windows/service` `tests/runtime.rs` 11 (+3): non-loopback rejection through
+  `ControlServer::start`, two-connection saturation with busy response and
+  permit release/recovery after a client drops, and invalid-token limiting with
+  valid-token bypass and recovery after a short window.
+- `ControlServerConfig` (exported from `hyperdrive-service`) defaults to 16
+  connections, 5 failures per peer IP and 32 globally per 60 s, and 64 tracked
+  peers; `start` keeps its existing signature and delegates to
+  `start_with_config`. Validation and bind-address rejection happen before any
+  bind/thread spawn. Malformed auth JSON is not counted; valid tokens are
+  accepted first and never reset/extend failure windows. Loopback peers share
+  `127.0.0.1`, so per-peer limiting is effectively host-wide, and no per-user
+  authorization or leaked-valid-token protection exists.
 
 Coverage added in the 2026-12-20 heartbeat/reconnect pass:
 
@@ -282,15 +311,16 @@ Verified on this host:
 
 - `cargo fmt --all -- --check` clean.
 - `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- `cargo test --workspace`: 330 passed, 0 failed (2026-12-20).
-- `cargo build --workspace --release` succeeds (service 2,874,880 bytes,
-  SHA-256 `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`;
+- `cargo test --workspace`: 338 passed, 0 failed (2026-12-20).
+- `cargo build --workspace --release` succeeds (service 2,895,872 bytes,
+  SHA-256 `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`;
   desktop 7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`).
 - Binary smokes below (iSCSI console, default console, driver-bridge missing
   device, desktop launch) were run on the earlier 2,840,576-byte service build;
   they were not repeated on the HDP-hardening (2,845,184-byte), secret-hygiene
-  (2,847,232-byte), or current heartbeat/reconnect (2,874,880-byte) rebuilds.
+  (2,847,232-byte), heartbeat/reconnect (2,874,880-byte), or control-server
+  hardening (2,895,872-byte) rebuilds.
 - Service iSCSI console smoke (`--console --data-dir <temp> --bind-addr
   127.0.0.1:0 --iscsi --iscsi-bind 127.0.0.1:0 --run-seconds 2`): exits 0,
   prints iSCSI listening banner, logs listener start/stop, keeps
@@ -368,18 +398,22 @@ Unverified (must not be claimed as verified on this host):
    start as LocalSystem, DPAPI custody under the service account, ACLs, and
    desktop-to-service control round-trip; verify the driver bridge against the
    real driver (IOCTL exchange) and benchmark Gaming Mode's yield tradeoff.
-4. Fix remaining open audit risks: control-server connection/rate limits and
-   own `is_loopback` re-check; Android single-threaded/IPv4-only/`SystemTime`
+4. Fix remaining open audit risks: Android single-threaded/IPv4-only/`SystemTime`
    transport, JNI `catch_unwind`/race/lints, remaining Android
    lifecycle/start-button/erase-UUID/`PairingStore` issues; independent
-   AUTH/pairing review and device tests. (The 2026-12-20 heartbeat/reconnect
-   pass closed live heartbeat enablement, idle maintenance polling, automatic
-   `SESSION_RESET` reconnect with session/bootstrap preservation, honest
-   in-flight failure semantics, and Android transport reset resumption in
-   loopback tests.) The 2026-12-20 secret-hygiene pass closed HKDF/zeroization
-   for `KeyHierarchy`/`Vault`, `AuthKey`/`ClientAuth`/`ServerAuth`,
-   `DeviceIdentity`, `PairingRequest`, read-data redaction, key-match
-   verification, and per-IP pairing limits.
+   AUTH/pairing review and device tests. Per-user control authorization and
+   protection for a leaked valid token remain open (with loopback peers sharing
+   `127.0.0.1`, the per-peer limit is effectively host-wide). (The 2026-12-20
+   heartbeat/reconnect pass closed live heartbeat enablement, idle maintenance
+   polling, automatic `SESSION_RESET` reconnect with session/bootstrap
+   preservation, honest in-flight failure semantics, and Android transport reset
+   resumption in loopback tests. The 2026-12-20 secret-hygiene pass closed
+   HKDF/zeroization for `KeyHierarchy`/`Vault`,
+   `AuthKey`/`ClientAuth`/`ServerAuth`, `DeviceIdentity`, `PairingRequest`,
+   read-data redaction, key-match verification, and per-IP pairing limits. The
+   2026-12-20 control-server pass closed server-side loopback-bind rejection,
+   bounded concurrent connections/handler threads with busy rejection, and
+   bounded per-peer/global invalid-token rate limits.)
 5. Wire format v2 encryption into Android JNI/server/app with Keystore-wrapped
    volume keys, compile the updated Kotlin UI with Gradle, and test on devices.
 6. Run Android device/emulator tests, real two-machine tests, fault injection,

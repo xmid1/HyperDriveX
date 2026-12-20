@@ -599,6 +599,17 @@ Verified on this Windows host (2026-12-19):
 > `NotConnected` (15-case mapping table). iSCSI-specific results below are
 > otherwise unchanged; smokes were not repeated on this rebuild, and real
 > mid-mount reconnect remains unverified.
+>
+> Later 2026-12-20 control-server hardening pass: workspace total **338 tests**
+> (`windows/service` 36: unit 19 incl. 5 control-server tests, `iscsi` 5, runtime
+> 11, legacy 1; unit tests now cover loopback-only bind validation and limiter
+> windows/pruning, runtime tests cover non-loopback rejection, 2-connection
+> saturation/recovery, and invalid-token limiting/recovery), service binary
+> 2,895,872 bytes (SHA-256
+> `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`),
+> desktop unchanged at 7,499,776 bytes. iSCSI-specific results below are
+> unchanged; smokes were not repeated on this rebuild, and real mid-mount
+> reconnect/per-user control authorization remain unverified/open.
 
 - `cargo fmt --all -- --check`: clean (rerun after the last code edit; docs-only
   changes after that do not affect Rust formatting).

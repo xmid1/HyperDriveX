@@ -31,7 +31,7 @@ use hyperdrive_cache::{Cache, CacheError};
 use hyperdrive_encryption::{KeyHierarchyError, Vault};
 
 pub use config::{ServiceConfig, ServicePaths};
-pub use control_server::ControlServer;
+pub use control_server::{ControlServer, ControlServerConfig};
 pub use error::ServiceError;
 pub use iscsi::ServiceIscsiBackend;
 pub use runtime::Runtime;

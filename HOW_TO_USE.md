@@ -5,7 +5,7 @@
 
 > **اقرأ هذا أولاً — حالة التحقق بصدق:**
 >
-> - **مُتحقَّق منه محلياً على جهاز تطوير Windows (2026-12-20):** `cargo fmt --all -- --check`، `cargo clippy --workspace --all-targets -- -D warnings`، `cargo test --workspace` (**330 اختباراً ناجحاً، 0 فاشل**؛ منها 72 لـ`hdp` و16 لـ`secure-transport` و20 لـ`encryption` و7 لـ`control-api` و5 لـ`windows/connection` و28 لـ`windows/service`)، `cargo build --workspace --release` (ثنائيات محلية غير موقّعة وغير منشورة)، مع اختبارات دخان لوضع `--console` مع وبدون iSCSI وlaunch لسطح المكتب نُفّذت على بناء خدمة أقدم (2,840,576 بايت) ولم تُعَد على بناء 2026-12-20؛ بناء الخدمة الجديد `hyperdrive-service.exe` = 2,874,880 بايت (SHA-256 `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`) و`hyperdrive-desktop.exe` = 7,499,776 بايت (SHA-256 `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`). نبضات HDP وإعادة الاتصال الكسول عبر `SESSION_RESET` مع الحفاظ على الجلسة وإعادة bootstrap مُطبَّقة ومُختبرة محلياً على loopback فقط. التفاصيل في [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
+> - **مُتحقَّق منه محلياً على جهاز تطوير Windows (2026-12-20):** `cargo fmt --all -- --check`، `cargo clippy --workspace --all-targets -- -D warnings`، `cargo test --workspace` (**338 اختباراً ناجحاً، 0 فاشل**؛ منها 72 لـ`hdp` و16 لـ`secure-transport` و20 لـ`encryption` و7 لـ`control-api` و5 لـ`windows/connection` و**36 لـ`windows/service`**)، `cargo build --workspace --release` (ثنائيات محلية غير موقّعة وغير منشورة)، مع اختبارات دخان لوضع `--console` مع وبدون iSCSI وlaunch لسطح المكتب نُفّذت على بناء خدمة أقدم (2,840,576 بايت) ولم تُعَد على بناء 2026-12-20؛ بناء الخدمة الأخير `hyperdrive-service.exe` = 2,895,872 بايت (SHA-256 `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`) و`hyperdrive-desktop.exe` = 7,499,776 بايت (SHA-256 `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`، دون تغيير من بناء heartbeat/reconnect). أُضيفت تقوية `ControlServer`: رفض ربط non-loopback داخلياً قبل bind، حدّ 16 اتصالاً متزامناً (رد busy وإغلاق عند التشبع)، وحدّ محاولات توكن خاطئة (5 لكل IP/32 عام لكل 60 ثانية، 64 IP متتبع) مع قبول التوكن الصحيح دائماً. نبضات HDP وإعادة الاتصال الكسول عبر `SESSION_RESET` مع الحفاظ على الجلسة وإعادة bootstrap مُطبَّقة ومُختبرة محلياً على loopback فقط. التفاصيل في [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
 > - **تجربة ميدانية أرسلها المستخدم (غير مُعاد إنتاجها على جهاز التطوير):** وصل `service.log` وتشخيصات Desktop من تشغيل `--console` للخدمة (v0.1.0، مجلد البيانات `C:\Users\kabah\AppData\Local\HyperDriveX-Dev`). السجل والتشخيصات يُظهران: اقتران الهاتف `xmidleg` عبر ADB forward إلى `127.0.0.1:41443`، ثم اتصال `ACTIVE` بجلسة `12287393318736183931` بحجم **1 GiB** (`262144` بلوك × `4096` بايت)، هدف iSCSI يعمل على `127.0.0.1:3260` باسم `iqn.2026-01.local.hyperdrive:disk0`، و`active_connections=1`، `active_sessions=1`، `logins=3`، `logouts=2`، `commands=57110`، `scsi_commands=41326`، `reads=27721`، `writes=13222`، `flushes=2`، `unmaps=0`، `bytes_read=1472245760`، `bytes_written=1466130432`، `rejected_logins=0`، `protocol_errors=0`. أفاد المستخدم ببناء APK عبر GitHub Codespaces، وتهيئة القرص GPT/NTFS في Disk Management، وتثبيت Counter-Strike 1.6 على القرص وتشغيله. تحذيرا `control authentication rejected` في البداية (12:09 UTC) كانا من control API قبل نجاح اتصال Desktop، وليسا من iSCSI (`rejected_logins=0`). `allocated_blocks=0` في التشخيصات هو **لقطة وقت الاتصال** من bootstrap الهاتف وليست تخصيصاً حياً. `vault.exists=false` و`gaming_mode=false` و`driver_bridge_configured=false` (هذه المسارات لم تُستخدم في التجربة).
 > - **ما زال غير مُتحقَّق منه / ناقص الأدلة (أرسل نواتج القسم 10):**
 >   - نواتج `iscsicli SessionList` وDisk Management و`Get-Disk` و`Get-Volume`، واختبار النسخ/البصمة، و`Write-VolumeCache` الخام.
@@ -55,7 +55,7 @@
 | `docs/INSTALLATION_GUIDE.md` | بناء وتثبيت الخدمة والدرايفر |
 | `docs/SECURITY_MODEL.md` | نموذج التهديد والحدود الأمنية |
 | `docs/KNOWN_LIMITATIONS.md` | القيود المعروفة |
-| `docs/TEST_RESULTS.md` | نتائج الاختبارات الحالية (330 اختباراً) |
+| `docs/TEST_RESULTS.md` | نتائج الاختبارات الحالية (338 اختباراً) |
 | `android/README.md` | تفاصيل تطبيق الأندرويد وبناءه |
 | `install.ps1` + `installer/*.ps1` | مثبّتات Windows (تحتاج PowerShell بصلاحيات Admin) |
 
@@ -252,7 +252,7 @@ cargo build --release -p hyperdrive-service -p hyperdrive-desktop
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test --workspace
   ```
-  النتيجة المتوقعة على هذا الكود: **330 passed، 0 failed**.
+  النتيجة المتوقعة على هذا الكود: **338 passed، 0 failed**.
 - النواتج:
   ```text
   target\release\hyperdrive-service.exe
@@ -829,7 +829,7 @@ cd D:\HyperDriveX
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-# المتوقع: 330 passed, 0 failed, 0 ignored
+# المتوقع: 338 passed, 0 failed, 0 ignored
 
 # مجموعات iSCSI المركزة
 cargo test -p hyperdrive-iscsi

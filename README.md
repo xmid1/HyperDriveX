@@ -23,7 +23,9 @@ a Windows computer as the virtual disk host.
 >   `hyperdrive-service.exe` binary: SCM host + `--console` mode, current-user
 >   DPAPI-protected identity, paired-server registry, pinned TLS 1.3 HDP
 >   connection with heartbeat maintenance and lazy `SESSION_RESET` reconnect,
->   authenticated loopback control API, encrypted format-v2 local
+>   authenticated loopback control API (server-side loopback bind check,
+>   bounded concurrent connections, invalid-token rate limits), encrypted
+>   format-v2 local
 >   vault (Argon2id password or DPAPI-wrapped random key), an optional
 >   driver-bridge loop with live diagnostics, a persisted **Gaming Mode**
 >   setting (a low-latency driver-bridge polling hint; no FPS or anti-cheat
@@ -170,24 +172,25 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-Results on 2026-12-20 (latest: heartbeat/reconnect pass; earlier HDP/iSCSI/HKDF results remain):
+Results on 2026-12-20 (latest: control-server hardening pass; earlier heartbeat/reconnect, HDP/iSCSI/HKDF results remain):
 
 - `cargo fmt --all -- --check`: PASS.
 - `cargo clippy --workspace --all-targets -- -D warnings`: PASS.
-- `cargo test --workspace`: **330 passed, 0 failed, 0 ignored** (all Rust tests
+- `cargo test --workspace`: **338 passed, 0 failed, 0 ignored** (all Rust tests
   in the workspace: HDP 72; shared crates 33; Android Rust crates 53; Windows
-  crates 172 including `windows/iscsi` 61, `windows/service` 28,
+  crates 180 including `windows/iscsi` 61, `windows/service` 36,
   `windows/connection` 5, `windows/encryption` 20, `windows/desktop` 11,
   `control-api` 7, `secure-transport` 16).
 - `cargo build --workspace --release`: PASS; release binaries
-  `target/release/hyperdrive-service.exe` (2,874,880 bytes, SHA-256
-  `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`) and
+  `target/release/hyperdrive-service.exe` (2,895,872 bytes, SHA-256
+  `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE`) and
   `target/release/hyperdrive-desktop.exe` (7,499,776 bytes, SHA-256
-  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`). The
-  iSCSI-pass console/iSCSI smokes below were run on the earlier 2,840,576-byte
-  service build; the HDP-hardening, secret-hygiene/HKDF, and heartbeat/reconnect
-  rebuilds were verified by fmt/clippy/tests/release build and the smokes were
-  not repeated.
+  `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; unchanged
+  from the heartbeat/reconnect build). The iSCSI-pass console/iSCSI smokes
+  below were run on the earlier 2,840,576-byte service build; the
+  HDP-hardening, secret-hygiene/HKDF, heartbeat/reconnect, and control-server
+  hardening rebuilds were verified by fmt/clippy/tests/release build and the
+  smokes were not repeated.
 - Service console smoke with iSCSI enabled
   (`--console --data-dir <temp> --bind-addr 127.0.0.1:0 --iscsi --iscsi-bind
   127.0.0.1:0 --run-seconds 2`): exited 0, printed `iSCSI target listening on
@@ -374,8 +377,10 @@ scripts/                 Environment check, test, vector helpers
    the app with Keystore-wrapped volume keys, compile/test the updated Kotlin
    UI, and test real-device pairing/power-cut behavior.
 4. Close the remaining audit items in `docs/AUDIT_AND_ROADMAP.md`
-   (control-server connection/rate limits, JNI panic safety/lifecycle, Android
-   single-threaded transport, Android v2 wiring, remaining pairing-limiter/
-   zeroization residuals) and commission an independent security review of
-   AUTH/pairing and secret handling. Heartbeat/reconnect is implemented and
-   loopback-tested; real field disconnect recovery remains unverified.
+   (JNI panic safety/lifecycle, Android single-threaded transport, Android v2
+   wiring, per-user control authorization/leaked-valid-token protection,
+   remaining pairing-limiter/zeroization residuals) and commission an
+   independent security review of AUTH/pairing and secret handling.
+   Heartbeat/reconnect and control-server loopback/connection/bad-token limits
+   are implemented and loopback-tested; real field disconnect recovery and
+   multi-user control authorization remain unverified/open.

@@ -8,7 +8,7 @@ installed and launched from the disk; kernel driver, SCM service install,
 elevated installer, Android device runtime reproduction here,
 Wi-Fi/USB-tethering sessions, TRIM/UNMAP, real mid-mount reconnect, raw Disk
 Management/NTFS output, and performance remain unverified.**
-Implemented and tested in the Rust workspace (330 tests on this
+Implemented and tested in the Rust workspace (338 tests on this
 Windows host): HDP v1 wire codec and sans-I/O session engines (bounded pinned
 duplicate cache, `BlockWrite + BUSY` retry, handshake `ERROR`/request-ID checks,
 AUTH feature/replay validation, negotiated `max_payload` on reassembled
@@ -29,7 +29,8 @@ IOCTL ABI
 types (0.3.0 capabilities), the zero-dependency loopback **iSCSI target**
 (`windows/iscsi`) with its service backend/CLI/lifecycle, and Windows service
 runtime/control server/vault/driver bridge with a persisted Gaming Mode
-idle-polling hint. Also written: the `HyperDriveVmd`
+idle-polling hint; the control server enforces loopback-only binds, bounded
+concurrent connections, and invalid-token rate limits. Also written: the `HyperDriveVmd`
 0.3.0 64-slot multi-queue Storport miniport C source, INF, WDK project files,
 installer scripts, the redesigned `eframe`/`egui` desktop app (seven-section
 sidebar incl. iSCSI Target, 11 unit tests), and updated Android Compose UI
@@ -167,7 +168,7 @@ not implemented yet.
 | Control API | Newline-delimited JSON over loopback TCP, bearer token handshake, redacted `Debug` | Tested (7 tests); client rejects non-loopback endpoints before dialing; includes `set_gaming_mode`, `set_iscsi`, and `StatusReport` bridge/Gaming Mode/iSCSI fields (`IscsiStatus`, `IscsiMetrics`); `RemoteReadResult`/`VaultReadResult` redact `data` in `Debug` |
 | Loopback iSCSI target | Zero-dependency in-house RFC 7143 subset target (PDU/CRC32C, Login, FFP, Text/SendTargets, NOP, TMF, Logout, Reject, R2T/Data-Out writes, deferred commands, SCSI command set, unit attentions, metrics) + `ServiceIscsiBackend` | Locally implemented/tested against in-house loopback initiators (61 crate tests + 5 service integration tests); a 2026-12-19 user field run supplies `service.log` + diagnostics showing real Windows Initiator login/logout cycles, one active 1 GiB session, 41,326 SCSI commands, and zero protocol errors over ADB forwarding, and reports GPT/NTFS + CS 1.6; raw Disk Management/NTFS output, TRIM (`unmaps=0`), reconnect, Wi-Fi/tethering, SCM install, and performance unverified |
 | Windows IOCTL ABI | Envelope, request/completion headers, device config/state, version info, validation, IOCTL code `0x0004D038` | Rust mirror tested (8 tests); C header layout matches asserted sizes; driver 0.3.0 capabilities (`HDX_CAP_MULTI_QUEUE`, max in-flight 64) |
-| Windows service runtime | SCM host + `--console`, identity, pairing, paired registry, remote I/O with heartbeat maintenance/lazy reconnect, local encrypted vault, logs, driver bridge loop, Gaming Mode, loopback iSCSI target lifecycle + backend + `--iscsi`/`--iscsi-bind` | Implemented/tested (28 tests: 14 unit, 5 `iscsi`, 8 runtime, 1 legacy) + console/bridge/iSCSI smokes; runtime test cuts a loopback proxy, verifies suspension, and reconnects with `SESSION_RESET` preserving session ID (including driver-packet path); user field run used console mode, 127.0.0.1:47610 control API, ADB-forwarded phone, iSCSI active; SCM/LocalSystem install and reproduction of real Initiator/NTFS/reconnect here unverified |
+| Windows service runtime | SCM host + `--console`, identity, pairing, paired registry, remote I/O with heartbeat maintenance/lazy reconnect, local encrypted vault, logs, driver bridge loop, Gaming Mode, loopback iSCSI target lifecycle + backend + `--iscsi`/`--iscsi-bind`, and hardened `ControlServer` | Implemented/tested (36 tests: 19 unit incl. 5 control-server, 5 `iscsi`, 11 runtime, 1 legacy) + console/bridge/iSCSI smokes; control server rejects non-loopback binds, caps connections/threads (default 16), and rate-limits invalid tokens per peer/global (5/32 per 60 s, 64 tracked peers); runtime test cuts a loopback proxy, verifies suspension, and reconnects with `SESSION_RESET` preserving session ID (including driver-packet path); user field run used console mode, 127.0.0.1:47610 control API, ADB-forwarded phone, iSCSI active; SCM/LocalSystem install and reproduction of real Initiator/NTFS/reconnect here unverified |
 | Windows desktop app | `eframe`/`egui` 0.38 UI: sidebar with Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming Mode, iSCSI Target, Logs; light/dark palette, confirmation dialogs, zeroized secrets, copyable elevated iSCSI commands | Built + 11 unit tests + launch smoke; no automated UI integration tests |
 | Storport virtual miniport | Expose a real block device to Windows | Source/INF/project/scripts written (0.3.0, 64-slot FIFO, queue depth 64); **UNVERIFIED** (stub-header compile + 327-check host state-machine harness only) |
 | Installer | Service, desktop, optional driver install/uninstall | Scripts written; parser + non-admin guard checked; elevated run unverified |
@@ -348,8 +349,17 @@ flushes/unmaps, logins/logouts, rejected logins, protocol errors, and the last
 error/timestamp (all zero while stopped). Line sizes are bounded;
 `ControlClient` filters resolved addresses to loopback only before dialing.
 `RemoteReadResult`/`VaultReadResult` `Debug` output redacts `data` as
-`"<redacted>"`. The server does not yet bound connection threads or rate-limit
-bad tokens.
+`"<redacted>"`. The server (`ControlServer::start`/`start_with_config`)
+rejects non-loopback bind addresses before binding, bounds concurrent
+connections/threads (default 16; `ControlServerConfig` overrides via
+`start_with_config`, with saturated clients receiving `AuthResponse { ok:
+false, error: "control server busy: too many concurrent connections" }` and
+closing), and rate-limits invalid tokens per peer IP and globally in a
+60-second fixed window (defaults 5 per peer and 32 global, at most 64 tracked
+peer buckets). Valid tokens are always accepted first and do not reset or
+extend failure windows; malformed auth JSON is not counted. All loopback peers
+appear as `127.0.0.1`, so the per-peer budget is effectively host-wide; there
+is no per-user authorization, and a valid token holder bypasses the limiter.
 
 ## 6. Android USB reality and transport decision
 
@@ -470,7 +480,9 @@ At rest, two consumers exist:
   stores. Volume-key wrapping with Android Keystore is not implemented.
 
 The control API is loopback-only with a bearer token; the desktop and service
-run on the same machine. The driver control channel relies on the kernel-
+run on the same machine. The server validates the bind address, caps
+connections, and rate-limits invalid tokens, but there is still no per-user
+authorization and a leaked valid token always authenticates. The driver control channel relies on the kernel-
 provided device ACL and IOCTL validation; a custom restrictive security
 descriptor has not been added or tested. HDP CRC32C is corruption detection only.
 
@@ -555,7 +567,7 @@ tests/            Reserved for integration/fault-injection/benchmarks (none yet)
 | 1 | Architecture, repo, HDP v1 spec, codec tests | Implemented and tested |
 | 2 | Session/auth/retry state machine, cross-language HDP tests | Session layer implemented/tested incl. bounded pinned dedup + `BlockWrite + BUSY` retry fixes (audit #2/#3), handshake `ERROR`/AUTH/PARTIAL hardening, and zeroizing non-`Copy` AUTH key types (`hdp` 72 tests); JVM vectors/fuzz smoke run earlier on Linux; independent AUTH review pending |
 | 3 | Android block storage engine + app | v1/v2 hardened core (39 tests), adapter, server host, JNI, TLS transport/pairing implemented and loopback/host tested; latest Kotlin UI uncompiled here; user reports debug APK built in GitHub Codespaces and run on a physical phone (field log shows pairing + active HDP connection; raw Gradle log not supplied); device power-cut, v2 JNI wiring pending |
-| 4 | Windows client, translator, service, desktop | Translator, connection, service runtime (Gaming Mode/bridge telemetry, loopback iSCSI target + backend), control API (`set_iscsi`), hardened v2 vault, driver bridge, redesigned desktop (seven sections incl. iSCSI Target, 11 unit tests), and binaries built/tested on Windows; user-reported field run shows real Windows iSCSI Initiator login/logout + SCSI I/O over ADB forwarding and reports GPT/NTFS + CS 1.6 (not reproduced here). SCM install, real driver bridge exchange, raw Disk Management/NTFS output, TRIM, reconnect, Wi-Fi/tethering, and reproduction remain pending |
+| 4 | Windows client, translator, service, desktop | Translator, connection, service runtime (Gaming Mode/bridge telemetry, loopback iSCSI target + backend, hardened control server), control API (`set_iscsi`), hardened v2 vault, driver bridge, redesigned desktop (seven sections incl. iSCSI Target, 11 unit tests), and binaries built/tested on Windows; user-reported field run shows real Windows iSCSI Initiator login/logout + SCSI I/O over ADB forwarding and reports GPT/NTFS + CS 1.6 (not reproduced here). SCM install, real driver bridge exchange, raw Disk Management/NTFS output, TRIM, reconnect, Wi-Fi/tethering, and reproduction remain pending |
 | 5 | Adaptive transports and failover | Sans-I/O control core tested; single pinned TLS/TCP path in use; discovery/multi-bearer/failover integration pending |
 | 6 | Windows driver in isolated VM | 0.3.0 64-slot multi-queue source, ABI, INF, project, scripts, VM plan written; stub compile + 327-check host harness; real WDK build, signing, install, and VM tests unverified |
 | 7 | Driver/user-mode integration | ABI v1, pure bridge executor, IOCTL transport with buffer reuse/telemetry/Gaming Mode idle hint, malformed salvage, and miniport 64-slot service IRP handler written; host harness + missing-device smoke only; real driver exchange unverified |

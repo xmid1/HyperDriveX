@@ -2,7 +2,7 @@
 
 Shared, platform-neutral building blocks used by the Android and Windows
 components. All four crates are implemented and covered by tests in the
-workspace (330 Rust tests total on the Windows host).
+workspace (338 Rust tests total on the Windows host).
 
 | Crate | Purpose | Tests |
 | --- | --- | --- |
@@ -10,6 +10,10 @@ workspace (330 Rust tests total on the Windows host).
 | `hdp-io/` (`hyperdrive-hdp-io`) | Bounded blocking HDP frame reader/writer with timeout-preserving incremental decode | 2 integration tests |
 | `control-api/` (`hyperdrive-control-api`) | Loopback-token-authenticated, newline-delimited JSON control protocol shared by service and desktop app; client rejects non-loopback endpoints before connecting; redacted `Debug` (read-result `data` printed as `"<redacted>"`); bounded line sizes; `set_gaming_mode`, `set_iscsi` command, and `IscsiStatus`/`IscsiMetrics` status types (default-compatible serde) | 7 unit tests |
 | `windows-abi/` (`hyperdrive-windows-abi`) | Versioned IOCTL envelope, driver request/completion headers (64 bytes), device config (112 bytes) and state (64 bytes), version info, IOCTL code `0x0004D038`, request validation with 64-bit range overflow checks on READ/WRITE/UNMAP, response framing | 8 unit tests |
+
+The control protocol/client stay platform-neutral; server-side loopback-bind
+validation, connection caps, and invalid-token rate limits are enforced by
+`windows/service` (`ControlServerConfig`).
 
 Protocol golden vectors live in `../protocol/test_vectors/`; the HDP wire
 crate lives in `../protocol/hdp`.

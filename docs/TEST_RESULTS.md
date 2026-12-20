@@ -4,12 +4,13 @@ Date: 2026-12-20
 
 Status: **Windows host Rust workspace, release binaries, driver stub/harness
 checks, service/desktop smoke tests, and in-house loopback iSCSI tests pass.
-The latest local pass (2026-12-20: HDP heartbeat maintenance and automatic
-`SESSION_RESET` reconnect across the Windows connection/service runtime and
-Android transport) passes fmt/clippy/**330 tests** and rebuilds both release
-binaries (`hyperdrive-service.exe` 2,874,880 bytes); the console/iSCSI/desktop
-smokes were last run on an earlier 2,840,576-byte service build and were not
-repeated on this rebuild. A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
+The latest local pass (2026-12-20: control-server loopback/connection/rate-limit
+hardening across `windows/service` and its runtime integration tests) passes
+fmt/clippy/**338 tests** and rebuilds the release service binary
+(`hyperdrive-service.exe` 2,895,872 bytes); `hyperdrive-desktop.exe` is
+unchanged from the 2026-12-20 heartbeat/reconnect build. The
+console/iSCSI/desktop smokes were last run on an earlier 2,840,576-byte service
+build and were not repeated on this rebuild. A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
 supplies `service.log` + diagnostics showing real Windows iSCSI Initiator
 login/logout cycles, an active 1 GiB session, 41,326 SCSI commands, and zero
 protocol errors; the user reports Disk Management/GPT/NTFS and running
@@ -48,24 +49,27 @@ cargo build --workspace --release
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS (exit 0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) |
-| `cargo test --workspace` | PASS — **330 passed, 0 failed, 0 ignored** across 31 test binaries with tests (43 harness invocations including empty unit targets) and 18 doc-test suites (0 doc tests) |
+| `cargo test --workspace` | PASS — **338 passed, 0 failed, 0 ignored** across 31 test binaries with tests (43 harness invocations including empty unit targets) and 18 doc-test suites (0 doc tests) |
 | `cargo build --workspace --release` | PASS (exit 0) |
 
-Logs from the run are kept in the session temp directory as
-`cargo-test-workspace.log` and `cargo-build-release.log` (plus the current
-`test.log`, `clippy.log`, and `release-build.log`).
+The latest full workspace test log is kept at
+`$env:TEMP\opencode\test-workspace.log` (66,306 bytes); earlier logs remain in
+the session temp directory.
 
-Release artifacts (`target/release/`, 2026-12-20 14:48 local for the service
-heartbeat/reconnect build; desktop unchanged at 14:00 and not rebuilt by the
-final `cargo build`, verified present with its prior hash):
+Release artifacts (`target/release/`, 2026-12-20 local for the control-server
+hardening build; the service was rebuilt at 14:59:17 and `hyperdrive-desktop.exe`
+is unchanged at 14:00:36 from the heartbeat/reconnect build, verified present
+with its prior hash):
 
 | Binary | Size (bytes) | SHA-256 |
 | --- | ---: | --- |
-| `hyperdrive-service.exe` | 2,874,880 | `51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16` |
+| `hyperdrive-service.exe` | 2,895,872 | `CBE8DB54F427DB6FA5980306F0B3FCE9D9CBEE560591B18ADFB8BEAB57E3C2FE` |
 | `hyperdrive-desktop.exe` | 7,499,776 | `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130` |
 
-Earlier local builds (now superseded): the secret-hygiene/HKDF pass produced
-`hyperdrive-service.exe` 2,847,232 bytes
+Earlier local builds (now superseded): the heartbeat/reconnect pass produced
+`hyperdrive-service.exe` 2,874,880 bytes
+(`51ED04AC5B94F7852E14989176209DF7575C91207DDBD9F6A03B5CE5E0071F16`);
+the secret-hygiene/HKDF pass produced `hyperdrive-service.exe` 2,847,232 bytes
 (`07CAE38550BF50DC43CC71EB77A606B0854B541732D2560E91AEDAA5C747AA03`);
 HDP-hardening `hyperdrive-service.exe`
 2,845,184 bytes (`80131AF913884F137AC6D47AE9D75CFE89056D482167E4CB8940F313043C8B20`)
@@ -74,9 +78,9 @@ and `hyperdrive-desktop.exe` 7,499,776 bytes
 
 These local binaries are unsigned and have not been published; the assets on
 release `v0.1.0-test.1` (id `489124813`, prerelease, tag `e5734c9`) predate
-both the HDP hardening commit `a91d67f` and this pass.
+the later hardening passes.
 
-## 3. Rust test breakdown (330 passed)
+## 3. Rust test breakdown (338 passed)
 
 | Crate | Test target(s) | Tests |
 | --- | --- | ---: |
@@ -93,13 +97,13 @@ both the HDP hardening commit `a91d67f` and this pass.
 | `windows/dpapi` | unit (Windows) | 2 |
 | `windows/encryption` | unit 4, `encryption` 12, `migration` 4 | 20 |
 | `windows/iscsi` | unit 45, `loopback` 16 | 61 |
-| `windows/service` | unit 14 (incl. 4 `ServiceIscsiBackend`), `iscsi` 5, `runtime` 8, `service` 1 | 28 |
+| `windows/service` | unit 19 (incl. 4 `ServiceIscsiBackend` + 5 control-server), `iscsi` 5, `runtime` 11, `service` 1 | 36 |
 | `windows/desktop` | unit | 11 |
 | `shared/control-api` | unit | 7 |
 | `shared/secure-transport` | `transport` | 16 |
 | `shared/hdp-io` | `io` | 2 |
 | `shared/windows-abi` | unit | 8 |
-| **Total** | | **330** |
+| **Total** | | **338** |
 
 ### 3.1 Coverage added in the 2026-12-19 loopback iSCSI pass
 
@@ -272,6 +276,44 @@ were intentionally left unchanged; all previous tests still pass.
   session open, not repeated on `SESSION_RESET` (reconnect relies on the pinned
   mutual TLS 1.3 transport).
 
+### 3.6 Coverage added in the 2026-12-20 control-server hardening pass
+
+- **`windows/service` unit (19 tests; net +5):**
+  `validate_bind_addr_accepts_only_loopback` checks IPv4/IPv6 loopback
+  acceptance and rejects unspecified, private, and documentation addresses
+  with `ServiceError::Config`; `config_validation_rejects_zero_limits` verifies
+  zero connection, per-peer, global, window, or tracked-peer settings fail
+  before bind; `peer_failures_are_rate_limited_and_recover_after_window`,
+  `global_failure_limit_is_shared_across_peers_and_recovers`, and
+  `tracked_peers_are_bounded_and_expired_entries_pruned` exercise the
+  fixed-window limiter, window reset, global budget, pruning/oldest eviction,
+  and the 64-peer tracking bound.
+- **`windows/service` `tests/runtime.rs` (11 tests; net +3):**
+  `control_server_rejects_non_loopback_bind_address` checks the public
+  `ControlServer::start` path returns `ServiceError::Config` before binding;
+  `control_server_bounds_concurrent_connections_and_recovers` saturates a
+  two-connection cap, verifies the third client gets an authentication
+  rejection containing `too many concurrent connections`, then confirms a slot
+  is released after an idle client drops;
+  `control_server_rate_limits_invalid_tokens_and_recovers` verifies three
+  invalid tokens are counted, the next gets `too many failed authentication
+  attempts`, a valid token is still accepted without resetting the window, and
+  the invalid-token budget resets after the configured window.
+- **Behavior and limits:** `ControlServerConfig` defaults to 16 concurrent
+  connections, 5 invalid-token failures per peer IP and 32 globally per
+  60-second fixed window, and 64 tracked peer buckets. Non-loopback binds are
+  rejected inside `start_with_config` (which `start` delegates to) before any
+  bind or thread spawn; saturated connections get an `AuthResponse` with
+  `ok: false` and a 100 ms write timeout then close; a `ConnectionPermit` is
+  moved into each handler closure so capacity is released on every exit path,
+  including spawn failure. Valid tokens are checked first and always accepted
+  without touching failure windows; malformed auth JSON is not counted; peer
+  failures use a per-address bucket plus a global bucket and neither extends
+  the window when already limited. Remaining gaps: all loopback clients appear
+  as `127.0.0.1` (so the per-peer budget is effectively host-wide), there is no
+  per-user authorization, a valid token bypasses the limiter, and limiter state
+  is in-memory only.
+
 ## 4. Smoke tests and script checks on this host
 
 | Check | Result |
@@ -290,8 +332,9 @@ After the smokes, temporary data directories were removed, no `hyperdrive*`
 process remained running, and `dev-data/` was not touched. The service/desktop
 smoke rows above used the earlier 2,840,576-byte service build; the HDP
 hardening rebuild (2,845,184 bytes), the secret-hygiene/HKDF/
-secure-transport rebuild (2,847,232 bytes, 2026-12-20), and the current
-heartbeat/reconnect rebuild (2,874,880 bytes, 2026-12-20) passed
+secure-transport rebuild (2,847,232 bytes, 2026-12-20), the
+heartbeat/reconnect rebuild (2,874,880 bytes, 2026-12-20), and the
+control-server hardening rebuild (2,895,872 bytes, 2026-12-20) passed
 fmt/clippy/workspace tests and `cargo build --release`, but the
 console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
 
@@ -348,6 +391,12 @@ console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
   tests use a local loopback HDP server rather than a phone. Earlier Android
   Gradle/JVM checks and debug APK builds were performed in an earlier Linux
   environment; see section 6.
+- **Control-server hardening is locally loopback-tested only.** The busy
+  rejection, permit release, and invalid-token window recovery tests use
+  local TCP clients. They do not prove real desktop/multi-user behavior,
+  per-user authorization, protection for a leaked valid token, or behavior
+  across service restarts (the limiter is in-memory); all loopback peers share
+  `127.0.0.1` for the per-peer limit.
 - **No persistent at-rest correctness test on a device.** The v2 format tests
   simulate corruption/torn writes in the Rust test suite; there is no Android
   power-cut or filesystem test.

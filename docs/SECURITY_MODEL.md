@@ -12,7 +12,9 @@ monotonic nonce allocator and authenticated superblocks; RFC 5869 HKDF-SHA256
 epoch key derivation and zeroizing key helpers in `windows/encryption`;
 identity import key-match validation, zeroizing identity bundles, private
 pairing fields with redacted `Debug`, and per-IP/global pairing failure
-limits; loopback-only token-authenticated control API with redacted `Debug`;
+limits; loopback-only token-authenticated control API with redacted `Debug`,
+in-server loopback bind validation, bounded concurrent connections, and
+per-peer/global invalid-token rate limits;
 versioned IOCTL ABI with validation; optional loopback-only,
 unauthenticated (`AuthMethod=None`) iSCSI target whose in-house loopback tests
 pass and which a user reports using with the real Windows iSCSI Initiator in a
@@ -22,8 +24,9 @@ not reproduced here). Not implemented or unverified:
 independent review of HDP AUTH/TLS pairing, protection against whole-file
 rollback to an older coherent snapshot, rekey/key rotation for format v2,
 non-exportable Keystore/CNG TLS keys, per-computer permissions and individual
-revocation, QR/SAS pairing, discovery, hardening of the driver device ACL and
-control-server resource limits, iSCSI authentication (no CHAP), and the kernel
+revocation, per-user control authorization or protection for a leaked valid
+control token, QR/SAS pairing, discovery, hardening of the driver device ACL,
+iSCSI authentication (no CHAP), and the kernel
 driver itself (written but never
 built against the real WDK or run). The HDP CRC fields are not security
 features; iSCSI CRC-32C digests are integrity checks, not authentication.
@@ -70,7 +73,7 @@ Date: 2026-12-20
 | Android device identity bundle | AES-256-GCM wrapped by Android Keystore key in app-private preferences; `to_bundle()` returns `Zeroizing<Vec<u8>>` and `from_der` verifies the private key matches the certificate | Key is not a non-exportable Keystore TLS key; untested on device; Keystore not always hardware-backed |
 | Android volume key | None | No Keystore-wrapped volume key or encryption UI |
 | Windows service identity | `identity.dpapi` protected with current-user DPAPI (no `CRYPTPROTECT_LOCAL_MACHINE`); identity bundle zeroized in memory and key-match validated on import | Under LocalSystem, DPAPI is machine/service-account bound; not yet verified in SCM install; not portable between accounts |
-| Windows control token | `control.token` (64 hex), compared in constant time; server validates loopback bind; client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. No per-user auth, rate limiting, or connection cap |
+| Windows control token | `control.token` (64 hex), compared in constant time; server rejects non-loopback binds inside `start_with_config`; caps concurrent connections (default 16) and rate-limits invalid tokens per peer/global (defaults 5 per 60 s and 32 global, up to 64 tracked peer buckets); client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. A valid token always bypasses the invalid-token limiter, loopback peers share `127.0.0.1` (so the per-peer budget is effectively host-wide), and there is no per-user authorization or protection for a leaked valid token |
 | Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`); `KeyHierarchy`/`Vault` helpers use RFC 5869 HKDF-SHA256 epoch derivation and implement `ZeroizeOnDrop` | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; helper epoch keys changed vs older SHA-256 builds and helpers are in-memory/legacy with no persisted derivation compatibility to preserve |
 | Paired records (Android/Wnd) | Android: in app-private preferences; Windows: `paired_servers.json` (fingerprints, endpoints, names, timestamps) | No integrity binding or per-computer permissions |
 | Session state | Memory only; random IDs; expiration on Android session engine; Windows heartbeats enabled (2 s / 10 s) and lazy reconnect resumes the same suspended session with `SESSION_RESET` + bootstrap | Reconnect relies on pinned mutual TLS 1.3 (AUTH is not repeated on reset); in-flight operation errors are not retried silently; reset rejection is terminal; loopback-tested only, not field/device verified |
@@ -361,16 +364,25 @@ Implemented in `windows/encryption` and `android/storage-engine`
   **Consequence:** the control API authenticates possession of a token that any
   local user can read. Any local user can issue control commands (including
   reading/writing an unlocked vault or using paired remote connections through
-  the service). There is no per-user authorization, connection cap, or bad-token
-  rate limit on the control server. Until the IPC is per-user authenticated or
-  the desktop is split per session, the control API must be treated as
-  same-machine-user-trusted, not multi-user safe.
+  the service). There is still no per-user authorization. The server now
+  rejects non-loopback bind addresses itself before binding, caps concurrent
+  connections/threads (default 16; saturated connections receive
+  `AuthResponse { ok: false, error: "control server busy: too many concurrent
+  connections" }` and close), and rate-limits invalid tokens per peer IP and
+  globally (defaults 5 per peer and 32 global per 60-second fixed window, at
+  most 64 tracked peer buckets; expired buckets are pruned and the oldest is
+  evicted at the bound). Valid tokens are checked first and always accepted
+  without resetting/extending failure windows; malformed auth JSON is not
+  counted. All local peers appear as `127.0.0.1`, so the per-peer limit is
+  effectively host-wide; a leaked valid token is not rate-limited; limiter
+  state is in-memory and resets on service restart. Until the IPC is per-user
+  authenticated or the desktop is split per session, the control API must be
+  treated as same-machine-user-trusted, not multi-user safe.
 - Known service audit gaps: `password: None, use_dpapi: false` falls back to
-  DPAPI instead of returning a validation error; `ControlServer::start` does
-  not itself re-check `is_loopback` (config validation does); the control server
-  still spawns unbounded connection threads and has no bad-token rate limit.
-  Heartbeat/reconnect is now implemented (lazy on next I/O/maintenance; single
-  in-flight; services still not field-tested for disconnect recovery).
+  DPAPI instead of returning a validation error; control-server protections are
+  loopback-tested only (no real multi-user/service-session test). Heartbeat/
+  reconnect is implemented (lazy on next I/O/maintenance; single in-flight;
+  services still not field-tested for disconnect recovery).
 - **Gaming Mode:** a runtime setting persisted in `config.json` and toggled via
   the token-authenticated `set_gaming_mode` control command (reported as
   `StatusReport.gaming_mode`). It has no effect on authentication, encryption,
@@ -523,8 +535,12 @@ Diagnostic bundles and scrubbing do not exist yet.
   short reads, duplicate completions, stale request IDs, timeout/cancel races,
   surprise removal, and power transitions — all pending a real WDK build in a
   disposable VM.
-- Control API tests for non-loopback rejection (done), plus connection limits,
-  token rate limiting, and per-user authorization (pending).
+- Control API tests: non-loopback rejection in both client (done) and
+  `ControlServer::start`/`start_with_config` (done), connection-cap saturation
+  and permit release (done), per-peer/global invalid-token limits with window
+  recovery and bounded peer tracking (done), and valid-token acceptance without
+  resetting failure windows (done); per-user authorization and protection
+  against a leaked valid token remain pending.
 - iSCSI target tests: in-house loopback tests cover login negotiation/errors,
   CRC32C header/data digests, Reject reasons, CmdSN window, R2T/Data-Out,
   deferred commands, SCSI command set, unit attentions, Text/NOP/TMF/Logout,
@@ -551,7 +567,9 @@ Diagnostic bundles and scrubbing do not exist yet.
    invalidate an offer; format-v2 nonce/verifier KDFs remain project-defined
    SHA-256; zeroization is best-effort.
 3. Control token readable by local Users by installer design; no per-user control
-   authorization; unbounded control threads / no rate limiting.
+   authorization; a leaked valid token bypasses the invalid-token limiter.
+   Connection caps, loopback bind enforcement, and bad-token rate limits are
+   implemented and loopback-tested only.
 4. Unverified driver and device ACL; unsigned binaries; no production signing.
 5. Android OEM storage/Keystore variability and foreground-service restrictions;
    v2 not integrated in the Android app; device runtime not reproduced here
