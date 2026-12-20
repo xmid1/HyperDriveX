@@ -1295,3 +1295,22 @@ Boot remains enabled. The operator had not yet reported snapshot completion
 or the hypervisor/platform type when this check was recorded. No Secure Boot
 change, test signing, catalog signing, driver installation, or Driver
 Verifier step has been performed; those steps wait for snapshot confirmation.
+
+### 10.7 Environment clarification: Azure-hosted VM, no snapshot (2026-12-20)
+
+The VM operator later clarified that the Windows 11 system is an Azure-hosted
+VM, not a locally controlled hypervisor VM, and stated that no snapshot was
+taken. The Azure resource group, VM security type (Trusted Launch or
+Standard), platform Secure Boot/vTPM settings, and any restore point or
+managed-disk snapshot were not supplied.
+
+The snapshot safety gate therefore remains unmet and no Secure Boot,
+test-signing, catalog-signing, installation, or Driver Verifier step has been
+executed. Azure manages Secure Boot through the VM security profile; Microsoft
+documents that enabling Trusted Launch on an existing Gen2 VM requires the VM
+to be deallocated and that rolling back Trusted Launch to the Standard security
+type is a one-way operation on the same VM
+(`https://learn.microsoft.com/en-us/azure/virtual-machines/trusted-launch-existing-vm`).
+Confirm Azure control-plane access, whether the VM is dedicated/disposable,
+its current security profile, and a restore-point/snapshot or rebuild path
+before changing firmware or boot security settings.
