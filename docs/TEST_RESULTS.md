@@ -4,20 +4,21 @@ Date: 2026-12-20
 
 Status: **Windows host Rust workspace, release binaries, driver stub/harness
 checks, service/desktop smoke tests, and in-house loopback iSCSI tests pass.
-The latest local pass (2026-12-20: format-v2 external rollback anchor APIs,
-whole-store rekey, creation/rekey cleanup, ordered write/sync fault-injection
-tests in `android/storage-engine`, and legacy-helper isolation in
-`windows/encryption`/`windows/service`) passes fmt/clippy/**364 tests** and
-rebuilds the release binaries: `hyperdrive-service.exe` 2,899,968 bytes
-(SHA-256 `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`),
+The latest local pass (2026-12-20: Android format-v2 JNI wiring —
+`nativeOpenServerEncrypted` and status exports — plus the Android app's
+Keystore-wrapped volume-key flow, legacy plaintext storage, and Kotlin/UI
+updates) passes fmt/clippy/**367 tests** and rebuilds the release binaries:
+`hyperdrive-service.exe` 2,899,968 bytes (SHA-256
+`9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`),
 `hyperdrive-desktop.exe` 7,499,776 bytes (SHA-256
 `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`), and the
-local host JNI cdylib `hyperdrive_android.dll` 2,188,288 bytes (SHA-256
-`79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`).
+local host JNI cdylib `hyperdrive_android.dll` 2,217,984 bytes (SHA-256
+`BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`).
 The console/iSCSI/desktop smokes were last run on an earlier 2,840,576-byte
 service build and were not repeated on this rebuild. No Android
-NDK `.so` or APK was rebuilt here, and the 34 JNI exports were not invoked
-through a real JVM or device. A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
+NDK `.so` or APK was rebuilt here, no Kotlin/Java code was compiled or run on
+this host, and the 38 JNI exports were not invoked through a real JVM or
+device. A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
 supplies `service.log` + diagnostics showing real Windows iSCSI Initiator
 login/logout cycles, an active 1 GiB session, 41,326 SCSI commands, and zero
 protocol errors; the user reports Disk Management/GPT/NTFS and running
@@ -56,15 +57,15 @@ cargo build --workspace --release
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS (exit 0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) |
-| `cargo test --workspace` | PASS — **364 passed, 0 failed, 0 ignored** across 43 test harness invocations (34 test binaries with tests + 9 empty unit/test targets) and 18 doc-test suites (0 doc tests) |
+| `cargo test --workspace` | PASS — **367 passed, 0 failed, 0 ignored** across 43 test harness invocations (34 test binaries with tests + 9 empty unit/test targets) and 18 doc-test suites (0 doc tests) |
 | `cargo build --workspace --release` | PASS (exit 0) |
 
 The latest full workspace test log is kept at
-`$env:TEMP\opencode\test-workspace.log` (71,514 bytes, 61 result lines);
+`$env:TEMP\opencode\test-workspace-sub5.log` (70,998 bytes, 61 result lines);
 earlier logs remain in the session temp directory.
 
-Release artifacts (`target/release/`, 2026-12-20 local for the format-v2
-anchor/rekey/legacy-isolation build):
+Release artifacts (`target/release/`, 2026-12-20 local for the Android
+format-v2 JNI wiring/volume-key-flow pass):
 
 | Binary | Size (bytes) | SHA-256 |
 | --- | ---: | --- |
@@ -72,12 +73,16 @@ anchor/rekey/legacy-isolation build):
 | `hyperdrive-desktop.exe` | 7,499,776 | `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130` |
 
 The local host build also produced `target/release/hyperdrive_android.dll`
-(2,188,288 bytes, SHA-256
-`79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`); this is a
+(2,217,984 bytes, SHA-256
+`BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`); this is a
 Windows cdylib artifact of `android/jni`, **not** an Android NDK `.so`, and no
-Android/Kotlin/JVM/device execution was performed here.
+Android/Kotlin/Java-compile/JVM/device execution was performed here.
 
-Earlier local builds (now superseded): the Android transport/JNI hardening pass
+Earlier local builds (now superseded): the format-v2 anchor/rekey/
+legacy-isolation pass produced local host cdylib `hyperdrive_android.dll`
+2,188,288 bytes
+(`79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`); the
+Android transport/JNI hardening pass
 produced `hyperdrive-service.exe` 2,895,872 bytes
 (`0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`) and local
 host cdylib `hyperdrive_android.dll` 2,185,216 bytes
@@ -97,12 +102,12 @@ These local binaries are unsigned and have not been published; the assets on
 release `v0.1.0-test.1` (id `489124813`, prerelease, tag `e5734c9`) predate
 the later hardening passes.
 
-## 3. Rust test breakdown (364 passed)
+## 3. Rust test breakdown (367 passed)
 
 | Crate | Test target(s) | Tests |
 | --- | --- | ---: |
 | `protocol/hdp` | unit 8, `malformed` 8, `protocol` 7, `session` 48, `vectors` 1 | 72 |
-| `android/jni` | unit 2, `host` 4 | 6 |
+| `android/jni` | unit 3, `host` 6 | 9 |
 | `android/storage-engine` | unit 13 (anchor 2, crypto 2, format 1, store 8), `service` 4, `store` 38 | 55 |
 | `android/transport` | unit 3, `transport` (loopback) 10 | 13 |
 | `android/server` | `host` | 5 |
@@ -120,7 +125,7 @@ the later hardening passes.
 | `shared/secure-transport` | `transport` | 16 |
 | `shared/hdp-io` | `io` | 2 |
 | `shared/windows-abi` | unit | 8 |
-| **Total** | | **364** |
+| **Total** | | **367** |
 
 ### 3.1 Coverage added in the 2026-12-19 loopback iSCSI pass
 
@@ -393,7 +398,10 @@ vault, and test counts are unchanged.)
   `#[allow(unsafe_code)]` only on the 34 JNI wrappers because rustc 1.97.1
   rejects `#[no_mangle]` under `forbid(unsafe_code)`. Residual gaps: JNI exports
   are not invoked through a real JVM/device, no NDK/APK rebuild here, and the
-  Android app still opens plaintext v1 stores.
+  Android app still opens plaintext v1 stores. (Later 2026-12-20 format-v2 JNI
+  wiring pass: exports grew to 38, new stores use encrypted v2 with a
+  Keystore-wrapped volume key, and legacy v1 stores still open unencrypted;
+  see section 3.9.)
 
 ### 3.8 Coverage added in the 2026-12-20 format-v2 anchor/rekey/fault-injection and legacy-isolation pass
 
@@ -458,6 +466,67 @@ vault, and test counts are unchanged.)
   hardware root of trust. Rekey/anchor temp-file cleanup and atomic rename were
   exercised on this Windows host only, not on Android devices/filesystems.
 
+### 3.9 Coverage added in the 2026-12-20 Android format-v2 JNI wiring and volume-key-flow pass
+
+- **`android/jni` (9 tests: unit 3, `host` 6; net +3):**
+  - Unit: `encrypted_open_rejects_bad_key_length_before_touching_path`
+    rejects empty, 31-byte, and 33-byte keys with
+    `NativeError::InvalidArgument("volume key must be 32 bytes")`, verifies the
+    exact error message contains no key bytes, and confirms the target path was
+    not created or touched.
+  - Host: `encrypted_host_roundtrip_queries_and_mode_errors` creates an
+    encrypted store with a 32-byte key, checks `is_encrypted()`,
+    `key_epoch() == 1`, and `format_version() == 2`, runs an FUA write, flush,
+    and reopen/read match, then checks a wrong key returns
+    `NativeError::Store(StoreError::WrongKey)`, a legacy open of the encrypted
+    store returns `StoreError::Encrypted`, an encrypted open of a legacy
+    store returns `StoreError::NotEncrypted`, and a legacy store reports
+    `is_encrypted() == false`, epoch `0`, format `1`.
+  - Host: `encrypted_create_refuses_existing_file_without_corrupting_store`
+    verifies create-on-existing fails with `AlreadyExists`, leaves the file
+    bytes unchanged, and the store still opens and reads with the right key.
+- **`android/jni` API surface (38 `extern "system"` exports: 21 host + 17
+  transport; net +4):** additive exports
+  `nativeOpenServerEncrypted` (the existing 12 parameters plus a trailing
+  `byte[] volumeKey`), `nativeEncrypted(handle) -> boolean`,
+  `nativeKeyEpoch(handle) -> long` (`0` for legacy/unavailable), and
+  `nativeStoreFormatVersion(handle) -> long` (`1`/`2`, `0` on error). All 38
+  are wrapped in `guard_jni` panic containment and `#[allow(unsafe_code)]`.
+  `NativeHost::open_encrypted` validates an exact 32-byte key before any
+  filesystem access; `open_inner` copies the JNI byte array into
+  `Zeroizing<Vec<u8>>` (new `zeroize = "1.9"` dependency) and errors never
+  include key bytes. Existing `NativeHost::open`, `NativeOpenConfig`,
+  `NativeError`, and the previous 34 exports keep their behavior.
+  `NativeBridge.java` mirrors all 38 native names and descriptors (source
+  audit only; Java/Kotlin are uncompiled on this host).
+- **Kotlin/app flow (uncompiled on this host):**
+  - New `VolumeKeyStore.kt` wraps a random 256-bit volume key with an
+    Android Keystore AES-256-GCM key (alias `hyperdrive_volume_wrapping_key`,
+    prefs `hyperdrive_secrets` / `wrapped_volume_key`, Base64 of a 62-byte
+    blob `[version=1, iv_len=12, iv(12), ciphertext(32+16)]`, AAD
+    `HDX-VOLUME-KEY-V1`) with strict version/IV/length/ciphertext checks,
+    nonzero key generation, refusal to overwrite an existing wrapped key, and
+    zeroing of invalid-length plaintext/failed keys.
+  - `HyperDriveService.openHost` loads an existing wrapped key and calls
+    `nativeOpenServerEncrypted`; a new store creates a wrapped key first;
+    an existing store with no wrapped key uses the legacy plaintext
+    `nativeOpenServer` path (no silent migration or encrypted/plaintext
+    fallback); the Java raw key array is zeroed in `finally`.
+  - `StorageFiles` adds `encrypted`/`keyEpoch`/`storeFormatVersion` snapshot
+    fields and checked-commit `rotateDiskUuid`. `eraseStore` deletes the store
+    file, clears any wrapped key, and rotates the disk UUID.
+  - `MainActivity` shows active store format and key epoch, and documents
+    encrypted-v2 new stores, existing legacy plaintext-v1 behavior, and that
+    rollback anchors/rekey UI/device verification are not wired yet.
+- **Limits:** the new JNI exports were not invoked through a real JVM or
+  device; no NDK `.so` or APK was rebuilt here; Kotlin/Java sources were not
+  compiled or run here; Android Keystore behavior and power-cut recovery were
+  not tested on a device, and Keystore may be software-backed. The raw volume
+  key is unwrapped into app/native process memory while the store is open, and
+  raw `[u8; 32]` copies inside `storage-engine` are not yet explicitly
+  zeroized. Rollback anchors and rekey remain unwired on Android, and legacy
+  plaintext v1 stores are not migrated.
+
 ## 4. Smoke tests and script checks on this host
 
 | Check | Result |
@@ -481,9 +550,12 @@ heartbeat/reconnect rebuild (2,874,880 bytes, 2026-12-20), the
 control-server hardening rebuild (2,895,872 bytes, 2026-12-20), the
 Android transport/JNI hardening rebuild (2,895,872 bytes, SHA-256
 `0F4FCDF00592A309A5084CC3847EEA49C457000997116BC9A42042AF3C3ED643`,
-2026-12-20), and the format-v2 anchor/rekey/legacy-isolation rebuild
+2026-12-20), the format-v2 anchor/rekey/legacy-isolation rebuild
 (2,899,968 bytes, SHA-256
 `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`,
+2026-12-20), and the Android format-v2 JNI wiring/volume-key-flow rebuild
+(same service/desktop hashes, local cdylib 2,217,984 bytes, SHA-256
+`BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`,
 2026-12-20) passed fmt/clippy/workspace tests and `cargo build --release`, but
 the console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
 
@@ -558,6 +630,14 @@ the console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
   temp-file rename on Windows; they do not cover real power loss, Android
   filesystems, or integration with the Windows vault/desktop/Android app (none
   of which wire anchors or rekey yet).
+- **Android format-v2 JNI wiring and Keystore-wrapped volume key are host
+  Rust tests plus source-level Java/Kotlin changes only.** The 38 JNI exports
+  were not invoked through a real JVM or device, Kotlin/Java was not compiled
+  here, no NDK `.so` or APK was rebuilt, no Android Keystore or power-cut test
+  exists, and Keystore may be software-backed. The unwrapped volume key and
+  native storage-engine key copies live in process memory while a store is
+  open. Legacy plaintext v1 stores stay unencrypted with no automatic
+  migration.
 - **No performance, soak, fault-injection (network drop/power loss), or
   sustained fuzzing results** exist. Gaming Mode's idle-CPU/yield tradeoff and
   all iSCSI timings are unmeasured.
@@ -694,8 +774,9 @@ install the unsigned/test-signed driver on a primary machine.
    Management/NTFS/`iscsicli` output collection.
 6. Android device/emulator tests: compile the updated Kotlin UI and build the
    APK here or in CI, Keystore, foreground service lifecycle, JNI panic/lifecycle
-   hardening and all 34 JNI exports through a real JVM, format-v2 wiring
-   (including anchored rollback/rekey APIs), power-cut recovery.
+   hardening and all 38 JNI exports through a real JVM, format-v2 encrypted
+   store create/open/status, Keystore-wrapped volume-key create/load/erase,
+   legacy plaintext-v1 compatibility, anchors/rekey wiring, power-cut recovery.
 7. Fault injection (link drop mid-write, process kill, storage full, journal
    full), sustained fuzzing (HDP sessions/AUTH/PARTIAL, storage metadata,
    windows-abi, iSCSI PDUs), benchmarks (`diskspd`/`fio`/`iperf3`), Gaming Mode

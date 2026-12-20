@@ -87,6 +87,7 @@ class HyperDriveService : Service() {
         synchronized(lock) {
             closeHostLocked()
             lastError = null
+            var volumeKey: ByteArray? = null
             try {
                 val file = StorageFiles.storeFile(this)
                 val create = !file.exists()
@@ -94,20 +95,44 @@ class HyperDriveService : Service() {
                 val serverNonce = StorageFiles.randomNonce()
                 val sessionId = StorageFiles.randomSessionId()
                 val effectiveAllowTrim = allowTrim && !readOnly
-                val opened = NativeBridge.nativeOpenServer(
-                    file.absolutePath,
-                    create,
-                    capacityBlocks,
-                    journalBytes,
-                    checkpointBytes,
-                    diskUuid,
-                    serverNonce,
-                    sessionId,
-                    "HyperDrive Mobile",
-                    MAX_REQUEST_BLOCKS,
-                    readOnly,
-                    effectiveAllowTrim,
-                )
+                volumeKey = when {
+                    VolumeKeyStore.hasWrappedKey(this) -> VolumeKeyStore.load(this)
+                    create -> VolumeKeyStore.create(this)
+                    else -> null
+                }
+                val key = volumeKey
+                val opened = if (key != null) {
+                    NativeBridge.nativeOpenServerEncrypted(
+                        file.absolutePath,
+                        create,
+                        capacityBlocks,
+                        journalBytes,
+                        checkpointBytes,
+                        diskUuid,
+                        serverNonce,
+                        sessionId,
+                        "HyperDrive Mobile",
+                        MAX_REQUEST_BLOCKS,
+                        readOnly,
+                        effectiveAllowTrim,
+                        key,
+                    )
+                } else {
+                    NativeBridge.nativeOpenServer(
+                        file.absolutePath,
+                        create,
+                        capacityBlocks,
+                        journalBytes,
+                        checkpointBytes,
+                        diskUuid,
+                        serverNonce,
+                        sessionId,
+                        "HyperDrive Mobile",
+                        MAX_REQUEST_BLOCKS,
+                        readOnly,
+                        effectiveAllowTrim,
+                    )
+                }
                 if (opened == 0L) {
                     lastError = "Native host returned an invalid handle"
                 } else {
@@ -117,6 +142,8 @@ class HyperDriveService : Service() {
             } catch (error: Throwable) {
                 lastError = error.message ?: error.javaClass.simpleName
                 handle = 0L
+            } finally {
+                volumeKey?.fill(0)
             }
             updateNotificationLocked()
         }
@@ -322,13 +349,19 @@ class HyperDriveService : Service() {
             return false
         }
         val file = StorageFiles.storeFile(this)
-        if (!file.exists()) {
-            lastError = null
-            return true
+        if (file.exists() && !file.delete()) {
+            lastError = "Could not erase ${file.name}"
+            return false
         }
-        val deleted = file.delete()
-        lastError = if (deleted) null else "Could not erase ${file.name}"
-        deleted
+        try {
+            VolumeKeyStore.clear(this)
+            StorageFiles.rotateDiskUuid(this)
+            lastError = null
+            true
+        } catch (error: Throwable) {
+            lastError = error.message ?: error.javaClass.simpleName
+            false
+        }
     }
 
     fun refresh(): HostSnapshot = synchronized(lock) {
@@ -366,6 +399,9 @@ class HyperDriveService : Service() {
                 journalBytesUsed = NativeBridge.nativeJournalBytesUsed(activeHandle),
                 readOnly = NativeBridge.nativeReadOnly(activeHandle),
                 allowTrim = NativeBridge.nativeAllowTrim(activeHandle),
+                encrypted = NativeBridge.nativeEncrypted(activeHandle),
+                keyEpoch = NativeBridge.nativeKeyEpoch(activeHandle),
+                storeFormatVersion = NativeBridge.nativeStoreFormatVersion(activeHandle),
                 storeFile = storeFile.name,
                 storeExists = true,
                 lastError = lastError,

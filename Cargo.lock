@@ -1154,6 +1154,7 @@ dependencies = [
  "hyperdrive-server",
  "hyperdrive-storage",
  "jni 0.21.1",
+ "zeroize",
 ]
 
 [[package]]

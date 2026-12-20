@@ -90,6 +90,24 @@ fn catch_panic_formats_payloads_and_preserves_normal_values() {
 }
 
 #[test]
+fn encrypted_open_rejects_bad_key_length_before_touching_path() {
+    let file = TestFile::new("bad-volume-key");
+    for key in [Vec::new(), vec![0xab; 31], vec![0xcd; 33]] {
+        let error = NativeHost::open_encrypted(file.path(), config(), &key)
+            .expect_err("mis-sized volume key must be rejected");
+        let message = error.to_string();
+        assert_eq!(message, "invalid argument: volume key must be 32 bytes");
+        assert!(!message.contains("171"));
+        assert!(!message.contains("205"));
+        assert!(matches!(
+            error,
+            NativeError::InvalidArgument("volume key must be 32 bytes")
+        ));
+        assert!(!file.path().exists(), "path must not be touched");
+    }
+}
+
+#[test]
 fn close_blocks_on_lifecycle_and_removes_transports_inserted_during_race() {
     let file = TestFile::new("lifecycle-race");
     let host = NativeHost::open(file.path(), config()).unwrap();

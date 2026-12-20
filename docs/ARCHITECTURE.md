@@ -8,7 +8,7 @@ installed and launched from the disk; kernel driver, SCM service install,
 elevated installer, Android device runtime reproduction here,
 Wi-Fi/USB-tethering sessions, TRIM/UNMAP, real mid-mount reconnect, raw Disk
 Management/NTFS output, and performance remain unverified.**
-Implemented and tested in the Rust workspace (364 tests on this
+Implemented and tested in the Rust workspace (367 tests on this
 Windows host): HDP v1 wire codec and sans-I/O session engines (bounded pinned
 duplicate cache, `BlockWrite + BUSY` retry, handshake `ERROR`/request-ID checks,
 AUTH feature/replay validation, negotiated `max_payload` on reassembled
@@ -21,7 +21,9 @@ RAII creation/rekey cleanup, and test-only ordered write/sync fault injection),
 HDP server host, Android
 TLS 1.3 transport/pairing runtime (bounded concurrent workers, dual-stack
 wildcard binding, monotonic clocks, cancellable TLS/pairing reads), JNI boundary
-with panic containment and lifecycle/close race handling, shared secure transport and
+with panic containment, lifecycle/close race handling, and format-v2 encrypted
+create/open plus encrypted/key-epoch/format-version status exports (38 guarded
+exports), shared secure transport and
 frame I/O (key-match identity validation, zeroizing identity bundles, private
 redacted pairing values, per-IP/global pairing failure limits), Windows storage
 translator, blocking pinned-TLS connection runtime with heartbeat maintenance
@@ -158,8 +160,8 @@ not implemented yet.
 | HDP wire codec | Header, payloads, framing, validation, test vectors | Implemented, tested (72 tests in `protocol/hdp`: unit 8, malformed 8, protocol 7, session 48, vectors 1) |
 | HDP session engine | Handshake, requests, retry/dedup, cancellation, close/reset, health, proposed AUTH, bounded PARTIAL reassembly | Sans-I/O, implemented/tested; pinned duplicate cache bounded with `BUSY` backpressure and `BlockWrite + BUSY` retry fixed (audit #2/#3); 2026-12-19 HDP pass adds handshake `ERROR`/request-ID handling, AUTH feature/replay validation, `session_id`/sequence/terminal-state checks, negotiated `max_payload` on logical PARTIAL payloads, transient-error non-caching, and SUSPENDED-only reset; 2026-12-20 pass adds `ZeroizeOnDrop` non-`Copy` AUTH key types and borrowed auth key use; independent AUTH review remains |
 | Kotlin/JVM conformance | Independent vector parse/re-encode with JVM CRC32C | Implemented; run earlier on Linux, not on this host |
-| Android HDP server host | Serve authorized sessions over the storage adapter | Rust server host tested (5 tests); JNI boundary tested (6 tests: unit 2 + host 4, guarded exports/lifecycle, no JVM/device run) and TLS loopback-tested; device pending |
-| Android storage engine | Sparse 4 KiB block mapping, journal, checksums, v1 plaintext and hardened v2 AES-256-GCM | Core implemented/tested (55 tests: unit 13 incl. 2 anchor + 8 fault-injection/cleanup + 2 crypto + 1 format, `service` 4, store 38 incl. optional external rollback-anchor create/open/rollback/forward-update, whole-store key-epoch rekey, dirty-overlay/trim rotation); v2/anchors/rekey not wired to JNI/server/app; device/power-cut pending |
+| Android HDP server host | Serve authorized sessions over the storage adapter | Rust server host tested (5 tests); JNI boundary tested (9 tests: unit 3 + host 6, guarded 38 exports/lifecycle/encrypted open/status, no JVM/device run) and TLS loopback-tested; device pending |
+| Android storage engine | Sparse 4 KiB block mapping, journal, checksums, v1 plaintext and hardened v2 AES-256-GCM | Core implemented/tested (55 tests: unit 13 incl. 2 anchor + 8 fault-injection/cleanup + 2 crypto + 1 format, `service` 4, store 38 incl. optional external rollback-anchor create/open/rollback/forward-update, whole-store key-epoch rekey, dirty-overlay/trim rotation); unanchored v2 encrypted create/open/status wired to Android JNI/app for new stores with a Keystore-wrapped volume key (uncompiled/device-untested here); legacy v1 stores still open unencrypted; anchors/rekey not wired to Android; device/power-cut pending |
 | Block-store HDP adapter | Maps server requests to store operations, policy, error codes | Implemented/tested (8 tests); wired to server host/JNI |
 | Shared secure transport | TLS 1.3 mutual pinning, device identity, pairing offers, exporter material | Implemented/tested (16 tests); key-match import validation, zeroizing identity bundles, private/redacted pairing values with per-IP/global failure limits; used by Android transport and Windows connection |
 | Shared frame I/O | Bounded blocking frame read/write over byte streams | Implemented/tested (2 tests) |
@@ -178,7 +180,7 @@ not implemented yet.
 | Windows desktop app | `eframe`/`egui` 0.38 UI: sidebar with Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming Mode, iSCSI Target, Logs; light/dark palette, confirmation dialogs, zeroized secrets, copyable elevated iSCSI commands | Built + 11 unit tests + launch smoke; no automated UI integration tests |
 | Storport virtual miniport | Expose a real block device to Windows | Source/INF/project/scripts written (0.3.0, 64-slot FIFO, queue depth 64); **UNVERIFIED** (stub-header compile + 327-check host state-machine harness only) |
 | Installer | Service, desktop, optional driver install/uninstall | Scripts written; parser + non-admin guard checked; elevated run unverified |
-| Android Compose app | Foreground service, native host, counters, configuration, pairing/transport UI | Redesigned source (edge-to-edge/`safeDrawingPadding`, palette, read-only forces TRIM off, worker-thread polling/actions, sensitive clipboard, Gaming guidance); latest Kotlin edits uncompiled here; debug APK built earlier on Linux; user reports latest APK built in GitHub Codespaces and run on a physical phone (raw Gradle log/screenshots not supplied; field-run `service.log` shows pairing + ACTIVE session via ADB forwarding) |
+| Android Compose app | Foreground service, native host, counters, configuration, pairing/transport UI | Redesigned source (edge-to-edge/`safeDrawingPadding`, palette, read-only forces TRIM off, worker-thread polling/actions, sensitive clipboard, Gaming guidance, store-format/key-epoch rows, Keystore-wrapped volume key `VolumeKeyStore` for new encrypted v2 stores, erase clears wrapped key/rotates disk UUID, legacy v1 opens unencrypted without migration); latest Kotlin/Java edits uncompiled here; debug APK built earlier on Linux; user reports latest APK built in GitHub Codespaces and run on a physical phone (raw Gradle log/screenshots not supplied; field-run `service.log` shows pairing + ACTIVE session via ADB forwarding) |
 
 ## 5. Windows architecture
 
@@ -444,7 +446,9 @@ Rules:
   leftover older-generation journal after a superblock rollback) remains a
   documented residual limitation; `AnchorFile` is not a hardware root of trust,
   and none of the anchored/rekey APIs are wired to Android JNI/app or the
-  Windows vault.
+  Windows vault. Android's JNI/app wiring covers unanchored format-v2 encrypted
+  create/open and status only; legacy plaintext-v1 stores stay unencrypted with
+  no automatic migration.
 
 Android does not mount the block image on the phone; non-root Android cannot
 mount an arbitrary image. File-level browsing while serving is not promised.
@@ -472,10 +476,12 @@ defined by HDP, not by cache implementation details.
 `HDP` frames are carried only inside an authenticated TLS 1.3 channel (Rustls
 0.23 + ring, ALPN `hdp/1`, mutual certificates, exact SHA-256 certificate
 pinning, manual out-of-band `HDX1:` 120-second one-time pairing offer, exporter-
-bound HDP AUTH). Android wraps its device identity bundle with an Android
-Keystore AES-256-GCM key and persists paired fingerprints; Windows stores its
-service identity with current-user DPAPI and stores paired-server fingerprints
-in `paired_servers.json`. Discovery, QR/SAS, per-computer permissions, and
+bound HDP AUTH). Android wraps its device identity bundle and, for new
+format-v2 stores, its random volume key with Android Keystore AES-256-GCM keys
+(Keystore may be software-backed) and persists paired fingerprints; Windows
+stores its service identity with current-user DPAPI and stores paired-server
+fingerprints in `paired_servers.json`. Discovery, QR/SAS, per-computer
+permissions, and
 non-exportable hardware-backed TLS keys are not implemented. The proposed AUTH
 profile (and the pairing-key HMAC variant, which is session-engine-only) awaits
 independent review. Current secret-handling measures: `AuthKey`/`ClientAuth`/
@@ -502,8 +508,13 @@ At rest, two consumers exist:
   no persisted derivation compatibility for these helpers).
 - **Android block store:** hardened v2 implementation (plus optional anchor and
   rekey APIs and fault-injection/cleanup coverage) exists in the storage
-  engine and is tested, but Android JNI/server/app still open v1 plaintext
-  stores. Volume-key wrapping with Android Keystore is not implemented.
+  engine and is tested. The Android JNI boundary exposes unanchored format-v2
+  encrypted create/open plus status getters, and the app wraps a random volume
+  key with an Android Keystore AES-256-GCM key for new stores (`VolumeKeyStore`;
+  uncompiled/device-untested here, Keystore may be software-backed, raw key in process
+  memory while open). Existing legacy plaintext-v1 stores still open
+  unencrypted with no automatic migration or fallback; anchors and rekey remain
+  unwired; no device power-cut test exists.
 
 The control API is loopback-only with a bearer token; the desktop and service
 run on the same machine. The server validates the bind address, caps
@@ -592,13 +603,13 @@ tests/            Reserved for integration/fault-injection/benchmarks (none yet)
 | --- | --- | --- |
 | 1 | Architecture, repo, HDP v1 spec, codec tests | Implemented and tested |
 | 2 | Session/auth/retry state machine, cross-language HDP tests | Session layer implemented/tested incl. bounded pinned dedup + `BlockWrite + BUSY` retry fixes (audit #2/#3), handshake `ERROR`/AUTH/PARTIAL hardening, and zeroizing non-`Copy` AUTH key types (`hdp` 72 tests); JVM vectors/fuzz smoke run earlier on Linux; independent AUTH review pending |
-| 3 | Android block storage engine + app | v1/v2 hardened core (55 tests, incl. anchored create/open/rollback/forward-update, whole-store rekey, creation/rekey cleanup, ordered write/sync fault injection), adapter, server host, JNI boundary (6 tests: panic containment/lifecycle/lints), TLS transport/pairing (13 tests: bounded concurrency/dual-stack/monotonic/cancellation) implemented and loopback/host tested; anchors/rekey/v2 not wired to JNI/app; latest Kotlin UI uncompiled here; user reports debug APK built in GitHub Codespaces and run on a physical phone (field log shows pairing + active HDP connection; raw Gradle log not supplied); device power-cut and v2 JNI wiring pending |
+| 3 | Android block storage engine + app | v1/v2 hardened core (55 tests, incl. anchored create/open/rollback/forward-update, whole-store rekey, creation/rekey cleanup, ordered write/sync fault injection), adapter, server host, JNI boundary (9 tests: panic containment/lifecycle/lints/encrypted open/status, 38 exports), TLS transport/pairing (13 tests: bounded concurrency/dual-stack/monotonic/cancellation) implemented and loopback/host tested; unanchored format-v2 encrypted create/open/status wired to JNI/app for new stores with a Keystore-wrapped volume key (Kotlin/Java uncompiled here); legacy plaintext-v1 stores still open unencrypted with no migration; anchors/rekey not wired to JNI/app; user reports debug APK built in GitHub Codespaces and run on a physical phone (field log shows pairing + active HDP connection; raw Gradle log not supplied); device power-cut, Keystore, and JVM verification pending |
 | 4 | Windows client, translator, service, desktop | Translator, connection, service runtime (Gaming Mode/bridge telemetry, loopback iSCSI target + backend, hardened control server), control API (`set_iscsi`), hardened v2 vault, driver bridge, redesigned desktop (seven sections incl. iSCSI Target, 11 unit tests), and binaries built/tested on Windows; user-reported field run shows real Windows iSCSI Initiator login/logout + SCSI I/O over ADB forwarding and reports GPT/NTFS + CS 1.6 (not reproduced here). SCM install, real driver bridge exchange, raw Disk Management/NTFS output, TRIM, reconnect, Wi-Fi/tethering, and reproduction remain pending |
 | 5 | Adaptive transports and failover | Sans-I/O control core tested; single pinned TLS/TCP path in use; discovery/multi-bearer/failover integration pending |
 | 6 | Windows driver in isolated VM | 0.3.0 64-slot multi-queue source, ABI, INF, project, scripts, VM plan written; stub compile + 327-check host harness; real WDK build, signing, install, and VM tests unverified |
 | 7 | Driver/user-mode integration | ABI v1, pure bridge executor, IOCTL transport with buffer reuse/telemetry/Gaming Mode idle hint, malformed salvage, and miniport 64-slot service IRP handler written; host harness + missing-device smoke only; real driver exchange unverified |
 | 8 | Cache, encryption, integrity, recovery | Cache core (7 tests), live encryption/migration core (20 tests: unit 4, encryption 12, migration 4; `KeyHierarchy`/`Vault`/HKDF isolated in `windows/encryption::legacy`), format-v2 storage with monotonic nonce/authenticated checkpoints/HMAC superblocks, optional external rollback-anchor APIs with `AnchorFile` reference, whole-store rekey, RAII creation/rekey cleanup and ordered write/sync fault injection (tested in storage core), DPAPI (2 tests), Windows vault integrated; vault/JNI/app wiring of anchors/rekey, hardware-rooted anchor, whole-file rollback without external state, and format migration remain open |
-| 9 | Full applications and UX | Desktop redesigned (7 sections incl. iSCSI Target, palette, confirmations, zeroize, Gaming tab, 11 tests + launch smoke); Android UI/service source updated (uncompiled here) incl. read-only TRIM fix, worker-thread actions, sensitive clipboard, Gaming guidance; user reports Codespaces APK build + phone use in field run; device tests pending |
+| 9 | Full applications and UX | Desktop redesigned (7 sections incl. iSCSI Target, palette, confirmations, zeroize, Gaming tab, 11 tests + launch smoke); Android UI/service source updated (uncompiled here) incl. read-only TRIM fix, worker-thread actions, sensitive clipboard, Gaming guidance, store-format/key-epoch rows, encrypted-v2 new-store flow with Keystore-wrapped volume key, legacy-plaintext/no-migration guidance; user reports Codespaces APK build + phone use in field run; device tests pending |
 | 10 | Compatibility, performance, fault injection | Not started for benchmarks (Gaming Mode idle-CPU tradeoff, driver queue, and iSCSI path unmeasured; a 2026-12-19 user field run reports CS 1.6 on the iSCSI disk but supplies no storage benchmark) |
 
 ## 14. Principal risks

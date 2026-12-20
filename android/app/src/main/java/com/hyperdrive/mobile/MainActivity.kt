@@ -335,7 +335,8 @@ private fun HyperDriveScreen() {
             text = {
                 Text(
                     "This permanently deletes ${snapshot.storeFile.ifEmpty { "hyperdrive.hdx" }} " +
-                        "and all data in it. Start the host afterward to create a new store at the selected capacity.",
+                        "and all data in it, clears any wrapped volume key, and rotates the disk UUID. " +
+                        "Start the host afterward to create a new encrypted store at the selected capacity.",
                 )
             },
             confirmButton = {
@@ -1083,6 +1084,19 @@ private fun ActiveStorageContent(snapshot: HostSnapshot) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             StatRow("HDP state", snapshot.state.ifEmpty { "unknown" })
             StatRow("Store file", snapshot.storeFile.ifEmpty { "hyperdrive.hdx" })
+            StatRow(
+                "Store format",
+                when {
+                    snapshot.encrypted -> "v${snapshot.storeFormatVersion} (AES-256-GCM encrypted)"
+                    snapshot.storeFormatVersion > 0L ->
+                        "v${snapshot.storeFormatVersion} (legacy plaintext)"
+                    else -> "unknown"
+                },
+            )
+            StatRow(
+                "Key epoch",
+                if (snapshot.encrypted) snapshot.keyEpoch.toString() else "none (plaintext)",
+            )
             StatRow("Journal used", formatBytes(snapshot.journalBytesUsed))
             StatRow("Store generation", snapshot.storeGeneration.toString())
             StatRow("Recovery", recoveryLabel(snapshot))
@@ -1119,11 +1133,14 @@ private fun InactiveStorageContent(snapshot: HostSnapshot) {
             )
             Text(
                 text = if (snapshot.storeExists) {
-                    "${snapshot.storeFile.ifEmpty { "hyperdrive.hdx" }} opens at its saved capacity. " +
-                        "Erase it below to create a new store at a different size."
+                    "${snapshot.storeFile.ifEmpty { "hyperdrive.hdx" }} opens at its saved capacity and " +
+                        "existing format: encrypted v2 when its wrapped key is present, otherwise legacy " +
+                        "plaintext v1. There is no automatic v1-to-v2 migration; erase it below to create " +
+                        "an encrypted store at a different size."
                 } else {
                     "Choose any capacity below and start the local host to create " +
-                        "${snapshot.storeFile.ifEmpty { "hyperdrive.hdx" }}."
+                        "${snapshot.storeFile.ifEmpty { "hyperdrive.hdx" }} as an encrypted format-v2 " +
+                        "store with an Android Keystore-wrapped volume key."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1258,7 +1275,9 @@ private fun StorageSettingsCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "To use a different capacity, stop the host and erase this store first. This permanently deletes its data.",
+                        text = "To use a different capacity, stop the host and erase this store first. " +
+                            "Erasing deletes its data, clears any wrapped volume key, and rotates the disk UUID. " +
+                            "Legacy plaintext v1 stores are not migrated in place.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1311,7 +1330,7 @@ private fun GamingGuidanceCard() {
             marker = "NOW",
             color = MaterialTheme.colorScheme.primary,
             title = "What works here",
-            body = "Sparse journaled block store from 1 MB to 16 TB, pinned TLS 1.3 transport, and one-time pairing. Read-only and TRIM policies are enforced by the host.",
+            body = "Sparse journaled block store from 1 MB to 16 TB, encrypted format-v2 stores with an Android Keystore-wrapped volume key for new stores, pinned TLS 1.3 transport, and one-time pairing. Read-only and TRIM policies are enforced by the host.",
         )
         GuidanceRow(
             marker = "TIP",
@@ -1329,7 +1348,7 @@ private fun GamingGuidanceCard() {
             marker = "NOTE",
             color = MaterialTheme.colorScheme.error,
             title = "What is not promised",
-            body = "This Android host serves the plaintext format-v1 store; the AES-256-GCM format-v2 store is wired into the Windows vault and storage engine, not this app. A remote virtual disk is slower than local NVMe, kernel anti-cheat or DRM may reject virtual or remote disks, and no FPS, ping, or anti-cheat bypass is claimed. Windows Gaming Mode (low-latency bridge polling; one busy core while idle) is toggled in the desktop app, not here.",
+            body = "New Android stores use AES-256-GCM format v2 with a volume key wrapped by Android Keystore, which may be software-backed on some devices; existing legacy plaintext-v1 stores still open unencrypted and are not migrated automatically. Rollback anchors, rekey UI, and device power-cut/Keystore verification are not wired into this app yet. A remote virtual disk is slower than local NVMe, kernel anti-cheat or DRM may reject virtual or remote disks, and no FPS, ping, or anti-cheat bypass is claimed. Windows Gaming Mode (low-latency bridge polling; one busy core while idle) is toggled in the desktop app, not here.",
         )
     }
 }
@@ -1395,8 +1414,9 @@ private fun FooterNote() {
             Text(
                 text = "HyperDrive Mobile v0.1.0 hosts a local journaled block store over pinned TLS 1.3 " +
                     "with a proposed HDP AUTH profile that still awaits independent security review. " +
-                    "The Android serving path stores blocks in plaintext format v1; the AES-256-GCM " +
-                    "format-v2 store currently exists in the Windows vault and storage engine. The " +
+                    "New stores use encrypted format v2 (AES-256-GCM) with an Android Keystore-wrapped " +
+                    "volume key; legacy plaintext format-v1 stores still open without automatic migration, " +
+                    "and rollback anchors and rekey UI are not wired into the app. The " +
                     "Windows service, desktop console, and HyperDriveVmd 0.3.0 driver source are " +
                     "included, but a real WDK build, signing, driver install, VM test, and end-to-end " +
                     "Windows mount are not yet verified.",

@@ -17,6 +17,7 @@ use hyperdrive_storage::{
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeOpenConfig {
@@ -88,6 +89,29 @@ pub struct NativeHost {
 
 impl NativeHost {
     pub fn open(path: &Path, config: NativeOpenConfig) -> Result<Self, NativeError> {
+        Self::open_with(path, config, None)
+    }
+
+    /// Opens or creates a format-v2 encrypted store using a caller-supplied
+    /// 256-bit volume key. The key length is validated before the path is
+    /// touched; key bytes never appear in errors.
+    pub fn open_encrypted(
+        path: &Path,
+        config: NativeOpenConfig,
+        key: impl AsRef<[u8]>,
+    ) -> Result<Self, NativeError> {
+        let key: &[u8; 32] = key
+            .as_ref()
+            .try_into()
+            .map_err(|_| NativeError::InvalidArgument("volume key must be 32 bytes"))?;
+        Self::open_with(path, config, Some(key))
+    }
+
+    fn open_with(
+        path: &Path,
+        config: NativeOpenConfig,
+        volume_key: Option<&[u8; 32]>,
+    ) -> Result<Self, NativeError> {
         if config.disk_uuid.iter().all(|byte| *byte == 0) {
             return Err(NativeError::InvalidArgument("disk UUID must be nonzero"));
         }
@@ -97,10 +121,13 @@ impl NativeHost {
             checkpoint_bytes: config.checkpoint_bytes,
             disk_uuid: config.disk_uuid,
         };
-        let (store, report) = if config.create {
-            Store::create(path, &store_config)?
-        } else {
-            Store::open(path)?
+        let (store, report) = match (config.create, volume_key) {
+            (true, Some(key)) => {
+                Store::create_encrypted_with_key(path, &store_config, key.as_slice())?
+            }
+            (true, None) => Store::create(path, &store_config)?,
+            (false, Some(key)) => Store::open_encrypted_with_key(path, key.as_slice())?,
+            (false, None) => Store::open(path)?,
         };
         let capacity_blocks = store.capacity_blocks();
         let mut capabilities = CAPABILITY_FLUSH | CAPABILITY_JOURNALING;
@@ -255,6 +282,27 @@ impl NativeHost {
                 read_only: true,
                 allow_trim: false,
             })
+    }
+
+    #[must_use]
+    pub fn is_encrypted(&self) -> bool {
+        self.host_guard()
+            .map(|host| host.service().store().is_encrypted())
+            .unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn key_epoch(&self) -> u64 {
+        self.host_guard()
+            .map(|host| host.service().store().key_epoch().unwrap_or(0))
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn format_version(&self) -> u16 {
+        self.host_guard()
+            .map(|host| host.service().store().store_format_version())
+            .unwrap_or(0)
     }
 }
 
@@ -422,6 +470,7 @@ fn open_inner(
     max_request_blocks: jint,
     read_only: jboolean,
     allow_trim: jboolean,
+    volume_key: Option<JByteArray<'_>>,
 ) -> Result<jlong, String> {
     let path: String = env
         .get_string(&path)
@@ -437,6 +486,13 @@ fn open_inner(
     let server_nonce = env
         .convert_byte_array(&server_nonce)
         .map_err(|error| error.to_string())?;
+    let volume_key = volume_key
+        .map(|volume_key| {
+            env.convert_byte_array(&volume_key)
+                .map(Zeroizing::new)
+                .map_err(|error| error.to_string())
+        })
+        .transpose()?;
     let config = NativeOpenConfig {
         create: create != JNI_FALSE,
         capacity_blocks: jlong_to_u64(capacity_blocks, "capacity_blocks")
@@ -455,7 +511,11 @@ fn open_inner(
         read_only: read_only != JNI_FALSE,
         allow_trim: allow_trim != JNI_FALSE,
     };
-    let host = NativeHost::open(Path::new(&path), config).map_err(|e| e.to_string())?;
+    let host = match volume_key {
+        Some(key) => NativeHost::open_encrypted(Path::new(&path), config, key.as_slice()),
+        None => NativeHost::open(Path::new(&path), config),
+    }
+    .map_err(|e| e.to_string())?;
     let handle = insert_host(host).map_err(|e| e.to_string())?;
     jlong::try_from(handle).map_err(|_| "native handle overflow".to_owned())
 }
@@ -564,6 +624,52 @@ pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeOpenServer<
             max_request_blocks,
             read_only,
             allow_trim,
+            None,
+        ) {
+            Ok(handle) => handle,
+            Err(message) => {
+                throw_error(env, message);
+                0
+            }
+        }
+    })
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeOpenServerEncrypted<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    create: jboolean,
+    capacity_blocks: jlong,
+    journal_bytes: jlong,
+    checkpoint_bytes: jlong,
+    disk_uuid: JByteArray<'local>,
+    server_nonce: JByteArray<'local>,
+    session_id: jlong,
+    device_name: JString<'local>,
+    max_request_blocks: jint,
+    read_only: jboolean,
+    allow_trim: jboolean,
+    volume_key: JByteArray<'local>,
+) -> jlong {
+    guard_jni(env, 0, |env| {
+        match open_inner(
+            env,
+            path,
+            create,
+            capacity_blocks,
+            journal_bytes,
+            checkpoint_bytes,
+            disk_uuid,
+            server_nonce,
+            session_id,
+            device_name,
+            max_request_blocks,
+            read_only,
+            allow_trim,
+            Some(volume_key),
         ) {
             Ok(handle) => handle,
             Err(message) => {
@@ -857,6 +963,60 @@ pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeAllowTrim<'
             Err(message) => {
                 throw_error(env, message);
                 JNI_FALSE
+            }
+        }
+    })
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeEncrypted<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jboolean {
+    guard_jni(env, JNI_FALSE, |env| {
+        match scalar_host(env, handle, NativeHost::is_encrypted) {
+            Ok(value) => bool_to_jboolean(value),
+            Err(message) => {
+                throw_error(env, message);
+                JNI_FALSE
+            }
+        }
+    })
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeKeyEpoch<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jlong {
+    guard_jni(env, 0, |env| {
+        match scalar_host(env, handle, |host| host.key_epoch()) {
+            Ok(value) => jlong::try_from(value).unwrap_or(jlong::MAX),
+            Err(message) => {
+                throw_error(env, message);
+                0
+            }
+        }
+    })
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "system" fn Java_com_hyperdrive_mobile_NativeBridge_nativeStoreFormatVersion<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jlong {
+    guard_jni(env, 0, |env| {
+        match scalar_host(env, handle, |host| host.format_version()) {
+            Ok(value) => jlong::from(value),
+            Err(message) => {
+                throw_error(env, message);
+                0
             }
         }
     })

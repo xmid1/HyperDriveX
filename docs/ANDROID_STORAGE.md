@@ -3,8 +3,9 @@
 Status: **PARTIAL**. The Rust block-store core (v1 plaintext and format v2 AES-256-GCM at-rest encryption), HDP adapter, TLS
 transport/pairing runtime, and JNI host boundary are implemented and tested, and
 the v1 on-disk format is frozen. A Compose app/foreground-service
-scaffold exists with a pairing card and Android Keystore AES-256-GCM wrapping of
-the device identity bundle; the native library cross-compiles for `arm64-v8a`,
+scaffold exists with a pairing card, Android Keystore AES-256-GCM wrapping of
+the device identity bundle, and a Keystore-wrapped volume key for new
+format-v2 stores; the native library cross-compiles for `arm64-v8a`,
 `armeabi-v7a`, and `x86_64`, and a debug APK builds on Linux (historical run;
 the current Windows host has no Android SDK/NDK/Gradle or device). The user
 reports building the latest APK in GitHub Codespaces and running it on a
@@ -17,16 +18,16 @@ Android transport/JNI hardening pass (bounded concurrent workers, dual-stack
 binding, monotonic clocks, cancellable TLS/pairing reads, `guard_jni` panic
 containment, atomic close-vs-start lifecycle, workspace-mirrored lints with
 wrapper-only `unsafe_code` allowance) is covered only by Rust host/loopback
-tests here. Format-v2
-encryption is tested in
-`storage-engine` (and used by the Windows service vault), including optional
-external monotonic rollback anchor APIs (`RollbackAnchor` / `AnchorFile`
-reference), whole-store key-epoch rekey (`rekey_with_key` /
-`rekey_with_password`), and fault-injection tests for creation cleanup and
-write/sync ordering; it is **not wired into** `android/jni`, `android/server`,
-or the app: Android Keystore-wrapped volume keys, encryption UI, rollback-anchor
-integration, rekey UI, and migration remain unimplemented, and the app still
-opens plaintext v1 stores. The Android SDK/NDK used for the earlier build
+tests here. The later 2026-12-20 Android format-v2 JNI wiring pass exposes
+encrypted create/open (`nativeOpenServerEncrypted`) plus encrypted/key-epoch/
+format-version status getters (38 exports total, all `guard_jni`-wrapped) and
+wires the app to create/open format-v2 encrypted stores with an Android
+Keystore-wrapped volume key (`VolumeKeyStore`). Existing legacy plaintext-v1
+stores still open unencrypted with no automatic migration or mode fallback.
+This Kotlin/Java work is uncompiled on this host and the new exports were not
+invoked via a real JVM or device. Rollback anchors, rekey UI, and v1→v2
+migration remain unimplemented in the app, and no device Keystore or power-cut
+verification exists. The Android SDK/NDK used for the earlier build
 was installed temporarily under `/tmp/opencode/android-sdk` and may be cleared.
 
 Date: 2026-12-20
@@ -108,7 +109,7 @@ Implemented and planned modules:
 
 ```text
 android/
-  app/            Compose control UI, foreground service, pairing card, Keystore-wrapped identity, NativeBridge Java class (implemented scaffold)
+  app/            Compose control UI, foreground service, pairing card, Keystore-wrapped identity and volume key, NativeBridge Java class (implemented scaffold)
   jni/            Rust JNI boundary around ServerHost/StorageService and TLS transport (implemented)
   storage-engine/ Rust block-store core and HDP adapter (implemented)
   server/         Rust HDP server host (implemented)
@@ -131,15 +132,18 @@ shared logic with the Windows side. Current split:
 
 - **Kotlin/Java app:** Compose UI, permissions, foreground service lifecycle,
   notifications, local store configuration, pairing card/offer state, Keystore
-  AES-256-GCM wrapping of the device identity bundle, paired-fingerprint
-  persistence, and the `NativeBridge` Java class. Discovery, QR/scanner pairing,
-  per-computer permissions, active-session controls, SAF, and Android
-  Keystore-wrapped volume keys / encryption UI / v2 JNI wiring remain planned.
+  AES-256-GCM wrapping of the device identity bundle and of the format-v2
+  volume key (`VolumeKeyStore`), paired-fingerprint persistence, store-format/
+  key-epoch status, and the `NativeBridge` Java class. Discovery, QR/scanner
+  pairing, per-computer permissions, active-session controls, SAF, rollback-
+  anchor integration, rekey UI, and v1→v2 migration remain planned.
 - **Rust native library:** HDP session state machine, block storage engine,
   allocator, journal, checksums/integrity, format-v2 at-rest AEAD using a data
-  key (password-derived via Argon2id or raw 32-byte key; exposed to the Android
-  app via Kotlin/Keystore only after planned integration), optional external
-  rollback-anchor APIs and v2 rekey in the core (not yet exposed through JNI),
+  key (password-derived via Argon2id or raw 32-byte key; the Android app
+  unwraps the Keystore-wrapped volume key and passes it to
+  `nativeOpenServerEncrypted`, with the JNI copy held in `Zeroizing<Vec<u8>>`),
+  optional external rollback-anchor APIs and v2 rekey in the core (not yet
+  exposed through JNI),
   request deduplication, TLS 1.3
   listener/pairing, pinned-client verification, TLS-exporter HDP AUTH, and
   session cleanup. The block-store core lives in `android/storage-engine`;
@@ -159,14 +163,23 @@ shared logic with the Windows side. Current split:
   session ID, and whole nonzero 32-byte paired records), and byte arrays are
   copied at the boundary. `NativeHost::feed` accepts arbitrary byte chunks and
   returns concatenated encoded HDP frames. Handle registries are process-local;
-  removing a host stops its transports. All 34 `extern "system"` exports (17
+  removing a host stops its transports. All 38 `extern "system"` exports (21
   host + 17 transport) are wrapped in `guard_jni`, converting Rust panics into
   Java `IllegalStateException` (`native panic: ...`) with safe default returns,
   and host close is serialized against transport start/registration under the
   host lifecycle lock so matching transports are removed and shut down
-  atomically. `android/jni` mirrors workspace lints with `unsafe_code = "deny"`
-  and `#[allow(unsafe_code)]` on those 34 JNI wrappers only (rustc 1.97.1
-  rejects `#[no_mangle]` under `forbid(unsafe_code)`).
+  atomically. The format-v2-wired exports are `nativeOpenServerEncrypted` (the
+  12 existing open parameters plus a trailing `byte[] volumeKey`),
+  `nativeEncrypted(handle) -> boolean`, `nativeKeyEpoch(handle) -> long`
+  (`0` for legacy/unavailable), and `nativeStoreFormatVersion(handle) -> long`
+  (`1`/`2`, `0` on error). `NativeHost::open_encrypted` rejects keys that are
+  not exactly 32 bytes before touching the path and never includes key bytes in
+  errors; `open_inner` copies the JNI key into `Zeroizing<Vec<u8>>`.
+  `NativeBridge.java` mirrors all 38 names/descriptors (source audit only; not
+  compiled or invoked via a real JVM here). `android/jni` mirrors workspace
+  lints with `unsafe_code = "deny"` and `#[allow(unsafe_code)]` on those 38 JNI
+  wrappers only (rustc 1.97.1 rejects `#[no_mangle]` under
+  `forbid(unsafe_code)`).
 - **TLS termination (implemented in Rust):** the Android app calls into the Rust
   transport crate, which uses Rustls 1.3 with mutual certificate pinning and
   exposes authenticated HDP frames to the server host. The listener uses bounded
@@ -246,14 +259,24 @@ The versioned v1 format is documented in
     binding the disk UUID, logical address/index, key epoch, and format version
     (byte-level layout in `BLOCK_STORE_FORMAT.md`). Keys are derived with
     Argon2id from a password or supplied as a raw 32-byte key; the Windows
-    service vault wraps a random key with DPAPI. Superblocks are authenticated
+    service vault wraps a random key with DPAPI, and the Android app wraps a
+    random volume key with an Android Keystore AES-256-GCM key
+    (`hyperdrive_volume_wrapping_key`; Base64 blob in `hyperdrive_secrets`/
+    `wrapped_volume_key`, 62 bytes `[version=1, iv_len=12, iv(12),
+    ciphertext(32+16)]`, AAD `HDX-VOLUME-KEY-V1`). Superblocks are authenticated
     with a keyed HMAC-SHA256 and carry a persisted monotonic 64-bit nonce
     sequence high-water mark reserved in synced 65,536-sequence batches before
     use; checkpoints are encrypted and AAD-bound, and recovery advances the
     allocator from the maximum sequence seen across authenticated superblocks,
-    authenticated checkpoints, and decrypted journal payloads. The Android
-    JNI/server/app do not yet pass keys or open v2 stores, and no Android
-    Keystore-wrapped volume key or encryption UI exists. Residual v2 risks:
+    authenticated checkpoints, and decrypted journal payloads. The Android app's
+    `HyperDriveService.openHost` creates or loads a wrapped volume key for new
+    stores and opens them through `nativeOpenServerEncrypted`; an existing store
+    with no wrapped key uses the legacy plaintext path (no encrypted/plaintext
+    fallback or silent migration); erasing deletes the store, clears any
+    wrapped key, and rotates the disk UUID. This Kotlin/Java code is uncompiled
+    on this host and has not been device-tested; Keystore may be software-backed
+    and the raw key is in process memory while the store is open. Residual v2
+    risks:
     whole-file rollback to an older coherent snapshot (or replaying a leftover
     older-generation journal after a superblock rollback) is not detectable
     without an external monotonic anchor. The core now exposes `RollbackAnchor`
@@ -320,11 +343,14 @@ recovery itself.
   (not yet implemented per computer).
 - Read-only mode is enforced by the server, not only by the client UI.
 - Session IDs and nonces are random; expired sessions are rejected.
-- Keys: Android Keystore currently wraps the device identity bundle (not the
-  store data-encryption key, which is not yet integrated); user authentication
-  requirements are configurable only where Android supports them. The app uses
-  a Keystore AES-GCM wrapping key rather than a non-exportable Keystore TLS
-  private key.
+- Keys: Android Keystore wraps the device identity bundle and, for new
+  format-v2 stores, the random volume key (not the store data-encryption key
+  directly); legacy plaintext stores have no wrapped volume key. User
+  authentication requirements are configurable only where Android supports
+  them. The app uses Keystore AES-GCM wrapping keys rather than a
+  non-exportable Keystore TLS private key, and Keystore backing may be
+  software-only on some devices. The raw unwrapped volume key lives in app/
+  native process memory while the store is open.
 - Logs never contain keys, passwords, block contents, or full sensitive paths.
   Session logs may contain counters, error codes, transport type, and timestamps.
 - Authorization history is local and user-clearable.
@@ -352,10 +378,15 @@ counters and config controls. Implemented: start/stop the local host through the
 foreground service; custom capacity entry from 1 MB to 16 TB (decimal values,
 MB/GB/TB units, quick 10/30/64/128 GB presets, default 10 GB, logical/sparse
 allocation); read-only and TRIM toggles; a confirmed "Erase local store"
-action so a stopped store can be recreated at a new size; and status counters
+action so a stopped store can be recreated at a new size (also clearing any
+wrapped volume key and rotating the disk UUID); and status counters
 (state, capacity, allocated blocks, committed sequence, pending requests,
-recovery counters, generation, journal bytes, policy, store filename) plus
-capacity/allocation tiles and a visual allocation bar. Each store uses a
+recovery counters, generation, journal bytes, policy, store filename, store
+format, and key epoch) plus
+capacity/allocation tiles and a visual allocation bar. The UI notes that new
+stores use encrypted format v2 with a Keystore-wrapped key, legacy plaintext v1
+stores open unencrypted without automatic migration, and anchors/rekey UI are
+not wired. Each store uses a
 persisted random disk UUID and fresh random server nonce/session ID per open.
 The app uses custom light/dark Material color schemes and matching window
 backgrounds. Implemented transport/pairing UI: TLS listener status/port,
@@ -364,7 +395,9 @@ display/copy with expiry countdown, create/cancel offer actions, paired
 fingerprint list, forget-all confirmation, and connection/session/pairing/failure
 counters. Not implemented: per-computer permissions/revocation, active-session
 list/kill, discovery/QR/scanner flow, performance presets, recovery tools,
-access history, diagnostics screens, notifications permission rationale flow
+rollback anchors, rekey UI, v1→v2 migration, per-store encryption modes beyond
+new-store default, access history, diagnostics screens, notifications
+permission rationale flow
 beyond the runtime request on start, and full product navigation. The debug
 APK was not run on a device or emulator on this host, and no screenshots are
 provided here; the user reports building the latest APK in GitHub Codespaces
@@ -410,14 +443,15 @@ manifest declares:
   API levels.
 
 Current evidence: on the Windows host (2026-12-20) the Rust workspace passes
-**364 tests** (0 failed), including **79 Android Rust tests**: 55
+**367 tests** (0 failed), including **82 Android Rust tests**: 55
 `hyperdrive-storage` tests (unit 13: 2 anchor record/file, 2 crypto, 1 format,
 8 store creation-cleanup/torn-journal/sync-ordering/fault-injection tests; 4
 service tests; 38 integration tests covering v1 plaintext, format-v2
 encryption/checkpoint/superblock/nonce hardening, external anchor
 create/open/rollback/forward-update, and rekey key/password/overlay/trim
-rotation), 6 JNI boundary
-tests (2 unit panic/lifecycle race + 4 host), 5 server-host tests, and 13
+rotation), 9 JNI boundary tests (3 unit panic/lifecycle race/encrypted key
+length + 6 host including encrypted handshake/write/flush/reopen/status,
+wrong-key/mode errors, and create-on-existing), 5 server-host tests, and 13
 Android TLS transport tests (3 unit monotonic/offer/wake + 10 loopback including
 stalled-handshake/pairing concurrency, active-session pairing, wildcard
 IPv4/IPv6 probes, 16-slot connection cap, and first-frame `SESSION_RESET`
@@ -433,15 +467,18 @@ libraries built for three ABIs, the debug APK built with all three ABIs, and a
 host-JVM smoke test loaded the Linux library and exercised the
 transport/pairing lifecycle. This Windows host has no Android SDK/NDK/Gradle or
 device, so the Gradle/APK/JVM steps are historical and not reproduced here, and
-the latest Kotlin UI/service edits (`MainActivity.kt`, `HyperDriveService.kt`,
-`AndroidManifest.xml`) are uncompiled. The
+the latest Kotlin/Java edits (`MainActivity.kt`, `HyperDriveService.kt`,
+`StorageFiles.kt`, `VolumeKeyStore.kt`, `NativeBridge.java`) are uncompiled;
+the new 38 JNI exports were not invoked through a real JVM or device. The
 storage engine accepts up to
 `MAX_CAPACITY_BLOCKS = 1 << 32` (16 TiB); the app validates 1 MB–16 TB in UI
 units and converts to 4 KiB blocks. Still required: instrumented/device tests
 for app startup, foreground service start/stop and notification action, JNI
-library loading, Compose UI, pairing card, TLS listener/pairing, Keystore runtime,
-custom-capacity store creation and erase flow, SAF, capacity reserves,
-journal-full, process kill, and power cut. No Android runtime behavior is
+library loading, Compose UI, pairing card, TLS listener/pairing, Keystore runtime
+(identity and volume key), encrypted format-v2 store create/open/reopen/read,
+legacy plaintext-v1 open/no-migration behavior, erase wrapping-key/UUID
+cleanup, custom-capacity store creation, SAF, capacity reserves, power-cut
+recovery, journal-full, and process kill. No Android runtime behavior is
 verified yet.
 
 ## 11. Open questions
@@ -457,10 +494,12 @@ verified yet.
 3. Extent index and journal format after prototype benchmarks.
 4. Support for user-selected SAF locations; likely limited to direct-file
    providers with acceptable random access.
-5. Encryption migration UX, Android Keystore volume-key wrapping, JNI wiring of
-   format v2 (storage core now has v2, optional anchor APIs, and rekey; Android
-   Keystore volume-key wrapping, anchor selection, rekey UI, and app/JNI wiring
-   remain absent), and whether encryption is default-on for new stores.
+5. Encryption migration UX, Android Keystore volume-key wrapping (implemented
+   for new format-v2 stores; uncompiled/device-untested here), JNI wiring of
+   format v2 (implemented for encrypted create/open and status getters),
+   rollback-anchor selection/integration, rekey UI, and v1→v2 migration remain
+   absent or unverified; whether encryption is default-on for existing stores
+   requires an explicit migration path.
 6. Whether the phone exposes one virtual disk or multiple disks in v1.
 7. Android 15/16 foreground-service duration and wake-lock constraints on named
    OEM builds.

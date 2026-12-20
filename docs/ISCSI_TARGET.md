@@ -638,6 +638,19 @@ Verified on this Windows host (2026-12-19):
 > `hyperdrive_service::legacy` (exports only via `legacy` modules; iSCSI/test
 > counts unchanged). Smokes were not repeated on this rebuild; real Microsoft
 > Initiator/NTFS/reconnect/TRIM/benchmarks remain unverified here.
+>
+> Later 2026-12-20 Android format-v2 JNI wiring and volume-key-flow pass:
+> workspace total **367 tests** (`android/jni` 9: unit 3 + host 6 incl.
+> encrypted open/status and bad-key tests; other iSCSI crates unchanged:
+> `hyperdrive-iscsi` 61, `hyperdrive-service` 36, `hyperdrive-desktop` 11,
+> `hyperdrive-control-api` 7), service/desktop hashes unchanged (2,899,968 and
+> 7,499,776 bytes), local host JNI cdylib `hyperdrive_android.dll` 2,217,984
+> bytes (SHA-256
+> `BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`, not an
+> NDK `.so`). Smokes were not repeated on this rebuild; Android Kotlin/Java is
+> uncompiled and the 38 JNI exports have not been run via a real JVM/device.
+> iSCSI-specific results below are unchanged, and real Microsoft
+> Initiator/NTFS/reconnect/TRIM/benchmarks remain unverified here.
 
 - `cargo fmt --all -- --check`: clean (rerun after the last code edit; docs-only
   changes after that do not affect Rust formatting).

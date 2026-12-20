@@ -29,3 +29,4 @@ hyperdrive-secure-transport = { path = "../../shared/secure-transport" }
 hyperdrive-server = { path = "../server" }
 hyperdrive-storage = { path = "../storage-engine" }
 jni = "0.21.1"
+zeroize = "1.9"

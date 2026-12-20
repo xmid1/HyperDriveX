@@ -21,6 +21,21 @@ public final class NativeBridge {
             boolean readOnly,
             boolean allowTrim);
 
+    public static native long nativeOpenServerEncrypted(
+            String path,
+            boolean create,
+            long capacityBlocks,
+            long journalBytes,
+            long checkpointBytes,
+            byte[] diskUuid,
+            byte[] serverNonce,
+            long sessionId,
+            String deviceName,
+            int maxRequestBlocks,
+            boolean readOnly,
+            boolean allowTrim,
+            byte[] volumeKey);
+
     public static native boolean nativeCloseServer(long handle);
 
     public static native byte[] nativeFeed(long handle, byte[] chunk, long nowMs);
@@ -52,6 +67,12 @@ public final class NativeBridge {
     public static native boolean nativeReadOnly(long handle);
 
     public static native boolean nativeAllowTrim(long handle);
+
+    public static native boolean nativeEncrypted(long handle);
+
+    public static native long nativeKeyEpoch(long handle);
+
+    public static native long nativeStoreFormatVersion(long handle);
 
     public static native byte[] nativeGenerateIdentity();
 

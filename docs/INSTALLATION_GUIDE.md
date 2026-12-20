@@ -63,7 +63,7 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-Expected: 364 tests pass, 0 failures; release binaries at
+Expected: 367 tests pass, 0 failures; release binaries at
 `target\release\hyperdrive-service.exe` and
 `target\release\hyperdrive-desktop.exe`. See `TEST_RESULTS.md` for the full
 breakdown and evidence.
@@ -291,12 +291,16 @@ cd android
 ```
 
 This was done earlier in a Linux environment (debug APK with three ABIs, 7
-JUnit tests, 34 JNI symbols matched; see `AUDIT_AND_ROADMAP.md`) and the user
-reports building the latest APK in GitHub Codespaces and running it on a
-physical phone in the 2026-12-19 field run (no raw Gradle log supplied here).
-The build is not reproduced on this host, format-v2 encryption is not wired
-into the Android app, and no release build/signing exists. `android/README.md`
-and `docs/ANDROID_STORAGE.md` describe the app.
+JUnit tests, 34 JNI symbols matched at that time; see `AUDIT_AND_ROADMAP.md`)
+and the user reports building the latest APK in GitHub Codespaces and running
+it on a physical phone in the 2026-12-19 field run (no raw Gradle log supplied
+here). The build is not reproduced on this host; Android format-v2 JNI wiring
+(`nativeOpenServerEncrypted` plus status getters, 38 exports total) and the
+app's Keystore-wrapped volume-key flow for new stores are source-audited only
+and not compiled here; legacy plaintext-v1 stores still open unencrypted with
+no automatic migration, anchors/rekey remain unwired, and no release
+build/signing exists. `android/README.md` and `docs/ANDROID_STORAGE.md` describe
+the app.
 
 ## 6. Scripts
 
@@ -323,10 +327,10 @@ See `installer/quarantine/README.md`.
 
 ## 8. What is verified vs not
 
-Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 364 tests including
+Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 367 tests including
 72 `hdp`, 16 `secure-transport`, 20 `encryption`, 7 `control-api`, 5
 `windows/connection`, 61 `windows/iscsi`, 36 service, 55
-`android/storage-engine`, 13 `android/transport`, and 6 `android/jni` tests;
+`android/storage-engine`, 13 `android/transport`, and 9 `android/jni` tests;
 legacy `KeyHierarchy`/`Vault`/HKDF helpers are isolated in
 `hyperdrive_encryption::legacy` and synthetic `Service` in
 `hyperdrive_service::legacy`). Release build dated 2026-12-20:
@@ -334,8 +338,8 @@ legacy `KeyHierarchy`/`Vault`/HKDF helpers are isolated in
 `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
 `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
 `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; local
-host JNI cdylib `hyperdrive_android.dll` 2,188,288 bytes, SHA-256
-`79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`, not an
+host JNI cdylib `hyperdrive_android.dll` 2,217,984 bytes, SHA-256
+`BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`, not an
 Android NDK `.so`; service
 `--console` smoke with file creation and clean exit, iSCSI-enabled console smoke
 printing the listener banner on an ephemeral loopback port without persisting
@@ -343,8 +347,9 @@ printing the listener banner on an ephemeral loopback port without persisting
 smoke, desktop window launch/close smoke, PowerShell parse + non-admin guards,
 stub-header C syntax compile). The console/desktop smokes ran on the earlier
 2,840,576-byte service build; the HDP-hardening, 2026-12-20 secret-hygiene/HKDF,
-heartbeat/reconnect, control-server hardening, Android transport/JNI, and
-format-v2 anchor/rekey/legacy-isolation rebuilds passed
+heartbeat/reconnect, control-server hardening, Android transport/JNI,
+format-v2 anchor/rekey/legacy-isolation, and Android format-v2 JNI wiring
+rebuilds passed
 fmt/clippy/tests/release build and their smokes were not repeated. Heartbeat
 detection and lazy `SESSION_RESET` reconnect are loopback-tested only; real
 disconnect recovery remains unverified. Control-server loopback-bind rejection,

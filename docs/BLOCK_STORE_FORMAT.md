@@ -2,9 +2,11 @@
 
 Status: **IMPLEMENTED and TESTED in `android/storage-engine` Rust tests (v1 and
 v2).** Format v2 is used by the Windows service local vault
-(`windows/service/src/vault.rs`). It is **not yet wired into** `android/jni`,
-`android/server`, or the Android app, and no Android device/power-cut test has
-been run. The storage core also provides optional external monotonic rollback
+(`windows/service/src/vault.rs`) and, for new stores, wired through
+`android/jni` and the Android app's Keystore-wrapped volume-key flow (Kotlin/Java
+uncompiled and device-untested here); existing legacy plaintext-v1 stores still
+open unencrypted with no automatic migration. No Android device/power-cut test
+has been run. The storage core also provides optional external monotonic rollback
 anchor constructors (`RollbackAnchor` / `AnchorFile` reference), whole-store
 key-epoch rekey for format v2 (`rekey_with_key` / `rekey_with_password`),
 RAII cleanup of failed creation/rekey temp files, and test-only write/sync
@@ -451,7 +453,8 @@ Unwritten LBAs still read as all-zero bytes without touching the data region.
   rename it over the store file (section 7.4). This is a whole-file operation
   requiring free space in the same directory and exclusive ownership of the
   store; it is not an in-place key-rotation record log, and it is not wired to
-  the Windows vault, Android JNI, server, or app. Format migration remains
+  the Windows vault, Android JNI, server, or app (unanchored v2 create/open is
+  wired on Android; anchors/rekey are not). Format migration remains
   unimplemented.
 - Leftover older-generation journal bytes after a superblock rollback remain
   bounded by what is present on disk and by generation-tag checks: a rolled-back
@@ -465,8 +468,12 @@ Unwritten LBAs still read as all-zero bytes without touching the data region.
   anchored creation) or after the rekey rename. Creation writes and syncs are
   individually ordered (section 7). This is process-level cleanup, not an
   on-disk recovery protocol for a power loss during creation.
-- `android/jni`, `android/server`, and `android/app` still open v1 stores; the
-  v2 path is exercised by storage-engine tests and the Windows service vault.
+- `android/jni` and `android/app` wire unanchored v2 create/open/status for new
+  stores (with a Keystore-wrapped random volume key; no anchor or rekey calls),
+  while existing legacy v1 stores still open unencrypted with no automatic
+  migration; `android/server` does not pass keys or choose store mode itself.
+  Anchors and rekey are exercised by storage-engine tests (and v2 by the
+  Windows service vault) and remain unwired in Android.
 
 ## 7. Write and checkpoint ordering
 

@@ -87,18 +87,21 @@ a Windows computer as the virtual disk host.
   documented in [docs/BLOCK_STORE_FORMAT.md](docs/BLOCK_STORE_FORMAT.md).
 - `android/server`, `android/transport`, `android/jni`: HDP server host, pinned
   TLS 1.3 listener with one-time pairing offers and exporter-bound AUTH, and the
-  Rust JNI boundary used by the Android app. Format-v2 encryption, anchors, and
-  rekey are implemented
-  in the storage engine but are **not yet wired into the Android JNI/app/server
-  path**; only the Windows service vault uses v2 encryption in production code.
+  Rust JNI boundary used by the Android app. The JNI boundary now exposes
+  format-v2 encrypted create/open (`nativeOpenServerEncrypted`) plus encrypted/
+  key-epoch/format-version status getters (38 exports total, all panic-guarded).
+  Rollback anchors and rekey are implemented in the storage engine and Windows
+  vault but are **not yet wired into the Android JNI/app/server path**.
 - `android/app`: Compose UI (edge-to-edge with `safeDrawingPadding`, custom
   light/dark palette, read-only enforces TRIM off in both UI and native call,
   worker-thread polling/actions, sensitive clipboard flag on API 33+),
   `connectedDevice` foreground service, pairing card, Gaming Mode guidance
-  card, and Keystore-wrapped identity. A debug APK was built in an earlier Linux
-  environment; the user reports building the latest APK via GitHub Codespaces
-  and running it on a physical phone (raw build log not supplied). The latest
-  Kotlin edits are **not compiled on this host**.
+  card, Keystore-wrapped identity, and a Keystore-wrapped volume key for new
+  format-v2 encrypted stores (existing legacy plaintext v1 stores still open
+  unencrypted with no automatic migration). A debug APK was built in an earlier
+  Linux environment; the user reports building the latest APK via GitHub
+  Codespaces and running it on a physical phone (raw build log not supplied).
+  The latest Kotlin edits are **not compiled on this host**.
 - `windows/translator`: sans-I/O HDP client/translator (geometry bootstrap,
   chunking, FUA, ordered flush, TRIM, error mapping).
 - `windows/connection`: blocking TCP + pinned TLS 1.3 + exporter-bound HDP AUTH
@@ -176,34 +179,37 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-Results on 2026-12-20 (latest: format-v2 anchor/rekey/fault-injection and
-legacy-isolation pass; earlier control-server, Android transport/JNI,
-heartbeat/reconnect, and HDP/iSCSI/HKDF results remain):
+Results on 2026-12-20 (latest: Android format-v2 JNI wiring and
+Keystore-wrapped volume-key app flow; earlier format-v2 anchor/rekey/
+fault-injection, control-server, Android transport/JNI, heartbeat/reconnect,
+and HDP/iSCSI/HKDF results remain):
 
 - `cargo fmt --all -- --check`: PASS.
 - `cargo clippy --workspace --all-targets -- -D warnings`: PASS.
-- `cargo test --workspace`: **364 passed, 0 failed, 0 ignored** (all Rust tests
-  in the workspace: HDP 72; shared crates 33; Android Rust crates 79; Windows
+- `cargo test --workspace`: **367 passed, 0 failed, 0 ignored** (all Rust tests
+  in the workspace: HDP 72; shared crates 33; Android Rust crates 82; Windows
   crates 180 including `windows/iscsi` 61, `windows/service` 36,
   `windows/connection` 5, `windows/encryption` 20, `windows/desktop` 11,
-  `control-api` 7, `secure-transport` 16). The latest storage pass adds 16
-  tests (storage-engine 39→55: anchor record/file, creation cleanup, torn
-  journal/superblock, sync-failure fault injection, anchored rollback
-  detection/forward-update, and rekey rotation) and isolates legacy
-  `KeyHierarchy`/`Vault` helpers in `hyperdrive_encryption::legacy` and the
-  synthetic `Service` in `hyperdrive_service::legacy` (test counts unchanged).
+  `control-api` 7, `secure-transport` 16). The latest Android pass adds 3
+  tests (`android/jni` 6→9: bad volume-key length rejected before touching the
+  path, encrypted host handshake/write/flush/reopen/status, wrong-key and
+  mode-mismatch errors, and create-on-existing leaving the store intact) and
+  carries the earlier 16 storage/anchor/rekey/fault inject tests plus legacy
+  helper isolation in `hyperdrive_encryption::legacy` and
+  `hyperdrive_service::legacy`.
 - `cargo build --workspace --release`: PASS; release binaries
   `target/release/hyperdrive-service.exe` (2,899,968 bytes, SHA-256
   `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`) and
   `target/release/hyperdrive-desktop.exe` (7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`). The
-  local host cdylib `target/release/hyperdrive_android.dll` is 2,188,288 bytes
-  (SHA-256 `79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`);
+  local host cdylib `target/release/hyperdrive_android.dll` is 2,217,984 bytes
+  (SHA-256 `BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`);
   it is a Windows artifact, not an Android NDK `.so`. The iSCSI-pass
   console/iSCSI smokes
   below were run on the earlier 2,840,576-byte service build; the
   HDP-hardening, secret-hygiene/HKDF, heartbeat/reconnect, control-server
-  hardening, Android transport/JNI, and format-v2 anchor/rekey rebuilds were
+  hardening, Android transport/JNI, format-v2 anchor/rekey, and Android
+  format-v2 JNI wiring rebuilds were
   verified by fmt/clippy/tests/release build and the
   smokes were not repeated.
 - Service console smoke with iSCSI enabled

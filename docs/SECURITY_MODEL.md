@@ -3,7 +3,10 @@
 Status: **PARTIAL IMPLEMENTATION**. Implemented pieces: TLS 1.3 (Rustls 0.23 +
 ring) with exact certificate pinning, mutual certificates, one-time `HDX1:`
 pairing offers, TLS-exporter HDP AUTH with zeroizing AUTH key types; Android
-Keystore AES-256-GCM wrapping of the device identity bundle; Windows
+Keystore AES-256-GCM wrapping of the device identity bundle and of the random
+volume key for new format-v2 stores (app flow uncompiled/device-untested here,
+with legacy plaintext-v1 stores still opening unencrypted and no automatic
+migration); Windows
 current-user DPAPI identity custody and DPAPI-wrapped vault keys; format-v2
 AES-256-GCM at-rest encryption of data slots, journal payloads, and checkpoint
 run lists (Argon2id password KDF or raw/DPAPI key, key verifier,
@@ -20,8 +23,11 @@ in-server loopback bind validation, bounded concurrent connections, and
 per-peer/global invalid-token rate limits;
 versioned IOCTL ABI with validation; Android transport bounded concurrent
 workers (cap 16), dual-stack wildcard binding, monotonic clocks, cancellable
-TLS/pairing reads, and JNI `guard_jni` panic containment/lifecycle-atomic close;
-optional loopback-only,
+TLS/pairing reads, and JNI `guard_jni` panic containment/lifecycle-atomic close,
+with encrypted format-v2 create/open and status getters (38 exports total) wired
+for new Android app stores using a Keystore-wrapped volume key (Kotlin/Java
+uncompiled and device-untested here; legacy plaintext-v1 stores still open
+unencrypted with no migration); optional loopback-only,
 unauthenticated (`AuthMethod=None`) iSCSI target whose in-house loopback tests
 pass and which a user reports using with the real Windows iSCSI Initiator in a
 2026-12-19 field run over ADB forwarding (`service.log` + diagnostics supplied;
@@ -77,9 +83,9 @@ Date: 2026-12-20
 | Asset | Protection today | Gaps / notes |
 | --- | --- | --- |
 | Block data and journal in transit | TLS 1.3 with mutual certificates, client certificate fingerprint allow-list on Android, HDP AUTH over TLS exporter; AUTH key types zeroize on drop and engines borrow configured keys | AUTH profile unreviewed; no device/two-machine verification here; AUTH runs only on a fresh session open, while `SESSION_RESET` reconnect relies on pinned mutual TLS 1.3 |
-| Block data and journal at rest | Format v2 AES-256-GCM for data slots, journal payloads, and checkpoints; HMAC-SHA256-authenticated superblocks with a persisted monotonic nonce allocator; optional external rollback-anchor APIs (`RollbackAnchor`/reference `AnchorFile`) and whole-store `rekey_with_key`/`rekey_with_password` in the storage core (Windows vault uses format v2; Android engine supports v2/anchors/rekey but Android JNI/app still open v1) | Whole-file rollback to an older coherent snapshot is not detectable without trusted external state; `AnchorFile` is a reference checksummed file, not a hardware root of trust, and neither the vault nor Android wires anchors/rekey; rekey is a host-tested whole-file temp+rename rewrite; not wired into the Android app |
+| Block data and journal at rest | Format v2 AES-256-GCM for data slots, journal payloads, and checkpoints; HMAC-SHA256-authenticated superblocks with a persisted monotonic nonce allocator; optional external rollback-anchor APIs (`RollbackAnchor`/reference `AnchorFile`) and whole-store `rekey_with_key`/`rekey_with_password` in the storage core. Windows vault uses format v2; the Android JNI boundary now exposes encrypted v2 create/open plus status getters, and the app creates/opens new stores as encrypted v2 with a Keystore-wrapped volume key while existing legacy plaintext-v1 stores still open unencrypted (Kotlin/Java uncompiled and device-untested here) | Whole-file rollback to an older coherent snapshot is not detectable without trusted external state; `AnchorFile` is a reference checksummed file, not a hardware root of trust; anchors/rekey are not wired into the vault, JNI, or Android app; rekey is a host-tested whole-file temp+rename rewrite; no Android v1→v2 migration or encrypted/plaintext fallback |
 | Android device identity bundle | AES-256-GCM wrapped by Android Keystore key in app-private preferences; `to_bundle()` returns `Zeroizing<Vec<u8>>` and `from_der` verifies the private key matches the certificate | Key is not a non-exportable Keystore TLS key; untested on device; Keystore not always hardware-backed |
-| Android volume key | None | No Keystore-wrapped volume key or encryption UI |
+| Android volume key | Random 256-bit volume key wrapped by an Android Keystore AES-256-GCM key (`hyperdrive_volume_wrapping_key`; Base64 blob in `hyperdrive_secrets`/`wrapped_volume_key`, 62 bytes, version 1, 12-byte IV, 32-byte ciphertext + 16-byte tag, AAD `HDX-VOLUME-KEY-V1`); used for new format-v2 stores; cleared on erase; app passes it only to `nativeOpenServerEncrypted` and zeroes the Java array in `finally`, while JNI holds its copy in `Zeroizing<Vec<u8>>` | Kotlin/Java code uncompiled and device-untested here; Keystore may be software-backed on some devices; raw unwrapped key lives in app/native process memory while the store is open and raw `[u8; 32]` copies inside `storage-engine` are not yet explicitly zeroized; legacy plaintext-v1 stores have no wrapped key and are not migrated; no anchors/rekey UI |
 | Windows service identity | `identity.dpapi` protected with current-user DPAPI (no `CRYPTPROTECT_LOCAL_MACHINE`); identity bundle zeroized in memory and key-match validated on import | Under LocalSystem, DPAPI is machine/service-account bound; not yet verified in SCM install; not portable between accounts |
 | Windows control token | `control.token` (64 hex), compared in constant time; server rejects non-loopback binds inside `start_with_config`; caps concurrent connections (default 16) and rate-limits invalid tokens per peer/global (defaults 5 per 60 s and 32 global, up to 64 tracked peer buckets); client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. A valid token always bypasses the invalid-token limiter, loopback peers share `127.0.0.1` (so the per-peer budget is effectively host-wide), and there is no per-user authorization or protection for a leaked valid token |
 | Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`); `KeyHierarchy`/`Vault` helpers are isolated in `hyperdrive_encryption::legacy`, use RFC 5869 HKDF-SHA256 epoch derivation, and implement `ZeroizeOnDrop` | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; helper epoch keys changed vs older SHA-256 builds and helpers are in-memory/legacy with no persisted derivation compatibility to preserve; vault does not expose rekey/anchor wiring |
@@ -241,15 +247,21 @@ and occupying connection slots. TLS and pairing reads are cancellable in 100 ms
 polling slices under the 10 s I/O timeout so shutdown joins workers promptly.
 Offer expiry, pairing failure windows, and `ServerHost` timestamps use
 monotonic `Instant` elapsed time anchored to the caller-supplied offer epoch,
-not wall-clock `SystemTime`. Every JNI `extern "system"` entry point (34 total)
-runs inside `guard_jni`/`catch_unwind` and converts Rust panics into Java
-`IllegalStateException` (`native panic: ...`) with safe default returns; host
-close is serialized against transport start/registration and removes matching
-transports atomically. Panic containment covers Rust unwinds only (not aborts,
-UB, or FFI misuse), and none of the 34 exports has been invoked through a real
-JVM or device here. `android/jni` uses `unsafe_code = "deny"` with
-`#[allow(unsafe_code)]` only on the JNI wrappers because rustc 1.97.1 rejects
-`#[no_mangle]` under `forbid(unsafe_code)`.
+not wall-clock `SystemTime`. Every JNI `extern "system"` entry point (38 total:
+21 host + 17 transport) runs inside `guard_jni`/`catch_unwind` and converts Rust
+panics into Java `IllegalStateException` (`native panic: ...`) with safe default
+returns; host close is serialized against transport start/registration and
+removes matching transports atomically. `nativeOpenServerEncrypted` (existing
+12 open parameters plus a trailing `byte[] volumeKey`) validates an exact
+32-byte key before touching the path and never includes key bytes in errors;
+`nativeEncrypted`, `nativeKeyEpoch`, and `nativeStoreFormatVersion` expose
+store status. `NativeHost::open`/`NativeOpenConfig`/`NativeError` keep their
+existing behavior, and `NativeBridge.java` mirrors the 38 native
+names/descriptors (source audit only). Panic containment covers Rust unwinds
+only (not aborts, UB, or FFI misuse), and none of the 38 exports has been
+invoked through a real JVM or device here. `android/jni` uses
+`unsafe_code = "deny"` with `#[allow(unsafe_code)]` only on the 38 JNI wrappers
+because rustc 1.97.1 rejects `#[no_mangle]` under `forbid(unsafe_code)`.
 `AuthKey`, `ClientAuth`, and `ServerAuth` implement `Zeroize`/`ZeroizeOnDrop`;
 `ClientAuth`/`ServerAuth` are no longer `Copy`, and the session engines borrow
 configured keys instead of moving or copying them. Because the wire format and
@@ -387,10 +399,14 @@ Implemented in `windows/encryption` and `android/storage-engine`
    helper-derived epoch keys compared with earlier SHA-256 builds, with no
    persisted derivation compatibility to preserve), and the sans-I/O
    toggle/rotation migration state machine is not used by the live vault.
-3. **Android integration is incomplete:** `android/jni`, `android/server`, and
-   the app still open v1 plaintext stores; Keystore-wrapped volume keys, an
-   encryption UI, anchor integration, and rekey UI do not exist. Format v2 is
-   used in production code only by the Windows service local vault.
+3. **Android integration is partial:** the JNI boundary and app now expose
+   unanchored format-v2 encrypted create/open plus status getters for new
+   stores and wrap the random volume key with an Android Keystore AES-256-GCM
+   key (Kotlin/Java uncompiled here, no device/Keystore/power-cut verification).
+   Existing legacy plaintext-v1 stores still open unencrypted with no automatic
+   migration or encrypted/plaintext fallback; anchor integration and rekey UI
+   do not exist. Format v2 is used in production code by the Windows service
+   local vault and by new Android app stores (unverified on device here).
 4. **Creation/rekey cleanup is process-level, not crash recovery:** a
    `PendingFile` RAII guard closes the handle (required on Windows) and removes
    a partial store or rekey temp file when creation/rekey fails before the
@@ -644,13 +660,16 @@ Diagnostic bundles and scrubbing do not exist yet.
    implemented and loopback-tested only.
 4. Unverified driver and device ACL; unsigned binaries; no production signing.
 5. Android OEM storage/Keystore variability and foreground-service restrictions;
-   v2 not integrated in the Android app; device runtime not reproduced here
-   (the user reports building the latest APK in Codespaces and running it on a
-   phone, and the 2026-12-19 field-run `service.log` shows pairing + an
-   `ACTIVE` HDP session over ADB forwarding; raw Gradle/device logs and
-   screenshots were not supplied).
+   encrypted format-v2 store creation/open and Keystore-wrapped volume keys are
+   wired into the app for new stores but uncompiled and device-untested here;
+   legacy plaintext-v1 stores still open unencrypted with no automatic
+   migration; device runtime not reproduced here (the user reports building
+   the latest APK in Codespaces and running it on a phone, and the 2026-12-19
+   field-run `service.log` shows pairing + an `ACTIVE` HDP session over ADB
+   forwarding; raw Gradle/device logs and screenshots were not supplied).
 6. Windows/Android DPAPI/Keystore custody behavior under actual service/device
-   accounts not yet verified.
+   accounts not yet verified; Keystore may be software-backed, and unwrapped
+   volume-key material is in process memory while a store is open.
 7. Remote block storage exposes NTFS to latency/disconnects; data integrity
    depends on strict flush and failure semantics that are not end-to-end tested.
 8. Users can misconfigure capacity or choose DPAPI/password modes they cannot
@@ -667,11 +686,14 @@ Diagnostic bundles and scrubbing do not exist yet.
     Management/NTFS output, TRIM/`unmaps=0`, reconnect, and benchmarks
     unverified).
 11. Users may mistakenly expect disk-level encryption from the iSCSI target:
-    the target adds no at-rest encryption itself; the phone's v1 plaintext or
-    v2 policy governs the exported image (v2 is not wired into the Android app
-    yet). The Windows vault is separate from the exported phone disk.
-12. Android transport/JNI hardening is loopback/host-tested only: the 34 JNI
-    exports have not run through a real JVM/device, the Android app still opens
-    plaintext v1 stores, and panic containment catches Rust unwinds only.
+    the target adds no at-rest encryption itself; the phone's store policy
+    governs the exported image (new Android stores use encrypted v2 while
+    legacy plaintext-v1 stores stay plaintext until erased/recreated). The
+    Windows vault is separate from the exported phone disk.
+12. Android transport/JNI hardening is loopback/host-tested only: the 38 JNI
+    exports have not run through a real JVM/device, new stores use encrypted v2
+    with a Keystore-wrapped key while legacy plaintext-v1 stores still open
+    unencrypted (no migration), anchors/rekey UI are absent, and panic
+    containment catches Rust unwinds only.
     `session_gate` serves one active HDP session at a time (extra paired clients
     wait and occupy connection slots), and loopback peers share `127.0.0.1`.

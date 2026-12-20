@@ -2,15 +2,20 @@
 
 Status: **PARTIAL**. The Rust block-store core (including the format-v2 AES-256-GCM at-rest core, optional external monotonic rollback-anchor APIs with reference `AnchorFile`, and whole-store rekey), HDP adapter, server host, TLS
 transport/pairing runtime, JNI boundary, and a Compose
-app/foreground-service scaffold with Keystore-wrapped identity and pairing UI
+app/foreground-service scaffold with Keystore-wrapped identity and volume key,
+pairing UI, and encrypted format-v2 store creation for new stores
 exist. The native library cross-compiles for `arm64-v8a`, `armeabi-v7a`, and
 `x86_64`, and a debug APK builds on Linux (historical run; this Windows host has
 no Android SDK/NDK/Gradle). The user reports building the latest APK in GitHub
 Codespaces and running it on a physical phone (raw Gradle/APK log and device
-screenshots not supplied; not reproduced here). Format-v2 encryption, anchors,
-and rekey are tested
-in `storage-engine` but are **not wired into** `jni`, `server`, or the Android
-app; the Android app still opens plaintext v1 stores. No Android device or
+screenshots not supplied; not reproduced here). The `jni` boundary now exposes
+format-v2 encrypted create/open (`nativeOpenServerEncrypted`) plus encrypted/
+key-epoch/format-version status getters (38 exports total), and the app uses
+them for new stores with an Android Keystore-wrapped random volume key
+(`VolumeKeyStore`; Kotlin/Java uncompiled and device-untested here). Existing
+legacy plaintext v1 stores still open unencrypted with no automatic migration or
+mode fallback; anchors and rekey remain tested in `storage-engine` but are **not
+wired into** `jni`, `server`, or the Android app. No Android device or
 emulator run is reproduced on this host, and SAF picker, QR/scanner pairing
 flow, discovery, USB mass-storage emulation, or per-computer permissions UI
 do not exist yet; the proposed HDP AUTH profile awaits independent security
@@ -29,18 +34,28 @@ Implemented modules:
   clocks, cancellable TLS/pairing reads, and session cleanup (Rust; 13 tests:
   3 unit + 10 loopback).
 - `jni/`: `hyperdrive-android-jni` crate producing `libhyperdrive_android.so`;
-  exposes `NativeHost`, identity generation, transport lifecycle/pairing, and
-  `com.hyperdrive.mobile.NativeBridge`. All 34 JNI exports are wrapped in
-  panic containment (`guard_jni` → Java `IllegalStateException`), host close
-  removes transports atomically under a lifecycle lock, and the crate mirrors
-  workspace lints with `unsafe_code = "deny"` plus wrapper-only
-  `#[allow(unsafe_code)]` (required for `#[no_mangle]` on rustc 1.97.1).
+  exposes `NativeHost`, identity generation, transport lifecycle/pairing,
+  format-v2 encrypted open (`NativeHost::open_encrypted`,
+  `nativeOpenServerEncrypted` with trailing `byte[] volumeKey`, exact-32-byte
+  validation before touching the path, JNI copy held in `Zeroizing<Vec<u8>>`,
+  no key bytes in errors), `nativeEncrypted`/`nativeKeyEpoch`/
+  `nativeStoreFormatVersion` status getters, and
+  `com.hyperdrive.mobile.NativeBridge` (mirrors all 38 exports; source audit
+  only, not JVM-tested here). All 38 JNI exports (21 host + 17 transport) are
+  wrapped in panic containment (`guard_jni` → Java `IllegalStateException`),
+  host close removes transports atomically under a lifecycle lock, and the
+  crate mirrors workspace lints with `unsafe_code = "deny"` plus wrapper-only
+  `#[allow(unsafe_code)]` (required for `#[no_mangle]` on rustc 1.97.1);
+  9 tests (3 unit + 6 host).
 - `app/`: Material 3 Compose control screen with custom storage sizing
   (1 MB–16 TB in MB/GB/TB, 10/30/64/128 GB presets, default 10 GB), dark/light
   theme, `connectedDevice` foreground service, persistent notification with
-  stop action, confirmed local-store erase, pairing card (advertised address,
+  stop action, confirmed local-store erase (deletes store, clears wrapped
+  volume key, rotates disk UUID), pairing card (advertised address,
   copyable one-time code/expiry, paired fingerprints, forget-all), Keystore
-  AES-GCM wrapping of the device identity bundle, and native status counters.
+  AES-GCM wrapping of the device identity bundle and of the new-store volume
+  key (`VolumeKeyStore`), and native status counters including store format
+  and key epoch.
 
 Still planned:
 
@@ -50,12 +65,11 @@ Still planned:
   transport selection, per-computer permissions/revocation, active-session
   controls, and a hardware-backed non-exportable Keystore identity key.
 - `ui/`: full product screens (security, computers, diagnostics, recovery).
-- SAF location support and full at-rest store/journal encryption/migration
-  integration in the Android app (format-v2 encryption, optional anchored
-  rollback detection, and rekey exist and are tested in `storage-engine` with
-  reference `AnchorFile` only; Keystore-wrapped volume keys, a hardware-backed
-  anchor, encryption/rekey UI, Android JNI wiring, and v1→v2 migration remain
-  planned).
+- SAF location support and full at-rest store encryption coverage: new stores
+  use format-v2 AES-256-GCM via the Keystore-wrapped volume key, while optional
+  anchored rollback detection (`RollbackAnchor`/reference `AnchorFile`),
+  whole-store rekey, a hardware-backed monotonic anchor, rekey UI, explicit
+  v1→v2 migration, and legacy plaintext-store conversion remain planned.
 
 ## Build
 
@@ -103,19 +117,29 @@ compileSdk/targetSdk 36, minSdk 26, Java bytecode target 17, NDK 27.2.12479018.
 - Stores the block image under app-specific external files storage
   (`Android/data/com.hyperdrive.mobile/files/storage/hyperdrive.hdx`), falling
   back to app-internal files if external storage is unavailable.
-- Persists a random nonzero disk UUID in app-private preferences and generates a
-  fresh random server nonce and session ID for each host open.
+- Persists a random nonzero disk UUID in app-private preferences, creates
+  encrypted format-v2 stores for new stores with a random 256-bit volume key
+  wrapped by an Android Keystore AES-256-GCM key (`hyperdrive_volume_wrapping_key`;
+  Base64 blob in `hyperdrive_secrets`/`wrapped_volume_key`, 62 bytes version 1
+  with 12-byte IV and 32+16-byte ciphertext, AAD `HDX-VOLUME-KEY-V1`), and
+  generates a fresh random server nonce and session ID for each host open.
+  Existing stores with no wrapped key use the legacy plaintext-v1 path (no
+  automatic migration or encrypted/plaintext fallback). The raw volume key is
+  passed to `nativeOpenServerEncrypted` and zeroed in the service's `finally`.
 - Starts/stops the Rust HDP host inside a foreground service with a
   `connectedDevice` notification and stop action.
 - Displays native state, capacity, allocated blocks, committed sequence,
-  pending requests, recovery counters, generation, journal bytes, and policy.
+  pending requests, recovery counters, generation, journal bytes, policy,
+  store format, and key epoch.
 - Lets the user enter any capacity from 1 MB to 16 TB with decimal values and
   MB/GB/TB units, plus quick 10 GB, 30 GB, 64 GB, and 128 GB presets. New
   stores default to 10 GB. Capacity is logical/sparse and grows as data is
   written.
-- Shows existing-store state and offers a confirmation dialog to erase the
-  local store so it can be recreated at a different size. Existing store
-  geometry is otherwise fixed.
+- Shows existing-store state (including whether it is encrypted v2 or legacy
+  plaintext v1) and offers a confirmation dialog to erase the local store so it
+  can be recreated at a different size; erasing also clears any wrapped volume
+  key and rotates the disk UUID. Existing store geometry and format are
+  otherwise fixed, and legacy v1 stores are not migrated in place.
 - Starts a pinned TLS 1.3 listener on `0.0.0.0:0` with `require_auth = true`
   when the local host is started, creates/cancels 120-second one-time pairing
   codes (`HDX1:<base64url>`), persists paired-client certificate fingerprints,
@@ -146,12 +170,13 @@ compileSdk/targetSdk 36, minSdk 26, Java bytecode target 17, NDK 27.2.12479018.
   (`RollbackAnchor`/reference `AnchorFile`, which is a checksummed file and not
   a hardware root of trust) and whole-store `rekey_with_key`/
   `rekey_with_password` (epoch+1, fresh salt/verifier, temp file + atomic
-  rename). However, the
-  Android app/JNI/server still use plaintext v1 stores: no Android
-  Keystore-wrapped volume key, no encryption/rekey UI, no anchored-store
-  wiring, and no migration flow. The
-  Keystore key wraps only the identity bundle; the disk UUID in preferences is
-  not a secret key.
+  rename). New Android stores now use unanchored format-v2 encryption through
+  JNI with the Keystore-wrapped volume key, and the UI shows store format/key
+  epoch. Still missing: anchor integration, rekey UI/wiring, a hardware-backed
+  monotonic anchor, explicit v1→v2 migration, and device verification. Legacy
+  plaintext-v1 stores still open unencrypted without automatic migration.
+  Keystore may be software-backed, and an unwrapped volume key lives in process
+  memory while the store is open.
 - No SAF location picker, backups, multi-store management, or complete product
   UI.
 - No foreground-service or UI runtime test on a device/emulator is reproduced
@@ -182,27 +207,27 @@ the historical APK/Gradle/JVM steps above are not reproduced here. The user
 reports building the latest APK in GitHub Codespaces and running it on a
 physical phone; the 2026-12-19 field-run `service.log` shows pairing and an
 `ACTIVE` HDP connection over ADB forwarding, but raw Gradle/APK output and
-device screenshots were not supplied. The Rust workspace passes **364 tests**
-on Windows (`docs/TEST_RESULTS.md`), including **79 Android Rust tests**:
+device screenshots were not supplied. The Rust workspace passes **367 tests**
+on Windows (`docs/TEST_RESULTS.md`), including **82 Android Rust tests**:
 storage-engine 55 (unit 13: 2 anchor + 2 crypto + 1 format + 8 store
 fault-injection/cleanup tests; service 4; store 38: 32 earlier + 6
-anchor/rollback/rekey integration tests), server host 5, JNI 6
-(2 unit + 4 host), and transport 13 (3 unit + 10 loopback, including
+anchor/rollback/rekey integration tests), server host 5, JNI 9
+(3 unit + 6 host, including encrypted create/open/status, wrong-key/mode
+errors, create-on-existing protection, and bad-key-length rejection), and
+transport 13 (3 unit + 10 loopback, including
 first-frame `SESSION_RESET` resumption of a suspended session without a new
 session/AUTH, stray-reset rejection, stalled TLS/pairing concurrency, active
 session pairing, wildcard IPv4/IPv6 probing, and the 16-connection cap). The
 2026-12-20 passes updated Android transport/JNI sources for the private pairing
-accessors, `Zeroizing` identity bundle (JNI helper is generic over
-`AsRef<[u8]>`), heartbeat/reconnect session resumption, concurrent bounded
-workers, dual-stack binding, monotonic clocks, cancellable reads, and JNI
-panic/lifecycle hardening, and added format-v2 storage-core anchor/rekey/cleanup
-APIs with host-only tests; they were not rebuilt as an NDK `.so` or run
-through a JVM/device here. The latest Kotlin UI/service edits (`MainActivity.kt`,
-`HyperDriveService.kt`, `AndroidManifest.xml`: edge-to-edge + `safeDrawingPadding`,
-custom light/dark palette, read-only forcing TRIM off, worker-thread
-polling/actions, sensitive clipboard on API 33+, Gaming guidance card,
-`adjustResize`) are **uncompiled on this host**; user-reported Codespaces build
-is not independently logged here. See
+accessors, `Zeroizing` identity bundle, heartbeat/reconnect session resumption,
+concurrent bounded workers, dual-stack binding, monotonic clocks, cancellable
+reads, JNI panic/lifecycle hardening, format-v2 storage-core anchor/rekey/cleanup
+APIs, and (latest) encrypted JNI create/open + status getters with the
+Keystore-wrapped volume-key app flow (new `VolumeKeyStore.kt`, changes to
+`HyperDriveService.kt`, `StorageFiles.kt`, `MainActivity.kt`, and
+`NativeBridge.java`); they were not rebuilt as an NDK `.so` or run through a
+JVM/device here. The latest Kotlin/Java edits are **uncompiled on this host**;
+user-reported Codespaces build is not independently logged here. See
 [../docs/TEST_RESULTS.md](../docs/TEST_RESULTS.md) and
 [../docs/KNOWN_LIMITATIONS.md](../docs/KNOWN_LIMITATIONS.md).
 

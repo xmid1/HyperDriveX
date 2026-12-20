@@ -9,8 +9,8 @@ use hdp::session::{
     ClientConfig, ClientEvent, ClientSession, ResponsePayload, SessionError, SessionState, Timeouts,
 };
 use hdp::{Frame, FrameDecoder, SESSION_FLAG_ALLOW_TRIM, SESSION_FLAG_READ_ONLY, WRITE_FLAG_FUA};
-use hyperdrive_android::{NativeHost, NativeOpenConfig};
-use hyperdrive_storage::{StoragePolicy, BLOCK_SIZE};
+use hyperdrive_android::{NativeError, NativeHost, NativeOpenConfig};
+use hyperdrive_storage::{StoragePolicy, StoreError, BLOCK_SIZE};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -97,8 +97,7 @@ struct Harness {
     now: u64,
 }
 
-fn open_at(path: &Path, create: bool, policy: StoragePolicy) -> (Harness, Vec<ClientEvent>) {
-    let host = NativeHost::open(path, config(create, policy)).expect("open native host");
+fn start_harness(host: NativeHost) -> (Harness, Vec<ClientEvent>) {
     let mut client = ClientSession::new(client_config()).expect("create client");
     let started = client.start([0x11; 16], 0).expect("start client");
     let mut harness = Harness {
@@ -108,6 +107,22 @@ fn open_at(path: &Path, create: bool, policy: StoragePolicy) -> (Harness, Vec<Cl
     };
     let events = harness.exchange(started.frames);
     (harness, events)
+}
+
+fn open_at(path: &Path, create: bool, policy: StoragePolicy) -> (Harness, Vec<ClientEvent>) {
+    let host = NativeHost::open(path, config(create, policy)).expect("open native host");
+    start_harness(host)
+}
+
+fn open_encrypted_at(
+    path: &Path,
+    create: bool,
+    policy: StoragePolicy,
+    key: [u8; 32],
+) -> (Harness, Vec<ClientEvent>) {
+    let host = NativeHost::open_encrypted(path, config(create, policy), key)
+        .expect("open encrypted native host");
+    start_harness(host)
 }
 
 impl Harness {
@@ -276,6 +291,122 @@ fn feed_accepts_fragmented_handshake_chunks() {
         .iter()
         .any(|event| matches!(event, ClientEvent::Opened { .. })));
     assert_eq!(host.state(), SessionState::Active);
+}
+
+#[test]
+fn encrypted_host_roundtrip_queries_and_mode_errors() {
+    let file = TestFile::new("encrypted");
+    let key = [0x5a; 32];
+    let wrong_key = [0x11; 32];
+    let data = block(9);
+    {
+        let (mut harness, events) =
+            open_encrypted_at(file.path(), true, StoragePolicy::default(), key);
+        assert_eq!(harness.client.state(), SessionState::Active);
+        assert_eq!(harness.host.state(), SessionState::Active);
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, ClientEvent::Opened { .. })));
+        assert!(harness.host.is_encrypted());
+        assert_eq!(harness.host.key_epoch(), 1);
+        assert_eq!(harness.host.format_version(), 2);
+        let write = harness
+            .client
+            .begin_write(5, 1, WRITE_FLAG_FUA, data.clone(), harness.now)
+            .unwrap();
+        let events = harness.request(write.frame);
+        assert!(matches!(response(&events), ResponsePayload::BlockWrite(_)));
+        let flush = harness.client.begin_flush(1, harness.now).unwrap();
+        let events = harness.request(flush.frame);
+        assert!(matches!(response(&events), ResponsePayload::Flush(_)));
+        assert_eq!(harness.host.allocated_blocks(), 1);
+    }
+    {
+        let (mut harness, _) = open_encrypted_at(file.path(), false, StoragePolicy::default(), key);
+        assert!(harness.host.is_encrypted());
+        assert_eq!(harness.host.key_epoch(), 1);
+        assert_eq!(harness.host.format_version(), 2);
+        let read = harness.client.begin_read(5, 1, 0, harness.now).unwrap();
+        let events = harness.request(read.frame);
+        let ResponsePayload::BlockRead(read) = response(&events) else {
+            panic!("expected read response");
+        };
+        assert_eq!(read.data, data);
+    }
+    let error = NativeHost::open_encrypted(
+        file.path(),
+        config(false, StoragePolicy::default()),
+        wrong_key,
+    )
+    .expect_err("wrong key must be rejected");
+    let message = error.to_string();
+    assert!(
+        matches!(error, NativeError::Store(StoreError::WrongKey)),
+        "{message}"
+    );
+    let error = NativeHost::open(file.path(), config(false, StoragePolicy::default()))
+        .expect_err("legacy plaintext open must reject encrypted store");
+    let message = error.to_string();
+    assert!(
+        matches!(error, NativeError::Store(StoreError::Encrypted)),
+        "{message}"
+    );
+
+    let legacy = TestFile::new("legacy");
+    {
+        let (harness, _) = open_at(legacy.path(), true, StoragePolicy::default());
+        assert!(!harness.host.is_encrypted());
+        assert_eq!(harness.host.key_epoch(), 0);
+        assert_eq!(harness.host.format_version(), 1);
+    }
+    let error =
+        NativeHost::open_encrypted(legacy.path(), config(false, StoragePolicy::default()), key)
+            .expect_err("encrypted open must reject plaintext store");
+    let message = error.to_string();
+    assert!(
+        matches!(error, NativeError::Store(StoreError::NotEncrypted)),
+        "{message}"
+    );
+}
+
+#[test]
+fn encrypted_create_refuses_existing_file_without_corrupting_store() {
+    let file = TestFile::new("encrypted-create-existing");
+    let key = [0x6b; 32];
+    let data = block(4);
+    {
+        let (mut harness, _) = open_encrypted_at(file.path(), true, StoragePolicy::default(), key);
+        let write = harness
+            .client
+            .begin_write(2, 1, WRITE_FLAG_FUA, data.clone(), harness.now)
+            .unwrap();
+        let events = harness.request(write.frame);
+        assert!(matches!(response(&events), ResponsePayload::BlockWrite(_)));
+        let flush = harness.client.begin_flush(1, harness.now).unwrap();
+        let events = harness.request(flush.frame);
+        assert!(matches!(response(&events), ResponsePayload::Flush(_)));
+    }
+    let before = fs::read(file.path()).expect("read existing store");
+    assert!(!before.is_empty());
+    let error =
+        NativeHost::open_encrypted(file.path(), config(true, StoragePolicy::default()), key)
+            .expect_err("create on existing store must fail");
+    match error {
+        NativeError::Store(StoreError::Io(error)) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    let after = fs::read(file.path()).expect("read existing store after rejected create");
+    assert_eq!(before, after);
+
+    let (mut harness, _) = open_encrypted_at(file.path(), false, StoragePolicy::default(), key);
+    let read = harness.client.begin_read(2, 1, 0, harness.now).unwrap();
+    let events = harness.request(read.frame);
+    let ResponsePayload::BlockRead(read) = response(&events) else {
+        panic!("expected read response");
+    };
+    assert_eq!(read.data, data);
 }
 
 #[test]

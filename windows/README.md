@@ -1,14 +1,14 @@
 # HyperDrive Desktop (Windows)
 
 Status: **IMPLEMENTED on Windows; partially verified.** The Rust workspace
-builds on Windows and all 364 workspace tests pass on the Windows host (see
+builds on Windows and all 367 workspace tests pass on the Windows host (see
 `../docs/TEST_RESULTS.md`), including 72 `hdp` tests, 16 `secure-transport`,
 20 `encryption`, 7 `control-api`, 5 connection runtime, 61 tests for the
 in-house loopback iSCSI target, 55 for `android/storage-engine` (incl. format-v2
-anchors/rekey/fault injection), and 36 for the service. Release binaries
+anchors/rekey/fault injection), 9 for `android/jni`, and 36 for the service. Release binaries
 `hyperdrive-service.exe` and `hyperdrive-desktop.exe` were built and
-smoke-tested (the latest 2026-12-20 format-v2 anchor/rekey/legacy-isolation
-rebuild passed tests/release build and rebuilt both binaries; the
+smoke-tested (the latest 2026-12-20 Android format-v2 JNI wiring rebuild passed
+tests/release build with unchanged service/desktop binaries; the
 console/iSCSI smokes were run on the earlier 2,840,576-byte build; later
 rebuilds were not smoke-tested). The kernel driver package
 and installer/SCM path remain unverified. The loopback iSCSI target is verified
@@ -201,25 +201,26 @@ runtime/vault/control-server modules are unchanged).
 ## Verified on this host
 
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D
-  warnings`, `cargo test --workspace`: PASS (364 tests, including 72 `hdp`, 16
+  warnings`, `cargo test --workspace`: PASS (367 tests, including 72 `hdp`, 16
   `secure-transport`, 20 `encryption`, 7 `control-api`, 5 connection, 61
   `hyperdrive-iscsi`, 55 `hyperdrive-storage` incl. 13 unit + 4 service + 38
-  store tests, 36 service, 11 desktop; legacy helpers isolated in
-  `hyperdrive_encryption::legacy` and `hyperdrive_service::legacy` with counts
-  unchanged).
-- Release build of service and desktop (2026-12-20 format-v2
-  anchor/rekey/legacy-isolation pass): PASS (`hyperdrive-service.exe`
+  store tests, 9 `android/jni`, 36 service, 11 desktop; legacy helpers isolated
+  in `hyperdrive_encryption::legacy` and `hyperdrive_service::legacy` with
+  counts unchanged).
+- Release build of service and desktop (2026-12-20 Android format-v2 JNI
+  wiring pass): PASS (`hyperdrive-service.exe`
   2,899,968 bytes, SHA-256
   `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
   `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
   `171BCF4F2695C09A20A0E7C91029538BEF3AD07B12BC4A97C0F0D1B53329B130`; local host
-  JNI cdylib `target/release/hyperdrive_android.dll` 2,188,288 bytes, SHA-256
-  `79C56E810750C7EE143CA760A1C4BCFEF4033CF6D7B72534E4506A7C0BA49FFD`, not an
+  JNI cdylib `target/release/hyperdrive_android.dll` 2,217,984 bytes, SHA-256
+  `BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`, not an
   Android NDK `.so`). The
   console/iSCSI smoke rows below were run on the earlier 2,840,576-byte
   service build; the HDP-hardening, secret-hygiene/HKDF, heartbeat/reconnect,
-  control-server hardening, Android transport/JNI, and format-v2
-  anchor/rekey/legacy-isolation rebuilds passed fmt/clippy/tests/release build
+  control-server hardening, Android transport/JNI, format-v2
+  anchor/rekey/legacy-isolation, and Android format-v2 JNI wiring rebuilds
+  passed fmt/clippy/tests/release build
   and their smokes were not repeated.
 - Service integration tests (`tests/runtime.rs`, 11 tests): transport-loss
   suspension and lazy `SESSION_RESET` reconnect preserving the session ID

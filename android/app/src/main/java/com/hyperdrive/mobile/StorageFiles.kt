@@ -24,6 +24,9 @@ data class HostSnapshot(
     val journalBytesUsed: Long = 0,
     val readOnly: Boolean = false,
     val allowTrim: Boolean = false,
+    val encrypted: Boolean = false,
+    val keyEpoch: Long = 0,
+    val storeFormatVersion: Long = 0,
     val storeFile: String = "",
     val storeExists: Boolean = false,
     val lastError: String? = null,
@@ -58,6 +61,23 @@ object StorageFiles {
 
     fun storeFile(context: Context): File = File(directory(context), STORE_FILE)
 
+    private fun randomDiskUuid(): ByteArray {
+        val random = SecureRandom()
+        val uuid = ByteArray(16)
+        do {
+            random.nextBytes(uuid)
+        } while (uuid.all { it.toInt() == 0 })
+        return uuid
+    }
+
+    private fun persistDiskUuid(context: Context, uuid: ByteArray) {
+        val encoded = Base64.getEncoder().encodeToString(uuid)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.edit().putString(KEY_DISK_UUID, encoded).commit()) {
+            throw IllegalStateException("Could not persist disk UUID")
+        }
+    }
+
     fun diskUuid(context: Context): ByteArray {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val stored = prefs.getString(KEY_DISK_UUID, null)
@@ -67,13 +87,12 @@ object StorageFiles {
                 return decoded
             }
         }
-        val random = SecureRandom()
-        val uuid = ByteArray(16)
-        do {
-            random.nextBytes(uuid)
-        } while (uuid.all { it.toInt() == 0 })
-        val encoded = Base64.getEncoder().encodeToString(uuid)
-        prefs.edit().putString(KEY_DISK_UUID, encoded).commit()
+        return rotateDiskUuid(context)
+    }
+
+    fun rotateDiskUuid(context: Context): ByteArray {
+        val uuid = randomDiskUuid()
+        persistDiskUuid(context, uuid)
         return uuid
     }
 
