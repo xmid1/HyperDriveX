@@ -212,7 +212,12 @@ $msbuildArgs = @(
     "/p:Configuration=$Configuration"
     "/p:Platform=$Platform"
     "/p:SignMode=Off"
-    "/p:WDKContentRoot=$kitsRoot"
+    # Command-line properties are global and cannot be normalized by the WDK
+    # Toolset.props (HasTrailingSlash). The doubled backslash survives
+    # PowerShell 5.1 native-argument quoting as one trailing backslash;
+    # without it Toolset.props builds a malformed path and skips
+    # WindowsDriver.Default.props.
+    "/p:WDKContentRoot=$kitsRoot\\"
     "/p:WDKBuildFolder=$wdkBuildFolder"
     "/v:minimal"
 )

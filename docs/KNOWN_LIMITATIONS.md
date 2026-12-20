@@ -201,13 +201,19 @@ exists.
 - **2026-12-20 VM update (still unverified):** a disposable Windows 11 VM now
   has VS 2022 Build Tools, Windows SDK `10.0.26100.0`, WDK `10.1.26100.6584`,
   the `WindowsKernelModeDriver10.0` toolset, and Spectre-mitigated runtimes.
-  The first `build-driver.ps1` runs reached MSVC but failed with
+  The first `build-driver.ps1` run reached MSVC but failed with
   `C1083: ntddk.h`; MSBuild evaluated `WDKBuildFolder=10.0` while the WDK
   targets are installed under `build\10.0.26100.0`, so the WDK imports were
-  skipped. `build-driver.ps1` now discovers the installed build folder and
-  passes `WDKContentRoot`/`WDKBuildFolder` to MSBuild, but the corrected build
-  has not been rerun. There is still no real WDK-linked `.sys`, no Inf2Cat
-  `.cat`, and no install/test evidence.
+  skipped. `build-driver.ps1` was updated to discover the installed build
+  folder and pass `WDKContentRoot`/`WDKBuildFolder` to MSBuild. A second VM run
+  (`04c4f65`) got past the include failure but failed in
+  `WindowsDriver.common.targets` with `MSB4086` on empty
+  `TargetPlatformVersion_CO`: PowerShell 5.1 stripped the trailing backslash
+  from the passed `WDKContentRoot`, so `WindowsDriver.Default.props` was
+  skipped. The script now passes a doubled trailing backslash (verified only
+  with a local PowerShell 5.1 + MSBuild argument probe, not a full build), and
+  the corrected script has not been rerun on the VM. There is still no real
+  WDK-linked `.sys`, no Inf2Cat `.cat`, and no install/test evidence.
 - **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage

@@ -923,9 +923,44 @@ path.
 `driver/build-driver.ps1` now discovers the `build\<version>` directory that
 contains `WindowsDriver.common.targets`, matches it against the installed
 Storport header version, and passes both `/p:WDKContentRoot=...` and
-`/p:WDKBuildFolder=...` to MSBuild. The corrected script has not yet been run
-on the VM, so there is still no `.sys`, `.inf`, or `.cat` artifact from a real
+`/p:WDKBuildFolder=...` to MSBuild.
+
+### 10.1 Second VM build attempt and trailing-slash fix (2026-12-20)
+
+After pulling `04c4f65`, the VM reran
+`.\driver\build-driver.ps1 -Configuration Release -Platform x64`. Preflight
+found `storport.h` (1 version), `storport.lib`, `WDK build folder:
+10.0.26100.0`, and the `WindowsKernelModeDriver10.0` toolset. The `ntddk.h`
+include error did not recur; the build instead failed in the WDK targets
+before compiling any source file:
+
+```text
+C:\Program Files (x86)\Windows Kits\10\build\10.0.26100.0\WindowsDriver.common.targets(185,26): error MSB4086: A numeric comparison was attempted on "$(TargetPlatformVersion_CO)" that evaluates to "" instead of a number, in condition "'$(WindowsTargetPlatformVersion)' > '$(TargetPlatformVersion_CO)' and '$(DriverCFlagAddOn)' != ''". [C:\HyperDriveX\driver\HyperDriveVmd.vcxproj]
+```
+
+Diagnosis: `/p:` properties are MSBuild global properties and cannot be
+reassigned or normalized by the toolset props. The script passed
+`WDKContentRoot` without a trailing backslash, and PowerShell 5.1's
+native-argument quoting dropped the final backslash. Local PowerShell 5.1 +
+MSBuild probes confirmed that `/p:WDKContentRoot=C:\...\Windows Kits\10\`
+reaches MSBuild without a trailing slash, while a doubled backslash reaches
+it with exactly one. Without that trailing slash,
+`Exists('$(WDKContentRoot)build\...\WindowsDriver.Default.props')` evaluated
+false, so the official WDK props were skipped and `TargetPlatformVersion_CO`
+stayed empty; `WindowsDriver.common.targets` still loaded through its own
+explicit build path and evaluated the empty property, producing `MSB4086`.
+The extracted official WDK NuGet `microsoft.windows.wdk.x64` `10.0.26100.6584`
+confirms `TargetPlatformVersion_CO` is defined in
+`build\10.0.26100.0\WindowsDriver.Default.props` (line 23).
+
+`driver/build-driver.ps1` now passes
+`"/p:WDKContentRoot=$kitsRoot\\"` in the MSBuild argument array (the doubled
+backslash in the PowerShell string becomes one trailing backslash at
+MSBuild). This was validated locally with PowerShell parser checks and the
+MSBuild argument probe; the local host has no installed WDK toolset, so no
+full local driver build was possible. The VM has not yet rerun the corrected
+script, so there is still no `.sys`, `.inf`, or `.cat` artifact from a real
 WDK build. Secure Boot remains enabled, test signing is not enabled, and no
 driver has been signed, installed, or run. This section will be updated with
-the full build output, artifact sizes, SHA-256 hashes, and `dumpbin /imports`
-results after the rerun.
+the full build output, artifact sizes, SHA-256 hashes, and
+`dumpbin /imports` results after the rerun.

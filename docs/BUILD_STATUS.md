@@ -555,12 +555,20 @@ Unverified (must not be claimed as verified on this host):
 - Real WDK build progress (2026-12-20): a disposable Windows 11 VM now has VS
   2022 Build Tools, Windows SDK `10.0.26100.0`, WDK `10.1.26100.6584`, the
   `WindowsKernelModeDriver10.0` toolset, and Spectre-mitigated runtimes. The
-  first `build-driver.ps1` runs reached MSVC but failed with
+  first `build-driver.ps1` run reached MSVC but failed with
   `C1083: ntddk.h` because `WDKBuildFolder` evaluated to `10.0` while the WDK
-  targets live under `build\10.0.26100.0`. The script now discovers that
-  folder and passes `WDKContentRoot`/`WDKBuildFolder` to MSBuild. The rerun has
-  not been executed yet, so no `.sys`/`.inf`/`.cat` exists and the driver build
-  remains unverified (details in `TEST_RESULTS.md` section 10).
+  targets live under `build\10.0.26100.0`; the script now discovers that
+  folder and passes `WDKContentRoot`/`WDKBuildFolder` to MSBuild. A second VM
+  run (`04c4f65`) got past the include failure but stopped in
+  `WindowsDriver.common.targets` with `MSB4086` because
+  `TargetPlatformVersion_CO` was empty: PowerShell 5.1 dropped the trailing
+  backslash from `WDKContentRoot`, so `WindowsDriver.Default.props` was not
+  imported. The script now doubles the trailing backslash in the PowerShell
+  argument so MSBuild receives one; locally validated only with PowerShell
+  parser checks and an MSBuild argument probe (no local WDK toolset). The
+  corrected script has not been rerun on the VM yet, so no
+  `.sys`/`.inf`/`.cat` exists and the driver build remains unverified (details
+  in `TEST_RESULTS.md` section 10.1).
 
 ## 5. Remaining high-priority work
 
