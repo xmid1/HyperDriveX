@@ -80,7 +80,7 @@ echo "  Note: an Android device or emulator is still required for runtime tests.
 echo "  Note: /tmp SDK installations are ephemeral."
 
 echo
-echo "The Rust workspace (18 crates: protocol/session, storage/server-host/JNI host boundary, translator/connection/transport, cache/encryption/DPAPI, service, desktop, control API, Windows ABI) can be built/tested on this host if Rust is present."
+echo "The Rust workspace (19 crates: protocol/session, storage/server-host/JNI host boundary, translator/connection/transport, cache/encryption/DPAPI, service, desktop, control API, Windows ABI) can be built/tested on this host if Rust is present."
 echo "The Windows service/desktop release binaries build with: cargo build --release -p hyperdrive-service -p hyperdrive-desktop"
 echo "JVM conformance requires Java and Gradle; the Android debug build also requires the SDK, NDK, cargo-ndk, and Rust Android targets."
 echo "The HyperDriveVmd Storport driver requires Windows 11 + VS 2022 + matching WDK (kernel headers, storport.lib, Inf2Cat), admin rights, and test signing in a disposable VM; see driver/vm-test-plan.md."

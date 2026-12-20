@@ -6,7 +6,9 @@ app/foreground-service scaffold with Keystore-wrapped identity and volume key,
 pairing UI, and encrypted format-v2 store creation for new stores
 exist. The native library cross-compiles for `arm64-v8a`, `armeabi-v7a`, and
 `x86_64`, and a debug APK builds on Linux (historical run; this Windows host has
-no Android SDK/NDK/Gradle). The user reports building the latest APK in GitHub
+no Android SDK/NDK, while OpenJDK 17.0.19 and the checked-in Gradle wrapper
+9.8.2 ran the standalone `protocol/jvm-conformance` harness locally; 28 vectors
+PASS). The user reports building the latest APK in GitHub
 Codespaces and running it on a physical phone (raw Gradle/APK log and device
 screenshots not supplied; not reproduced here). The `jni` boundary now exposes
 format-v2 encrypted create/open (`nativeOpenServerEncrypted`) plus encrypted/
@@ -112,6 +114,15 @@ Pinned build baseline: AGP 9.5.3, Gradle 9.8.2, Kotlin 2.5.0 built-in Kotlin
 plus Compose compiler plugin, Compose BOM 2025.12.01, activity-compose 1.12.4,
 compileSdk/targetSdk 36, minSdk 26, Java bytecode target 17, NDK 27.2.12479018.
 
+CI: `.github/workflows/ci.yml` (added 2026-12-20) has an `android-debug-apk`
+job on `ubuntu-latest` (Temurin Java 17) that installs the three Rust Android
+targets and `cargo-ndk`, ensures SDK platform 36/build-tools 36.0.0 and an NDK,
+runs `android/build-native.sh`, `testDebugUnitTest`, and `assembleDebug`, and
+uploads `hyperdrive-debug-apk-testonly` (14-day retention). That job has **not
+run on GitHub-hosted runners yet**; the APK it produces is debug-signed and
+test-only. The workflow file was validated locally with actionlint 1.7.12 and
+Python YAML parsing only.
+
 ## What the app does
 
 - Stores the block image under app-specific external files storage
@@ -202,9 +213,14 @@ and `./gradlew --no-daemon assembleDebug` produced a debug APK containing all
 three ABI libraries. A host-JVM smoke test loaded the Linux `.so` and verified
 host open/close, identity generation, transport start/port/auth state, pairing
 offer create/cancel, bad-identity rejection, and transport stop. On this
-Windows host (2026-12-19) no Android SDK/NDK/Gradle or device is available, so
-the historical APK/Gradle/JVM steps above are not reproduced here. The user
-reports building the latest APK in GitHub Codespaces and running it on a
+Windows host (2026-12-20) there is still no Android SDK/NDK or device, so the
+historical Android app Gradle/APK/JNI-smoke steps above are not reproduced
+here; separately, the standalone `protocol/jvm-conformance` harness ran locally
+with OpenJDK 17.0.19 and the checked-in Gradle wrapper 9.8.2 (`PASS: 28 HDP v1
+vectors decoded and re-encoded with the JVM CRC32C implementation`), and
+`.github/workflows/ci.yml` now defines `jvm-conformance` and `android-debug-apk`
+jobs on `ubuntu-latest` — but no GitHub-hosted run or artifact exists yet. The
+user reports building the latest APK in GitHub Codespaces and running it on a
 physical phone; the 2026-12-19 field-run `service.log` shows pairing and an
 `ACTIVE` HDP connection over ADB forwarding, but raw Gradle/APK output and
 device screenshots were not supplied. The Rust workspace passes **367 tests**

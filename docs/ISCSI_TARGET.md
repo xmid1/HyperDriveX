@@ -651,6 +651,15 @@ Verified on this Windows host (2026-12-19):
 > uncompiled and the 38 JNI exports have not been run via a real JVM/device.
 > iSCSI-specific results below are unchanged, and real Microsoft
 > Initiator/NTFS/reconnect/TRIM/benchmarks remain unverified here.
+>
+> Later 2026-12-20 CI/JVM-validation pass: workspace total remains **367
+> tests** (no Rust source change; fmt/clippy/release re-run), service/desktop
+> hashes unchanged (2,899,968 and 7,499,776 bytes). The standalone
+> `protocol/jvm-conformance` harness ran locally with OpenJDK 17.0.19 and the
+> checked-in Gradle wrapper 9.8.2 (28 vectors PASS; not the Android app), and
+> `.github/workflows/ci.yml` was added and locally validated with
+> actionlint/YAML/golden-vector checks but has not run on GitHub-hosted runners
+> yet. iSCSI-specific results below remain unchanged.
 
 - `cargo fmt --all -- --check`: clean (rerun after the last code edit; docs-only
   changes after that do not affect Rust formatting).

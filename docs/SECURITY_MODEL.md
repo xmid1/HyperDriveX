@@ -558,7 +558,13 @@ Diagnostic bundles and scrubbing do not exist yet.
 ## 10. Supply chain and updates
 
 - Pin dependency versions and commit the lockfile. The repository has a `.git`
-  history and GitHub `origin/main`, but no CI pipeline yet.
+  history and GitHub `origin/main`. `.github/workflows/ci.yml` (added
+  2026-12-20) requests `contents: read` and defines CI jobs for Rust
+  lint/tests/release builds (Ubuntu/Windows), JVM vector conformance, and
+  Android debug unit tests + a debug-signed test-only APK artifact; it has
+  **not run on GitHub-hosted runners yet** (local actionlint/YAML checks and a
+  local JVM-conformance run only). Dependency/secret scanning, SBOM, and signed
+  builds are not configured.
 - Service/desktop binaries and installer scripts are not code-signed; no update
   mechanism or update signing exists.
 - The kernel driver requires Microsoft attestation/HLK signing for distribution;
@@ -634,7 +640,14 @@ Diagnostic bundles and scrubbing do not exist yet.
   output, TRIM verification (`unmaps=0`), reconnect/read-only tests, iSCSI PDU
   fuzzing, and any authentication design if non-loopback or multi-user use is
   ever considered.
-- Dependency/secret scans in CI; no secrets in repository.
+- Dependency/secret scans in CI; not configured yet (the 2026-12-20 workflow
+  has no audit/secret-scan job); no secrets in repository.
+- CI workflow coverage limits: the workflow runs fmt/clippy/tests/release on
+  GitHub-hosted Ubuntu/Windows runners (Ubuntu excludes DPAPI-bound
+  `hyperdrive-service` tests), JVM conformance, and Android debug unit
+  tests/debug APK, but it has not run on GitHub yet and has no device/emulator,
+  WDK driver, code-signing, benchmark, or dependency/secret-scan jobs; CI
+  artifacts are unsigned test binaries and a debug-signed test-only APK.
 - Independent review before any production security claim.
 
 ## 12. Residual risks

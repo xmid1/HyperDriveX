@@ -49,7 +49,12 @@ a Windows computer as the virtual disk host.
 > service/driver bridge has never talked to a real `HyperDriveVmd` device; the
 > service has not been installed into the SCM or started as LocalSystem; the
 > installer scripts have only been syntax-checked and non-admin-guard-tested;
-> no Android device/emulator or network session was available on this host. For
+> no Android device/emulator or network session was available on this host. The
+> GitHub Actions workflow (`.github/workflows/ci.yml`, added 2026-12-20) has
+> **not run on GitHub-hosted runners yet** (no workflow run/artifact; local
+> actionlint/YAML/vector-drift checks and a local standalone JVM-conformance
+> run only), and the Android app's Kotlin/Compose code remains uncompiled here.
+> For
 > the iSCSI path, a user-reported field run on 2026-12-19 (console-mode
 > service, ADB forwarding to `127.0.0.1:41443`) supplied `service.log` and
 > diagnostics showing the real Microsoft iSCSI Initiator logging in/out
@@ -169,8 +174,14 @@ a Windows computer as the virtual disk host.
 
 ## Verified on this Windows host
 
-Host: Windows, PowerShell 5.1, Rust/Cargo 1.97.1, non-administrator account; no
-WDK kernel headers, no admin rights, no Android device/emulator.
+Host: Windows, PowerShell 5.1, Rust/Cargo 1.97.1, OpenJDK 17.0.19 +
+checked-in Gradle wrapper 9.8.2 (standalone `protocol/jvm-conformance`),
+non-administrator account; no WDK kernel headers, no admin rights, no Android
+SDK/NDK or device/emulator on this host. A CI workflow
+(`.github/workflows/ci.yml`, added 2026-12-20) is defined for Rust
+lint/tests/release builds (Ubuntu/Windows), JVM conformance, and Android debug
+tests/debug APK artifacts, but it has **not run on GitHub-hosted runners yet**;
+see `docs/TEST_RESULTS.md` §9.
 
 ```powershell
 cargo fmt --all -- --check
@@ -186,6 +197,13 @@ and HDP/iSCSI/HKDF results remain):
 
 - `cargo fmt --all -- --check`: PASS.
 - `cargo clippy --workspace --all-targets -- -D warnings`: PASS.
+- `protocol/jvm-conformance` (OpenJDK 17.0.19, checked-in Gradle wrapper 9.8.2):
+  PASS — `28 HDP v1 vectors decoded and re-encoded with the JVM CRC32C
+  implementation` (`BUILD SUCCESSFUL in 2m 17s`); the Android app's
+  Kotlin/Compose code is still uncompiled here.
+- `.github/workflows/ci.yml` local validation only: actionlint 1.7.12 and Python
+  YAML parse pass; golden-vector drift check byte-identical. No GitHub Actions
+  run or artifact exists yet.
 - `cargo test --workspace`: **367 passed, 0 failed, 0 ignored** (all Rust tests
   in the workspace: HDP 72; shared crates 33; Android Rust crates 82; Windows
   crates 180 including `windows/iscsi` 61, `windows/service` 36,
@@ -261,8 +279,10 @@ Results on 2026-12-18 (earlier passes, still present):
   checks, 0 failures** (64-slot queue, completions, cancel/abort/reset, IOCTL
   framing). This is **not** a real WDK build, link, or VM run.
 
-Not reproduced on this host: Android Gradle build/unit tests, Kotlin/JVM
-conformance (the latest Kotlin UI edits are uncompiled here), fuzzing, ARM64
+Not reproduced on this host: Android app Gradle build/unit tests and Kotlin
+app compile (the standalone `protocol/jvm-conformance` harness did run; the
+latest Android app Kotlin/UI edits are uncompiled here), GitHub-hosted CI
+runs/artifacts, fuzzing, ARM64
 driver build, local Service Control Manager install, elevated installer run,
 real Microsoft iSCSI Initiator login / Disk Management / NTFS formatting via
 iSCSI (user-reported in the field run summarized above), and any iSCSI
@@ -393,15 +413,23 @@ scripts/                 Environment check, test, vector helpers
    Windows 11 VM with WDK + Driver Verifier, following
    `driver/vm-test-plan.md`; verify the service driver bridge against the real
    driver (IOCTL exchange) and Disk Management / NTFS behavior.
-3. Reproduce the user-reported Android APK build/phone run (supply Gradle log
-   and device screenshots), wire format-v2 encryption into `android/jni` and
-   the app with Keystore-wrapped volume keys, compile/test the updated Kotlin
-   UI, and test real-device pairing/power-cut behavior.
+3. Build/test the Android app on an SDK/NDK host or in the first CI run
+   (compile updated Kotlin/Compose, Gradle unit tests, three-ABI `.so` + debug
+   APK), supply Gradle/APK logs and device screenshots, and test real-device
+   pairing/Keystore/power-cut behavior. Format-v2 encrypted create/open and
+   Keystore-wrapped volume keys are now wired in source but uncompiled/
+   device-untested; anchors/rekey wiring and v1→v2 migration stay open.
 4. Close the remaining audit items in `docs/AUDIT_AND_ROADMAP.md`
-   (JNI panic safety/lifecycle, Android single-threaded transport, Android v2
-   wiring, per-user control authorization/leaked-valid-token protection,
-   remaining pairing-limiter/zeroization residuals) and commission an
-   independent security review of AUTH/pairing and secret handling.
-   Heartbeat/reconnect and control-server loopback/connection/bad-token limits
-   are implemented and loopback-tested; real field disconnect recovery and
-   multi-user control authorization remain unverified/open.
+   (per-user control authorization/leaked-valid-token protection, remaining
+   pairing-limiter/zeroization residuals, anchors/rekey wiring and v1→v2
+   migration) and commission an independent security review of AUTH/pairing
+   and secret handling. Heartbeat/reconnect, control-server
+   loopback/connection/bad-token limits, Android transport/JNI hardening, and
+   format-v2 JNI/Keystore volume-key wiring are implemented and locally tested
+   to the extent documented; real field disconnect recovery and multi-user
+   control authorization remain unverified/open.
+5. Complete the first GitHub Actions run of `.github/workflows/ci.yml` and
+   record remote job/artifact evidence (currently added and locally validated
+   only); fix any environment-specific failures before adding dependency/secret
+   scanning and signing jobs. The uploaded Windows binaries are unsigned test
+   builds and the APK is debug-signed test-only, not production releases.

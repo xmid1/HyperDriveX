@@ -47,4 +47,4 @@ else
   echo "SKIP: Android SDK or cargo-ndk is not configured; Android unit tests and debug build not run" >&2
 fi
 
-echo "PASS: HDP/protocol, block store/server host (v1+v2), Android JNI/TLS transport, Windows translator/connection/transport/bridge contract, cache/encryption/DPAPI/loopback-iSCSI-target/service/control-API/Windows-ABI, and desktop checks completed (324 tests on the Windows host; Microsoft iSCSI Initiator/Disk Management/NTFS verification, driver build/install/VM tests, and device tests are separate)"
+echo "PASS: HDP/protocol, block store/server host (v1+v2), Android JNI/TLS transport, Windows translator/connection/transport/bridge contract, cache/encryption/DPAPI/loopback-iSCSI-target/service/control-API/Windows-ABI, and desktop checks completed (367 Rust tests on the Windows host; Microsoft iSCSI Initiator/Disk Management/NTFS verification, driver build/install/VM tests, and device tests are separate)"

@@ -16,16 +16,21 @@ local host JNI cdylib `hyperdrive_android.dll` 2,217,984 bytes (SHA-256
 `BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`).
 The console/iSCSI/desktop smokes were last run on an earlier 2,840,576-byte
 service build and were not repeated on this rebuild. No Android
-NDK `.so` or APK was rebuilt here, no Kotlin/Java code was compiled or run on
-this host, and the 38 JNI exports were not invoked through a real JVM or
-device. A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
+NDK `.so` or APK was rebuilt here, the Android app's Kotlin/Compose code was
+not compiled here, and the 38 JNI exports were not invoked through a real JVM
+or device; separately, the standalone `protocol/jvm-conformance` Kotlin/JVM
+harness ran on this host with Java 17 and the checked-in Gradle wrapper
+(Gradle 9.8.2, 28 vectors PASS; see section 9). A GitHub Actions CI workflow
+was added on 2026-12-20 but has **not been executed on GitHub-hosted runners
+yet** (local actionlint/YAML validation and JVM conformance only; section 9).
+A user-reported field run (2026-12-19, console-mode service, ADB forwarding)
 supplies `service.log` + diagnostics showing real Windows iSCSI Initiator
 login/logout cycles, an active 1 GiB session, 41,326 SCSI commands, and zero
 protocol errors; the user reports Disk Management/GPT/NTFS and running
 Counter-Strike 1.6 from the disk, but raw Disk Management/NTFS output and
 benchmarks were not supplied. Kernel driver real build/install/VM tests, SCM
 service install, elevated installer execution, field-run reproduction here,
-TRIM/unmaps, reconnect, Wi-Fi/USB tethering, Android build logs here, and
+TRIM/unmaps, reconnect, Wi-Fi/USB tethering, Android app build logs here, and
 storage benchmarks remain unverified.**
 
 This file separates what was actually executed here, what a user reported
@@ -41,8 +46,8 @@ claims below are limited to the stated evidence and are not reproduced here.
 | Host | Windows x64, PowerShell 5.1, non-administrator account |
 | Rust | rustc / cargo 1.97.1 |
 | Workspace | 19 Rust crates (`Cargo.toml` workspace members) |
-| Build tools present | MSVC 14.44 (`cl.exe`), VS 2022 Build Tools MSBuild, `signtool.exe`, Windows Kits 10.0.22621.0 (no kernel-mode WDK headers), `storport.lib` usable via WDK not available |
-| Not present | Administrator rights, WDK kernel headers / WDK Visual Studio extension, Windows 11 test VM, Android SDK/NDK/Gradle toolchain on this host, Android device/emulator, Java/Kotlin run, network access to a real phone |
+| Build tools present | MSVC 14.44 (`cl.exe`), VS 2022 Build Tools MSBuild, `signtool.exe`, Windows Kits 10.0.22621.0 (no kernel-mode WDK headers), OpenJDK 17.0.19 + checked-in Gradle wrapper (9.8.2; ran `protocol/jvm-conformance`) |
+| Not present | Administrator rights, WDK kernel headers / WDK Visual Studio extension, Windows 11 test VM, Android SDK/NDK on this host, Android device/emulator, Android app Kotlin/Compose compile or Gradle Android build, network access to a real phone |
 
 ## 2. Commands run on this host (2026-12-20)
 
@@ -60,8 +65,18 @@ cargo build --workspace --release
 | `cargo test --workspace` | PASS — **367 passed, 0 failed, 0 ignored** across 43 test harness invocations (34 test binaries with tests + 9 empty unit/test targets) and 18 doc-test suites (0 doc tests) |
 | `cargo build --workspace --release` | PASS (exit 0) |
 
+Additional 2026-12-20 checks for the CI workflow and standalone JVM harness:
+
+| Command | Result |
+| --- | --- |
+| `actionlint .github/workflows/ci.yml` (v1.7.12 in temp) | PASS (no findings) |
+| Python 3.13 `yaml.safe_load` on `.github/workflows/ci.yml` | PASS (4 jobs parsed) |
+| `cargo run -q -p hdp --example gen_vectors` compared with `protocol/test_vectors/hdp_v1_vectors.json` | PASS (byte-identical) |
+| `android\gradlew.bat -p protocol\jvm-conformance --no-daemon --console=plain run` (OpenJDK 17.0.19, wrapper Gradle 9.8.2) | PASS — `BUILD SUCCESSFUL in 2m 17s`; `PASS: 28 HDP v1 vectors decoded and re-encoded with the JVM CRC32C implementation` |
+
 The latest full workspace test log is kept at
-`$env:TEMP\opencode\test-workspace-sub5.log` (70,998 bytes, 61 result lines);
+`$env:TEMP\opencode\test-workspace-sub6.log` (34,408 bytes, 61 result lines);
+the JVM conformance log is at `$env:TEMP\opencode\jvm-conformance-sub6.log`;
 earlier logs remain in the session temp directory.
 
 Release artifacts (`target/release/`, 2026-12-20 local for the Android
@@ -76,7 +91,10 @@ The local host build also produced `target/release/hyperdrive_android.dll`
 (2,217,984 bytes, SHA-256
 `BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`); this is a
 Windows cdylib artifact of `android/jni`, **not** an Android NDK `.so`, and no
-Android/Kotlin/Java-compile/JVM/device execution was performed here.
+Android app/Kotlin/Java compile or device execution was performed here (the
+standalone `protocol/jvm-conformance` harness did run locally with Java 17 and
+the checked-in Gradle wrapper — section 9 — but the 38 JNI exports were not
+invoked through a real JVM).
 
 Earlier local builds (now superseded): the format-v2 anchor/rekey/
 legacy-isolation pass produced local host cdylib `hyperdrive_android.dll`
@@ -601,16 +619,19 @@ the console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
   automated UI/integration test against a live service and phone; the desktop
   UI (sidebar, dialogs, Gaming Mode tab, iSCSI Target tab, clipboard export) is
   covered at the helper logic level plus the process launch smoke.
-- **The latest Android Kotlin UI/APK build was not run on this host.** This
-  host has no Kotlin/Gradle/Android SDK; no device/emulator is attached. The
-  user reports building the latest APK in GitHub Codespaces and running it on
-  a physical phone, and the field-run service log shows a pairing + `ACTIVE`
-  HDP connection through ADB forwarding; raw Gradle/APK output and device
+- **The latest Android app Kotlin UI/APK build was not run on this host.** This
+  host has no Android SDK/NDK or Android app Gradle build; no device/emulator
+  is attached. Locally the standalone `protocol/jvm-conformance` harness ran
+  via the checked-in Gradle wrapper with OpenJDK 17.0.19 (28 vectors PASS;
+  section 9), but that does not compile or run the Android app. The user
+  reports building the latest APK in GitHub Codespaces and running it on a
+  physical phone, and the field-run service log shows a pairing + `ACTIVE` HDP
+  connection through ADB forwarding; raw Gradle/APK output and device
   screenshots were not supplied. Locally, `android/jni`, `android/transport`,
   `android/server`, `windows/connection`, `shared/secure-transport`, and the
   service runtime use loopback/in-process tests, and the iSCSI end-to-end
   tests use a local loopback HDP server rather than a phone. Earlier Android
-  Gradle/JVM checks and debug APK builds were performed in an earlier Linux
+  app Gradle/JVM checks and debug APK builds were performed in an earlier Linux
   environment; see section 6.
 - **Control-server hardening is locally loopback-tested only.** The busy
   rejection, permit release, and invalid-token window recovery tests use
@@ -689,7 +710,12 @@ Recorded in `AUDIT_AND_ROADMAP.md` from earlier work; kept for provenance and
   (28 vectors), 7 Android JUnit tests (5 capacity parser + 2 pairing fingerprint
   formatting), native `.so` cross-builds for `arm64-v8a`/`armeabi-v7a`/`x86_64`,
   JNI symbol/descriptor check, debug APK build, host-JVM JNI smoke, and short
-  fuzz smoke runs.
+  fuzz smoke runs. (2026-12-20 local update: the Kotlin/JVM conformance harness
+  was re-run on this Windows host with OpenJDK 17.0.19 and the checked-in
+  Gradle 9.8.2 wrapper — all 28 vectors passed, see section 9. Android app
+  Kotlin/Compose compile, unit tests, native `.so` cross-builds, debug APK,
+  host-JVM JNI smoke, and fuzz smoke remain historical and are not reproduced
+  here.)
 - A real Android device test using `adb forward tcp:38541 tcp:38541`: TLS 1.3
   pinned pairing + HDP AUTH reached `ACTIVE`, 1 GiB sparse store
   (`262144 × 4096` blocks), write → read matched 4096 bytes, flush reported
@@ -781,3 +807,72 @@ install the unsigned/test-signed driver on a primary machine.
    full), sustained fuzzing (HDP sessions/AUTH/PARTIAL, storage metadata,
    windows-abi, iSCSI PDUs), benchmarks (`diskspd`/`fio`/`iperf3`), Gaming Mode
    idle-CPU measurement, independent security review.
+
+CI note (2026-12-20): `.github/workflows/ci.yml` now defines the Rust/JVM/Android
+compile-and-APK steps above, but it has not run on GitHub-hosted runners yet
+(section 9); this host still has no Android SDK/NDK, APK build, or
+device/emulator tests.
+
+## 9. CI workflow and local validation (2026-12-20)
+
+`.github/workflows/ci.yml` was added as the repository's first GitHub Actions
+workflow. Triggers are pushes to `main`, pull requests, and manual dispatch;
+the workflow requests `contents: read` only and cancels superseded runs per
+ref. Jobs:
+
+- `rust-lint` (`ubuntu-latest`): installs the stable toolchain with rustfmt and
+  clippy, caches Cargo builds, runs `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, and a golden HDP
+  vector drift check (`cargo run -q -p hdp --example gen_vectors` compared
+  with `protocol/test_vectors/hdp_v1_vectors.json`).
+- `rust-test` (`ubuntu-latest` and `windows-latest`, `fail-fast: false`): runs
+  `cargo test --workspace --exclude hyperdrive-service` on Ubuntu (the Windows
+  service runtime tests are backed by Windows DPAPI, so that crate's tests are
+  skipped there; the crate still builds, is clippy-checked, and is built in
+  release mode) and full `cargo test --workspace` (367 tests expected) plus a
+  Windows-only clippy pass on `windows-latest`. Both matrix jobs run
+  `cargo build --workspace --release`; the Windows job uploads
+  `hyperdrive-windows-unsigned-testbuild` (`hyperdrive-service.exe`,
+  `hyperdrive-desktop.exe`; 7-day retention, unsigned test-only binaries).
+- `jvm-conformance` (`ubuntu-latest`, Temurin Java 17): caches Gradle and runs
+  `bash android/gradlew -p protocol/jvm-conformance --no-daemon --console=plain
+  run` (the wrapper script is not tracked executable, so it is invoked through
+  bash).
+- `android-debug-apk` (`ubuntu-latest`, Temurin Java 17): installs the three
+  Rust Android targets and `cargo-ndk --locked`, accepts SDK licenses and
+  installs `platforms;android-36` / `build-tools;36.0.0` (with an sdkmanager
+  fallback NDK install if no NDK is present), runs `bash android/build-native.sh`
+  for `arm64-v8a`/`armeabi-v7a`/`x86_64`, runs `testDebugUnitTest` then
+  `assembleDebug` via `bash ./gradlew`, and uploads
+  `hyperdrive-debug-apk-testonly` (`android/app/build/outputs/apk/debug/*.apk`;
+  14-day retention). The APK is debug-signed and test-only, not a production
+  release.
+
+Local validation on this Windows host (not a GitHub-hosted run):
+
+- `actionlint` v1.7.12 (temporary download, not committed) reports no issues
+  for `.github/workflows/ci.yml`.
+- Python 3.13 `yaml.safe_load` parses the workflow (4 jobs).
+- The golden-vector generation matches `protocol/test_vectors/hdp_v1_vectors.json`
+  byte-for-byte.
+- `android\gradlew.bat -p protocol\jvm-conformance --no-daemon
+  --console=plain run` downloaded Gradle 9.8.2 through the checked-in wrapper
+  and ran with OpenJDK 17.0.19: `PASS: 28 HDP v1 vectors decoded and
+  re-encoded with the JVM CRC32C implementation`, `BUILD SUCCESSFUL in 2m 17s`
+  (log `$env:TEMP\opencode\jvm-conformance-sub6.log`).
+- The Rust workspace checks above were re-run unchanged (no Rust source edits
+  in this pass): 367 tests, 0 failed.
+
+Not verified yet (do not claim as CI evidence):
+
+- No GitHub-hosted workflow run, status check, or uploaded artifact exists
+  yet; the Ubuntu test branch and the Android SDK/NDK/Gradle job have not been
+  executed anywhere in this pass.
+- Android app Kotlin/Compose (`VolumeKeyStore.kt`, `MainActivity.kt`,
+  `HyperDriveService.kt`, `StorageFiles.kt`, `NativeBridge.java`) remains
+  uncompiled here; no `.so`, APK, JVM invocation of the 38 JNI exports,
+  Keystore, device/emulator, or power-cut test ran.
+- The workflow has no WDK/driver-build job, device/emulator tests, code
+  signing, dependency/secret scanning, SBOM, fuzzing, benchmark, or security
+  review step. `rust-lint` Clippy on Ubuntu does not see `#[cfg(windows)]`
+  modules; the Windows job's clippy step covers those paths.

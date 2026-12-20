@@ -220,13 +220,19 @@ exists.
 - A normal Android app cannot emulate USB mass storage. HyperDrive does not
   claim otherwise. Supported data paths are IP-based (Wi-Fi/Ethernet, USB
   tethering, ADB forwarding); Bluetooth remains control-only/planned.
-- This Windows host has no Android SDK/NDK/Gradle or attached device/emulator
-  evidence. The earlier debug APK build, 7 JUnit tests, and host-JVM checks were
-  done on Linux and are not reproduced here. The user reports building the
-  latest APK in GitHub Codespaces and running it on a physical phone; the
-  field-run `service.log` shows pairing and an `ACTIVE` HDP connection via ADB
-  forwarding, but no raw Gradle/APK log or device screenshots were supplied.
-  The latest Kotlin UI edits are therefore still uncompiled on this host.
+- This Windows host has no Android SDK/NDK, Android app Gradle build, or
+  attached device/emulator evidence. The earlier debug APK build, 7 JUnit tests,
+  and host-JVM JNI smoke were done on Linux and are not reproduced here; on
+  2026-12-20 the standalone `protocol/jvm-conformance` Kotlin/JVM harness did
+  run locally with OpenJDK 17.0.19 and the checked-in Gradle wrapper 9.8.2
+  (28 vectors PASS; `TEST_RESULTS.md` §9). A CI workflow
+  (`.github/workflows/ci.yml`, added 2026-12-20) defines JVM-conformance and
+  Android debug unit tests/debug-APK jobs, but has not run on GitHub-hosted
+  runners yet. The user reports building the latest APK in GitHub Codespaces
+  and running it on a physical phone; the field-run `service.log` shows pairing
+  and an `ACTIVE` HDP connection via ADB forwarding, but no raw Gradle/APK log
+  or device screenshots were supplied. The latest Kotlin UI edits are
+  therefore still uncompiled on this host.
 - Format-v2 at-rest encryption is implemented and tested in
   `android/storage-engine` (including optional external rollback-anchor APIs
   and whole-store rekey in the core). The `android/jni` boundary now exposes
@@ -416,7 +422,11 @@ exists.
   remains pending.
 - Coverage-guided fuzz targets exist but only short smoke runs were done
   earlier; no sustained campaigns or session-sequence fuzzing. Kotlin/JVM
-  conformance and its 28 vectors were run earlier on Linux, not here.
+  conformance was run earlier on Linux and re-ran locally on 2026-12-20 via
+  the checked-in Gradle wrapper 9.8.2 + OpenJDK 17.0.19 (28 vectors PASS;
+  `TEST_RESULTS.md` §9). This is the standalone harness, not the uncompiled
+  Android app; `.github/workflows/ci.yml` defines CI jobs for it but has not
+  run on GitHub-hosted runners yet.
 - HDP CRC32C is corruption detection only, not authentication.
 
 ## 8. Performance
@@ -443,7 +453,10 @@ exists.
 ## 9. Build and test environment
 
 - No admin rights, WDK kernel headers, or Windows 11 VM on this host; no Android
-  SDK/NDK/Gradle on this host. `cargo fmt`, `clippy`, workspace tests, release
+  SDK/NDK or installed `gradle` command on this host (OpenJDK 17.0.19 and the
+  checked-in Gradle wrapper 9.8.2 ran the standalone `protocol/jvm-conformance`
+  harness — 28 vectors PASS — but not the Android app). `cargo fmt`, `clippy`,
+  workspace tests, release
   build, service/desktop/iSCSI console smoke, driver stub compile and the
   327-check host harness are the verified local evidence (**367 Rust tests**,
   including 72 `hdp`, 20 `encryption`, 16 `secure-transport`, 7 `control-api`,
@@ -467,7 +480,13 @@ exists.
   `VolumeKeyStore.kt` and the new JNI exports have not been compiled or invoked
   via a JVM/device here.
 - PowerShell scripts are only syntax- and guard-checked.
-- No CI pipeline exists. A `.git` repository and GitHub `origin/main` history
-  now exist, but no CI workflow/artifact trail exists.
+- CI workflow exists (`.github/workflows/ci.yml`, added 2026-12-20) for Rust
+  fmt/clippy/vector drift, workspace tests + release builds on Ubuntu/Windows,
+  JVM conformance, and Android debug unit tests + debug APK artifacts, but it
+  has **not run on GitHub-hosted runners yet** — no workflow run, status, or
+  uploaded artifact trail exists, the Ubuntu test branch (which excludes the
+  DPAPI-bound `hyperdrive-service` tests) and Android SDK/NDK job are
+  unexecuted, and the workflow has no WDK/driver, device/emulator, signing,
+  dependency/secret-scan, fuzzing, or benchmark jobs.
 - No code signing for service/desktop binaries; the driver package is unsigned.
 - No benchmark or fault-injection data exists.

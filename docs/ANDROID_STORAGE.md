@@ -7,7 +7,9 @@ scaffold exists with a pairing card, Android Keystore AES-256-GCM wrapping of
 the device identity bundle, and a Keystore-wrapped volume key for new
 format-v2 stores; the native library cross-compiles for `arm64-v8a`,
 `armeabi-v7a`, and `x86_64`, and a debug APK builds on Linux (historical run;
-the current Windows host has no Android SDK/NDK/Gradle or device). The user
+the current Windows host has no Android SDK/NDK, app Gradle build, or device,
+while OpenJDK 17.0.19 and the checked-in Gradle wrapper 9.8.2 ran the standalone
+`protocol/jvm-conformance` harness locally — 28 vectors PASS). The user
 reports building the latest APK in GitHub Codespaces and running it on a
 physical phone, and the 2026-12-19 field-run `service.log` shows pairing + an
 `ACTIVE` HDP session over ADB forwarding (raw Gradle/APK log and device
@@ -465,11 +467,16 @@ tests passed, 7 Android JVM
 unit tests passed (5 capacity + 2 pairing fingerprint formatting), native
 libraries built for three ABIs, the debug APK built with all three ABIs, and a
 host-JVM smoke test loaded the Linux library and exercised the
-transport/pairing lifecycle. This Windows host has no Android SDK/NDK/Gradle or
-device, so the Gradle/APK/JVM steps are historical and not reproduced here, and
-the latest Kotlin/Java edits (`MainActivity.kt`, `HyperDriveService.kt`,
+transport/pairing lifecycle. This Windows host has no Android SDK/NDK or
+device, so the Android app Gradle/APK steps are historical and not reproduced
+here; separately, the standalone `protocol/jvm-conformance` harness ran
+locally with OpenJDK 17.0.19 and the checked-in Gradle 9.8.2 wrapper (28 HDP
+vectors PASS, `TEST_RESULTS.md` §9). A CI workflow (`.github/workflows/ci.yml`,
+added 2026-12-20) now defines JVM conformance and Android debug unit
+tests/debug-APK jobs, but it has not run on GitHub-hosted runners yet. The
+latest Kotlin/Java edits (`MainActivity.kt`, `HyperDriveService.kt`,
 `StorageFiles.kt`, `VolumeKeyStore.kt`, `NativeBridge.java`) are uncompiled;
-the new 38 JNI exports were not invoked through a real JVM or device. The
+the 38 JNI exports were not invoked through a real JVM or device. The
 storage engine accepts up to
 `MAX_CAPACITY_BLOCKS = 1 << 32` (16 TiB); the app validates 1 MB–16 TB in UI
 units and converts to 4 KiB blocks. Still required: instrumented/device tests

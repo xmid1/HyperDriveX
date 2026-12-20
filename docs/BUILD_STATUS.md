@@ -9,7 +9,10 @@ this host while its kernel/platform integration stays unverified.
 
 This status reflects work done on a **Windows 10/11 x64 host** (PowerShell 5.1,
 Rust/Cargo 1.97.1, non-administrator) without WDK kernel headers, without admin
-rights, and without an Android device/emulator or Android SDK/Gradle. It also
+rights, and without an Android device/emulator, Android SDK/NDK, or Android app
+Gradle build on this host (OpenJDK 17.0.19 and the checked-in Gradle 9.8.2
+wrapper did run the standalone `protocol/jvm-conformance` harness; see section
+3). It also
 records a user-reported field run from 2026-12-19 that was not reproduced here
 (evidence: supplied `service.log` + Desktop diagnostics; raw Disk Management /
 NTFS / build outputs were not supplied).
@@ -31,8 +34,12 @@ dual-stack wildcard binding, monotonic clocks, and cancellable TLS/pairing reads
 host close against transport start, and exposes format-v2 encrypted create/open
 plus status getters that the app now uses for new stores with a
 Keystore-wrapped volume key; legacy plaintext-v1 stores still open unencrypted
-with no automatic migration (loopback/Rust-host-tested only; no JVM/device run,
-Kotlin/Java uncompiled here).**
+with no automatic migration (loopback/Rust-host-tested only; no Android app
+JVM/device run, Kotlin/Java uncompiled here).** A GitHub Actions workflow
+(`.github/workflows/ci.yml`) now covers Linux lint/vector drift, Ubuntu/Windows
+tests + release builds, JVM conformance, and Android debug unit tests/APK with
+artifacts, but **it has not run on GitHub-hosted runners yet**; local workflow
+validation and a local JVM-conformance run are recorded in section 3.
 
 - **User-reported field run (2026-12-19, not reproduced here):** console-mode
   service (`%LOCALAPPDATA%\HyperDriveX-Dev`), 1 GiB phone store
@@ -70,13 +77,15 @@ Kotlin/Java uncompiled here).**
   in release mode on this host. The local host cdylib
   `target/release/hyperdrive_android.dll` (2,217,984 bytes, SHA-256
   `BBBD92770123321452AE3E03657D2B9522F051FF5EAEE6F4D5149D2CC08D27B3`) is a
-  Windows artifact, not an Android NDK `.so`; no Gradle/APK/JVM/device run was
-  performed. The binary smokes in section 4 used an earlier 2,840,576-byte
-  service build; the HDP-hardening, 2026-12-20 secret-hygiene,
-  heartbeat/reconnect, control-server hardening, Android transport/JNI,
-  format-v2 anchor/rekey, and Android format-v2 JNI wiring rebuilds passed
-  fmt/clippy/workspace tests/release build but their smokes were not repeated.
-  Local binaries are unsigned and unpublished.
+  Windows artifact, not an Android NDK `.so`; no Android app Gradle/APK build or
+  device run was performed (later on 2026-12-20 the standalone
+  `protocol/jvm-conformance` harness did run locally; see section 3). The
+  binary smokes in section 4 used an earlier 2,840,576-byte service build; the
+  HDP-hardening, 2026-12-20 secret-hygiene, heartbeat/reconnect,
+  control-server hardening, Android transport/JNI, format-v2 anchor/rekey, and
+  Android format-v2 JNI wiring rebuilds passed fmt/clippy/workspace
+  tests/release build but their smokes were not repeated. Local binaries are
+  unsigned and unpublished.
 - **Windows service:** real `HyperDriveXService` SCM host + `--console` mode,
   DPAPI-protected identity, paired-server registry, pinned TLS 1.3 + HDP AUTH
   client, authenticated loopback control API, encrypted format-v2 local vault,
@@ -157,9 +166,15 @@ Kotlin/Java uncompiled here).**
   was built in an earlier Linux environment and
   the user reports building the latest APK in GitHub Codespaces and running it
   on a physical phone (raw Gradle log not supplied); this host has no Android
-  SDK/NDK/Gradle evidence, the latest Kotlin/Java edits including
-  `VolumeKeyStore.kt` are **uncompiled here**, and the Android/JNI changes were
-  not rebuilt as an NDK `.so` or tested through a JVM/device.
+  SDK/NDK or device, so the Android app Gradle/APK steps were not reproduced
+  here, the latest Kotlin/Java edits including `VolumeKeyStore.kt` are
+  **uncompiled here**, and the Android/JNI changes were not rebuilt as an NDK
+  `.so` or tested through a JVM/device. Separately, the standalone
+  `protocol/jvm-conformance` harness ran locally with OpenJDK 17.0.19 and the
+  checked-in Gradle wrapper 9.8.2 (28 vectors PASS). `.github/workflows/ci.yml`
+  (added 2026-12-20) defines local-equivalent Rust lint/tests/release, JVM
+  conformance, and Android debug unit tests/debug-APK jobs, but has not run on
+  GitHub-hosted runners yet (no workflow run or artifact exists).
 - **Foreign script quarantine:** the root `install.sh` was a 61,586-byte
   unrelated Polygate Linux installer (SHA-256
   `6A970DF5417C0ABFF624380BBA8C1D1E2577028ED7B1FB811278CBC2CB7DF8DA`). It was
@@ -173,13 +188,13 @@ Kotlin/Java uncompiled here).**
 | --- | --- | --- |
 | HDP v1 wire codec, payloads, framing | TESTED | 72 tests in `protocol/hdp` (unit 8, malformed 8, protocol 7, session 48, vectors 1); AUTH key/config types zeroize on drop |
 | HDP session engine (sans-I/O) | TESTED | Handshake including `ERROR`/request-ID checks (`HandshakeRejected`/`AuthFailed`/`OpenRejected`), retries/dedup with bounded pinned cache + `BUSY` backpressure, `BlockWrite + BUSY` retry acceptance, cancel, close/reset (reset only in `SUSPENDED`), heartbeat, proposed AUTH with feature-bit enforcement and challenge replay, bounded `PARTIAL` reassembly with negotiated `max_payload` on logical payloads, transient errors uncached, response-flagged `DISCONNECT`/client `ERROR` rejection; AUTH key material (`AuthKey`/`ClientAuth`/`ServerAuth`) zeroizes on drop and is borrowed for proof work; independent AUTH review remains. Live reconnect resumes a suspended session with `SESSION_RESET` + bootstrap; AUTH runs only on a fresh session open (not repeated on reset; reconnect relies on pinned mutual TLS 1.3) |
-| Kotlin/JVM vector conformance + fuzz targets | IMPLEMENTED (historically run) | Harness and fuzz crate exist; not run on this host |
+| Kotlin/JVM vector conformance + fuzz targets | TESTED (harness); fuzz not re-run | `protocol/jvm-conformance` re-ran locally on 2026-12-20 with OpenJDK 17.0.19 and the checked-in Gradle wrapper 9.8.2: 28 HDP v1 vectors decoded/re-encoded PASS (`TEST_RESULTS.md` §9); fuzz crate/targets exist but sustained fuzzing was not re-run on this host; Android app Kotlin/Compose remains uncompiled |
 | Block store v1 (plaintext) | TESTED | 55 storage-engine tests total; Linux/Windows Rust tests only, no device power-cut test |
 | Block store v2 (AES-256-GCM) | TESTED (core) | 55 storage-engine tests total; encrypted data slots, journal payloads, and checkpoints; keyed HMAC-SHA256 superblocks; persisted monotonic nonce allocator with 65,536-sequence synced reservations and high-water recovery; Argon2id password KDF or raw/DPAPI key; optional external rollback-anchor APIs (`RollbackAnchor` / reference `AnchorFile`) and whole-store key-epoch `rekey_with_key`/`rekey_with_password`; `PendingFile` creation/rekey cleanup and ordered write/sync fault injection; used by Windows vault; encrypted create/open plus status wired to Android JNI/app (new stores) with a Keystore-wrapped volume key, legacy v1 stores still open unencrypted; anchors/rekey still not wired to Android; whole-file rollback residual risk |
 | Android HDP server host + storage adapter | TESTED (host) | 5 server tests, 8 adapter tests; device runtime unverified |
 | Android TLS 1.3 transport + pairing | TESTED (loopback) | 13 tests (unit 3 + loopback 10); bounded concurrent workers (cap 16), dual-stack wildcard bind (IPv6 preferred, IPv4 same port, IPv4 fallback), monotonic offer/host clocks, cancellable TLS/pairing reads with prompt shutdown, `session_gate` for one active HDP session; first-frame dispatch: fresh `HELLO` starts a new session (counts `total_sessions`), matching `SESSION_RESET` resumes a suspended `ServerHost` session without a new session/AUTH; stray reset rejected; not tested on device |
-| Android JNI boundary | TESTED (host) | 9 tests (unit 3 + host 6); all 38 `extern "system"` exports (21 host + 17 transport) wrapped in `guard_jni` panic containment (`IllegalStateException`, `native panic: ...`), host close atomic against transport start/registration, format-v2 `nativeOpenServerEncrypted` (trailing `byte[] volumeKey`, exact-32-byte validation before touching path, key copied into `Zeroizing<Vec<u8>>`, errors never include key bytes) and `nativeEncrypted`/`nativeKeyEpoch`/`nativeStoreFormatVersion` status getters, lints mirrored with `unsafe_code = "deny"` + wrapper-only `#[allow(unsafe_code)]`; no `Java_*` device/JVM tests, Kotlin/Java uncompiled here |
-| Android Compose app / foreground service | IMPLEMENTED (user-reported build/run; uncompiled here) | MainActivity redesigned (edge-to-edge/`safeDrawingPadding`, custom palette, read-only forces TRIM off, worker-thread polling/actions, sensitive clipboard on API 33+, Gaming guidance card, store-format/key-epoch rows and honest encryption/migration copy), `HyperDriveService` uses `allowTrim && !readOnly` and opens new stores encrypted v2 with a Keystore-wrapped volume key (`VolumeKeyStore`: AES-256-GCM alias `hyperdrive_volume_wrapping_key`, 62-byte blob + AAD `HDX-VOLUME-KEY-V1`), zeroes Java key in `finally`, legacy stores without a wrapped key still open plaintext v1 with no migration, erase clears key and rotates disk UUID; manifest `adjustResize`; user reports APK built in GitHub Codespaces and run on a physical phone (field-run log shows pairing + ACTIVE HDP connection over ADB forwarding; raw Gradle log/screenshots not supplied); no Gradle/Kotlin compile on this host, no device Keystore/power-cut test |
+| Android JNI boundary | TESTED (host) | 9 tests (unit 3 + host 6); all 38 `extern "system"` exports (21 host + 17 transport) wrapped in `guard_jni` panic containment (`IllegalStateException`, `native panic: ...`), host close atomic against transport start/registration, format-v2 `nativeOpenServerEncrypted` (trailing `byte[] volumeKey`, exact-32-byte validation before touching path, key copied into `Zeroizing<Vec<u8>>`, errors never include key bytes) and `nativeEncrypted`/`nativeKeyEpoch`/`nativeStoreFormatVersion` status getters, lints mirrored with `unsafe_code = "deny"` + wrapper-only `#[allow(unsafe_code)]`; no `Java_*` device/JVM tests, Android app Kotlin/Java uncompiled here |
+| Android Compose app / foreground service | IMPLEMENTED (user-reported build/run; uncompiled here) | MainActivity redesigned (edge-to-edge/`safeDrawingPadding`, custom palette, read-only forces TRIM off, worker-thread polling/actions, sensitive clipboard on API 33+, Gaming guidance card, store-format/key-epoch rows and honest encryption/migration copy), `HyperDriveService` uses `allowTrim && !readOnly` and opens new stores encrypted v2 with a Keystore-wrapped volume key (`VolumeKeyStore`: AES-256-GCM alias `hyperdrive_volume_wrapping_key`, 62-byte blob + AAD `HDX-VOLUME-KEY-V1`), zeroes Java key in `finally`, legacy stores without a wrapped key still open plaintext v1 with no migration, erase clears key and rotates disk UUID; manifest `adjustResize`; user reports APK built in GitHub Codespaces and run on a physical phone (field-run log shows pairing + ACTIVE HDP connection over ADB forwarding; raw Gradle log/screenshots not supplied); no Android app Gradle/Kotlin compile on this host, no device Keystore/power-cut test |
 | Shared secure transport | TESTED | 16 tests: TLS 1.3 pinning, identity import key-match verification and zeroizing bundle, pairing offers/requests with private fields and redacted `Debug`, per-IP/global pairing failure limiter, malformed/unsupported-version TLS pairing accounting, exporter AUTH |
 | Shared frame I/O | TESTED | 2 tests |
 | Shared control API | TESTED | 7 tests; `set_gaming_mode` and `set_iscsi` wire formats, `DriverBridgeStatus`/`IscsiStatus`/`IscsiMetrics`/`StatusReport` fields (default-compatible), rejects non-loopback endpoints before dialing; token handshake; redacted `Debug` for secrets and `RemoteReadResult`/`VaultReadResult` block data |
@@ -199,6 +214,7 @@ Kotlin/Java uncompiled here).**
 | Driver INF / vcxproj / scripts / VM plan | IMPLEMENTED; UNVERIFIED | 0.3.0.0 INF, PowerShell parses; non-admin guards exit 1; never executed elevated or with WDK |
 | Installer scripts | IMPLEMENTED; UNVERIFIED | Parse + non-admin guard checked; never executed elevated |
 | `.gitignore` | UPDATED | Ignores `/artifacts/` and `*.sys` |
+| CI workflow | IMPLEMENTED; NOT YET RUN ON GITHUB | `.github/workflows/ci.yml`: `rust-lint` (Ubuntu fmt/clippy/golden-vector drift), `rust-test` matrix (Ubuntu tests exclude DPAPI-bound `hyperdrive-service`; Windows full 367 tests + Windows-only clippy + release build; both build release, Windows uploads unsigned test binaries for 7 days), `jvm-conformance` (Java 17 + Gradle wrapper), `android-debug-apk` (SDK 36/NDK fallback, cargo-ndk, 3 ABIs, `testDebugUnitTest` + `assembleDebug`, debug-signed `hyperdrive-debug-apk-testonly` artifact for 14 days). Locally: actionlint 1.7.12 + PyYAML parse pass, golden vectors byte-identical, standalone JVM conformance 28 vectors PASS; no GitHub-hosted run/artifact yet |
 
 ## 3. Tests on this host
 
@@ -228,6 +244,22 @@ and 18 doc-test suites; 0 ignored; 0 doc tests).
 | `hyperdrive-windows-connection` | 5 |
 | `hyperdrive-desktop` | 11 |
 | **Total** | **367** |
+
+Additional 2026-12-20 CI/JVM validation:
+
+- `protocol/jvm-conformance` ran locally through the checked-in Android Gradle
+  wrapper (Gradle 9.8.2 downloaded) with OpenJDK 17.0.19:
+  `PASS: 28 HDP v1 vectors decoded and re-encoded with the JVM CRC32C
+  implementation`, `BUILD SUCCESSFUL in 2m 17s` (log
+  `$env:TEMP\opencode\jvm-conformance-sub6.log`). This is the standalone
+  Kotlin/JVM harness, not the Android app and not a GitHub-hosted run.
+- `.github/workflows/ci.yml` passed `actionlint` v1.7.12 (temporary download)
+  and Python 3.13 `yaml.safe_load`; the golden-vector check
+  (`cargo run -q -p hdp --example gen_vectors`) matches
+  `protocol/test_vectors/hdp_v1_vectors.json` byte-for-byte.
+- No GitHub Actions run or artifact exists yet; Android SDK/NDK, app
+  Kotlin/Compose compilation, Gradle Android tests, `.so`/APK build, and device
+  tests remain unrun here.
 
 Coverage added in the 2026-12-20 Android format-v2 JNI wiring and volume-key-flow
 pass:
@@ -466,6 +498,11 @@ Verified on this host:
 - Driver C files (0.3.0): MSVC `/c /W4 /WX /D_AMD64_` syntax/warning check
   against hand-written stub WDK headers, plus host-side state-machine harness
   327 checks / 0 failures.
+- CI workflow: `.github/workflows/ci.yml` passes actionlint 1.7.12 and Python
+  YAML parsing; golden vector drift check is byte-identical; the standalone
+  `protocol/jvm-conformance` harness passes all 28 vectors locally with
+  OpenJDK 17.0.19 and Gradle wrapper 9.8.2. No GitHub-hosted run or uploaded
+  artifact exists yet.
 
 User-reported field run (2026-12-19; not reproduced here, evidence =
 supplied `service.log` + diagnostics):
@@ -498,12 +535,16 @@ Unverified (must not be claimed as verified on this host):
 - Reproduction of a real control-API session from desktop against running
   service + phone on this host (loopback tests exist; field log shows the pair/
   connect + control API working, with two token rejections before success).
-- Android Kotlin compile / Gradle / JVM checks on this host (latest Kotlin/Java
-  edits including `VolumeKeyStore.kt` and `NativeBridge.java` are uncompiled
-  here), Android build logs, device screenshots, Keystore (identity and
-  volume-key wrapping), foreground-service lifecycle, legacy plaintext-v1
-  compatibility, power-cut behavior, and real JVM invocation of the 38 JNI
-  exports.
+- Android app Kotlin/Compose compile, Gradle Android unit tests, and APK build
+  on this host (latest Kotlin/Java edits including `VolumeKeyStore.kt`,
+  `MainActivity.kt`, `HyperDriveService.kt`, and `NativeBridge.java` are
+  uncompiled here; the standalone `protocol/jvm-conformance` harness did run,
+  see section 3), Android build logs, device screenshots, Keystore (identity
+  and volume-key wrapping), foreground-service lifecycle, legacy plaintext-v1
+  compatibility, power-cut behavior, and real JVM/device invocation of the 38
+  JNI exports.
+- GitHub-hosted CI runs, status checks, or workflow artifacts (the workflow
+  file exists and is locally validated only).
 - Real two-device network sessions over Wi-Fi/tethering; the field run used ADB
   forwarding. Locally only Rust loopback tests and an earlier historical
   real-device run recorded in the audit exist.
@@ -551,6 +592,11 @@ Unverified (must not be claimed as verified on this host):
 6. Run Android device/emulator tests, real two-machine tests, fault injection,
    benchmarks (`diskspd`/`fio`/`iperf3`), sustained fuzzing, and an independent
    security review.
+7. Complete the first GitHub Actions run of `.github/workflows/ci.yml` on
+   GitHub-hosted runners and record job/artifact evidence; fix any
+   environment-specific failures (SDK/NDK/Gradle/Linux test exclusion). Only
+   then add dependency/secret scanning and signing jobs. Do not present the
+   debug APK or unsigned workflow binaries as production releases.
 
 See `TEST_RESULTS.md` for command evidence, `KNOWN_LIMITATIONS.md` for limits,
 `AUDIT_AND_ROADMAP.md` for the full Arabic audit, and `DRIVER_DESIGN.md` +

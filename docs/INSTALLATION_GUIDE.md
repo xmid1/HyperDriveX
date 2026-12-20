@@ -48,9 +48,13 @@ Prerequisites:
 - **Driver build:** disposable Windows 11 x64 VM with VS 2022 "Desktop
   development with C++", matching Windows SDK + WDK (kernel-mode headers,
   `storport.lib`, Inf2Cat), and test-signing enabled for the VM only.
-- **Android build (not verified here):** Java 17+, Gradle, Android SDK platform
-  36 / NDK 27.2.12479018, `cargo-ndk`, Rust Android targets (details in
-  `android/README.md`). Optional Kotlin/JVM conformance needs Java + Gradle.
+- **Android build (not verified here):** Java 17+, Android SDK platform 36 /
+  NDK 27.2.12479018, `cargo-ndk`, Rust Android targets (details in
+  `android/README.md`); the checked-in Gradle wrapper downloads Gradle 9.8.2.
+  Standalone `protocol/jvm-conformance` passed locally with OpenJDK 17.0.19 via
+  the wrapper (28 vectors); this host has no Android SDK/NDK or Android app
+  Gradle build. A CI workflow (`.github/workflows/ci.yml`, added 2026-12-20)
+  defines the JVM/Android jobs but has not run on GitHub-hosted runners yet.
 
 ## 2. Build and test on Windows (verified on this host)
 
