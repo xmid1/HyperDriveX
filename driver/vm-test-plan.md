@@ -25,6 +25,18 @@ restart/DPAPI persistence, `CONFIGURE_DEVICE`, SCSI/disk appearance,
 I/O/flush/UNMAP, Driver Verifier, and uninstall/reinstall remain unexecuted
 (`TEST_RESULTS.md` section 10.16; disposable-VM test-only signing).
 
+Next later-pass status (2026-12-21): after correcting the nested control
+request envelope, the VM control API `status` returned
+`driver_bridge_active: true` (driver 0.3.0, ABI 1, max_inflight/queue_depth 64,
+zero completed/failed/`last_error` at idle), and a service restart kept the
+same DPAPI identity/fingerprint while reopening `ROOT\HYPERDRIVEVMD`; effective
+ACLs were captured (`Users:(I)(RX)` on fresh `control.token`/`identity.dpapi`,
+with local installer post-start ACL tightening pending VM re-verification;
+`TEST_RESULTS.md` section 10.17). Steady-state phone-driven
+`GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE` polling, `CONFIGURE_DEVICE`,
+SCSI/disk appearance, I/O/flush/UNMAP, Driver Verifier, and uninstall/reinstall
+remain unexecuted.
+
 The Storport virtual miniport source, INF, build project, and install/uninstall
 scripts exist in this repository, but the package has **not** been compiled
 against real WDK headers, linked with `storport.lib`, cataloged by Inf2Cat,
@@ -207,10 +219,14 @@ Dev Center; that path is not covered here.
    ```
 
    VM status (2026-12-21 later pass): `service.log` confirms both lines on the
-   disposable VM (`TEST_RESULTS.md` section 10.16). The steady-state
-   `GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE` loop, control-API
-   `driver_bridge` counters, and restart/DPAPI persistence have not yet been
-   captured.
+   disposable VM (`TEST_RESULTS.md` section 10.16). Next later-pass status
+   (2026-12-21): control-API `status` returned `driver_bridge_active: true`
+   with driver 0.3.0/ABI 1/limits 64 and no `last_error`; after restarting
+   `HyperDriveXService`, the DPAPI identity/fingerprint were unchanged and the
+   bridge reopened the driver, with `service-error.log` absent
+   (`TEST_RESULTS.md` section 10.17). The steady-state phone-driven
+   `GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE` loop, `CONFIGURE_DEVICE`, SCSI
+   disk appearance, and I/O have not yet been captured.
 
    Before a phone is connected/configured, `GET_PENDING_REQUEST` is idle and no
    disk capacity is exposed. `TEST UNIT READY` fails with NOT READY / no medium

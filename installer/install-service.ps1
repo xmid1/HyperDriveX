@@ -10,8 +10,10 @@
          local Users read/execute so the desktop can read control.token),
       3. optionally enables/disables the kernel driver bridge in config.json,
       4. creates or reconfigures the auto-start service HyperDriveXService,
-      5. starts the service and verifies it is running and serving the local
-         control token.
+      5. starts the service, verifies it is running and serving the local
+         control token, then re-applies explicit ACLs to service-created
+         secrets (Users read on control.token; SYSTEM/Administrators only on
+         identity.dpapi and vault.key.dpapi).
 
     The service runs as LocalSystem. Its default data directory is
     %ProgramData%\HyperDriveX. It listens on loopback only (127.0.0.1:47610
@@ -284,6 +286,26 @@ while (-not (Test-Path -LiteralPath $tokenPath) -and (Get-Date) -lt $tokenDeadli
 }
 if (-not (Test-Path -LiteralPath $tokenPath)) {
     Stop-Install "Service is running but $tokenPath was not created within $StartTimeoutSeconds seconds."
+}
+
+Write-Step "Restricting service-created secret file ACLs"
+$identityPath = Join-Path $DataDir "identity.dpapi"
+$vaultKeyPath = Join-Path $DataDir "vault\vault.key.dpapi"
+& icacls.exe $tokenPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-32-545:R" /Q | Out-Host
+if ($LASTEXITCODE -ne 0) {
+    Stop-Install "icacls failed to set the control token ACL on $tokenPath (exit code $LASTEXITCODE)."
+}
+if (Test-Path -LiteralPath $identityPath) {
+    & icacls.exe $identityPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /Q | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Install "icacls failed to set the identity ACL on $identityPath (exit code $LASTEXITCODE)."
+    }
+}
+if (Test-Path -LiteralPath $vaultKeyPath) {
+    & icacls.exe $vaultKeyPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /Q | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Install "icacls failed to set the vault-key ACL on $vaultKeyPath (exit code $LASTEXITCODE)."
+    }
 }
 
 $logPath = Join-Path $DataDir "service.log"

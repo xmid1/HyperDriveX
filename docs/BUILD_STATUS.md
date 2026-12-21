@@ -49,7 +49,19 @@ and started as `ROOT\HYPERDRIVEVMD\0000`, then after `b9d8b84`
 the real driver with `GET_VERSION` (ABI v1, driver 0.3.0, max 256 blocks, 64 in
 flight, capabilities `0xF`; `TEST_RESULTS.md` sections 10.14 and 10.16). This
 is not production signing; steady-state pending/state IOCTL and SCSI runtime,
-control-API status, restart/DPAPI persistence, Driver Verifier,
+Driver Verifier, uninstall/reinstall, and benchmarks remain unverified.
+
+Second later-pass note (2026-12-21): the LocalSystem service's control API
+`status` returned `driver_bridge_active: true` (driver 0.3.0, ABI 1,
+max_inflight/queue_depth 64, zero completed/failed/`last_error` at idle), and
+after a service restart the DPAPI identity/fingerprint were unchanged, no new
+identity was generated, `service-error.log` was absent, and the bridge reopened
+`ROOT\HYPERDRIVEVMD`/`GET_VERSION` (`TEST_RESULTS.md` section 10.17). Effective
+ACLs showed the first-start-created `control.token` and `identity.dpapi`
+inherited `Users:(I)(RX)`; a local installer follow-up now re-applies explicit
+post-start ACLs (Users `R` on token; SYSTEM/Administrators only on identity and
+vault key) and awaits VM re-verification. Steady-state phone-driven IOCTL/SCSI
+runtime, `CONFIGURE_DEVICE`, disk appearance/I/O/flush/UNMAP, Driver Verifier,
 uninstall/reinstall, and benchmarks remain unverified.
 
 - **User-reported field run (2026-12-19, not reproduced here):** console-mode
@@ -218,12 +230,12 @@ uninstall/reinstall, and benchmarks remain unverified.
 | Windows read/write-back cache | TESTED | 7 tests; durable-only eviction, `WriteBackFull`, LBA overflow checks, read invalidation |
 | Windows encryption core | TESTED | 20 tests (unit 4, encryption 12, migration 4); live `EncryptionEngine`/format-v2 helpers remain at crate root; legacy `KeyHierarchy`/`Vault`/HKDF helpers moved to `windows/encryption/src/legacy.rs` (`hyperdrive_encryption::legacy`, no top-level re-export), implement `ZeroizeOnDrop`, and derive epoch keys with RFC 5869 HKDF-SHA256 (`HDX-DATA-KEY-SALT-V1` / `HDX-DATA-KEY-V1 || epoch_le`; changed vs earlier SHA-256 builds; in-memory/legacy helpers with no persisted derivation compatibility); migration controller not used by live vault |
 | Windows DPAPI wrapper | TESTED | 2 tests on Windows; current-user DPAPI only |
-| Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 36 tests (19 unit incl. 4 iSCSI backend + 5 control-server tests, 5 `iscsi`, 11 runtime, 1 legacy exported as `hyperdrive_service::legacy::Service`); control server enforces loopback binds, a 16-connection default cap, and per-peer/global invalid-token limits; runtime includes transport-loss suspension and lazy `SESSION_RESET` reconnect through a cuttable loopback proxy, plus driver-bridge reconnect; `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run. Later-pass note (2026-12-21): 42 service tests pass locally after the SCM `argv[0]` fix (`b9d8b84`), and on the disposable VM `HyperDriveXService` started as LocalSystem and the bridge opened the test-signed driver/`GET_VERSION` (ABI v1, 0.3.0); steady-state IOCTL/SCSI runtime, restart/DPAPI persistence, ACL capture, Driver Verifier, uninstall/reinstall, and production signing remain unverified (`TEST_RESULTS.md` sections 10.15-10.16) |
+| Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 36 tests (19 unit incl. 4 iSCSI backend + 5 control-server tests, 5 `iscsi`, 11 runtime, 1 legacy exported as `hyperdrive_service::legacy::Service`); control server enforces loopback binds, a 16-connection default cap, and per-peer/global invalid-token limits; runtime includes transport-loss suspension and lazy `SESSION_RESET` reconnect through a cuttable loopback proxy, plus driver-bridge reconnect; `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run. Later-pass note (2026-12-21): 42 service tests pass locally after the SCM `argv[0]` fix (`b9d8b84`), and on the disposable VM `HyperDriveXService` started as LocalSystem and the bridge opened the test-signed driver/`GET_VERSION` (ABI v1, 0.3.0); steady-state IOCTL/SCSI runtime, restart/DPAPI persistence, ACL capture, Driver Verifier, uninstall/reinstall, and production signing remain unverified (`TEST_RESULTS.md` sections 10.15-10.16). Second later-pass note (2026-12-21): control API `status` and restart/DPAPI persistence are now VM-verified (`9cbdca2a93a71cafa011079dd88db167`, same fingerprint, bridge active and reopened; section 10.17); effective ACLs showed inherited `Users:(I)(RX)` on `control.token`/`identity.dpapi` and a local post-start ACL tightening awaits VM re-verification; steady-state phone-driven IOCTL/SCSI runtime and production signing remain unverified |
 | Windows desktop app | TESTED (unit) + smoke | 11 unit tests; seven-section sidebar (incl. iSCSI Target with copied `iscsicli` commands); launches with window `HyperDrive X`, responsive, closes cleanly; no automated UI integration tests |
 | IOCTL ABI header | TESTED (mirror) | C header layout matches Rust sizes asserted in `shared/windows-abi` tests; driver minor 3 / ABI v1 unchanged |
 | Storport miniport C source | IMPLEMENTED; UNVERIFIED | 0.3.0 64-slot FIFO multi-queue; syntax/warning-only compile with MSVC against stub WDK headers + 327-check host harness; no real WDK build/link/install/VM test. Later-pass note (2026-12-21): WDK build, test-only signing, install/start as `ROOT\HYPERDRIVEVMD\0000`, and service bridge open/`GET_VERSION` succeeded on the disposable VM; SCSI/IOCTL runtime and production signing remain unverified (`TEST_RESULTS.md` sections 10.14 and 10.16) |
 | Driver INF / vcxproj / scripts / VM plan | IMPLEMENTED; UNVERIFIED | 0.3.0.0 INF, PowerShell parses; non-admin guards exit 1; never executed elevated or with WDK. Later-pass note (2026-12-21): driver build/sign/install scripts and `install-service.ps1 -DriverBridge` ran elevated on the disposable VM; full VM test matrix, `install.ps1`, and uninstall remain unverified |
-| Installer scripts | IMPLEMENTED; UNVERIFIED | Parse + non-admin guard checked; never executed elevated. Later-pass note (2026-12-21): `installer\install-service.ps1 -DriverBridge` ran elevated and started the service on the disposable VM; full `install.ps1`, desktop deployment, and uninstall remain unverified |
+| Installer scripts | IMPLEMENTED; UNVERIFIED | Parse + non-admin guard checked; never executed elevated. Later-pass note (2026-12-21): `installer\install-service.ps1 -DriverBridge` ran elevated and started the service on the disposable VM; full `install.ps1`, desktop deployment, and uninstall remain unverified. Second later-pass note (2026-12-21): VM ACL capture showed service-created `control.token`/`identity.dpapi` inherited `Users:(I)(RX)`; `install-service.ps1` now re-applies explicit post-start ACLs (token `Users:R`; identity/vault key SYSTEM/Administrators only), parser-checked locally and pending VM re-verification (`TEST_RESULTS.md` section 10.17) |
 | `.gitignore` | UPDATED | Ignores `/artifacts/` and `*.sys` |
 | CI workflow | IMPLEMENTED; NOT YET RUN ON GITHUB | `.github/workflows/ci.yml`: `rust-lint` (Ubuntu fmt/clippy/golden-vector drift), `rust-test` matrix (Ubuntu tests exclude DPAPI-bound `hyperdrive-service`; Windows full 367 tests + Windows-only clippy + release build; both build release, Windows uploads unsigned test binaries for 7 days), `jvm-conformance` (Java 17 + Gradle wrapper), `android-debug-apk` (SDK 36/NDK fallback, cargo-ndk, 3 ABIs, `testDebugUnitTest` + `assembleDebug`, debug-signed `hyperdrive-debug-apk-testonly` artifact for 14 days). Locally: actionlint 1.7.12 + PyYAML parse pass, golden vectors byte-identical, standalone JVM conformance 28 vectors PASS; no GitHub-hosted run/artifact yet |
 
@@ -783,7 +795,14 @@ Unverified (must not be claimed as verified on this host):
    driver/returned `GET_VERSION`; the full `install.ps1` elevated run, DPAPI
    restart persistence, ACL capture, steady-state IOCTL/SCSI exchange,
    desktop-to-service round-trip, and Gaming Mode benchmark remain pending;
-   `TEST_RESULTS.md` section 10.16.)
+   `TEST_RESULTS.md` section 10.16.) Second later-pass update (2026-12-21):
+   control-API `status` and restart/DPAPI persistence succeeded on the VM
+   (identical identity/fingerprint, bridge reopened, `service-error.log`
+   absent), and effective ACLs were captured (`Users:(I)(RX)` on fresh
+   `control.token`/`identity.dpapi`); installer post-start ACL tightening is
+   local pending VM re-verification, while full `install.ps1`, steady-state
+   phone-driven IOCTL/SCSI exchange, desktop-to-service UI round-trip, and
+   Gaming Mode benchmark remain pending (`TEST_RESULTS.md` section 10.17).
 4. Fix remaining open audit risks: remaining Android app
    lifecycle/start-button/`PairingStore` issues, uncompiled Kotlin/Java,
    encrypted-store device behavior, and device tests; independent AUTH/pairing

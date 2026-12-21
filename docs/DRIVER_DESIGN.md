@@ -551,7 +551,16 @@ records runtime init, control API `127.0.0.1:47610`, `driver bridge loop
 starting`, and `opened driver ROOT\HYPERDRIVEVMD (ABI v1, driver 0.3.0, max
 256 blocks, 64 in flight, capabilities 0xF)`. This is the first real driver
 open + `GET_VERSION` exchange through the service bridge, under disposable-VM
-test-only signing (`TEST_RESULTS.md` section 10.16). Steady-state
-`GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE`, `CONFIGURE_DEVICE`, SCSI/disk
-appearance, I/O/flush/UNMAP, Driver Verifier, HLK, and reinstall remain
-unperformed.
+test-only signing (`TEST_RESULTS.md` section 10.16).
+
+Fifth later-pass note (2026-12-21): control-API `status` on the same VM
+returned `driver_bridge_active: true`, driver 0.3.0, ABI 1, max_inflight/queue
+depth 64, and no `last_error`; after `Restart-Service HyperDriveXService` the
+DPAPI identity/fingerprint stayed unchanged, no new identity was generated,
+`service-error.log` was absent, and the bridge reopened
+`ROOT\HYPERDRIVEVMD`/`GET_VERSION` (`TEST_RESULTS.md` section 10.17). Captured
+ACLs showed service-created `control.token`/`identity.dpapi` inherited
+`Users:(I)(RX)`; the installer now re-applies explicit post-start ACLs locally
+(pending VM re-verification). Steady-state `GET_PENDING_REQUEST`/
+`QUERY_DEVICE_STATE` polling, `CONFIGURE_DEVICE`, SCSI/disk appearance,
+I/O/flush/UNMAP, Driver Verifier, HLK, and reinstall remain unperformed.

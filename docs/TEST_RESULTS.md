@@ -62,6 +62,26 @@ across restart, SCSI/disk appearance, I/O/flush/unmap, Driver Verifier, and
 uninstall/reinstall remain unverified; this is disposable-VM test-only
 signing.
 
+Fourth later-pass note (2026-12-21): on the same disposable VM, the loopback
+control API `status` command returned `service_version 0.1.0`, identity
+`9cbdca2a93a71cafa011079dd88db167`, fingerprint
+`6ebf82bbffee9dd3a30d25ba0687a1c7ca5a4629fb396ac72eb0c0e9bcb8f9d5`,
+`driver_bridge_configured: true`, `driver_bridge_active: true`, driver 0.3.0,
+ABI 1, `max_inflight: 64`, `queue_depth: 64`, zero in-flight/completed/failed
+requests, and no `last_error`. After `Restart-Service HyperDriveXService`, the
+identity/fingerprint were unchanged, no new DPAPI identity line was written,
+the service reopened `ROOT\HYPERDRIVEVMD` and completed `GET_VERSION` again,
+and `service-error.log` was absent (section 10.17). Effective ACLs captured on
+the VM showed `control.token` and `identity.dpapi` inheriting `Users:(I)(RX)`
+from the data directory because the service creates them on first start; a
+local installer follow-up now re-applies explicit post-start ACLs (Users `R`
+on `control.token`; `SYSTEM`/`Administrators` full control only on
+`identity.dpapi` and `vault.key.dpapi`) and awaits VM re-verification.
+Steady-state `GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE` polling with a phone,
+phone pairing/connection and `CONFIGURE_DEVICE`, SCSI/disk appearance/I/O/
+flush/UNMAP, Driver Verifier, uninstall/reinstall, benchmarks, and production
+signing remain unverified; this is still disposable-VM test-only signing.
+
 This file separates what was actually executed here, what a user reported
 from an external field run (with the supplied log/diagnostics), historical
 results from other environments, and what remains unverified. Local tests
@@ -1910,3 +1930,149 @@ test-signed, non-production driver evidence.
 Next: query the control API `status` over loopback with `control.token` and
 restart `HyperDriveXService` to confirm the runtime reopens the driver and keeps
 the same DPAPI identity without a new "generated and DPAPI-protected" line.
+
+### 10.17 Control API status, LocalSystem restart/DPAPI persistence, and ACL capture (2026-12-21)
+
+On the same disposable Azure-hosted Windows 11 test VM (test-only signing,
+`HyperDriveXService` running as LocalSystem), the operator first sent an
+authenticated control request with the flat shape
+`{"id":1,"command":"status"}`. The service parsed authentication successfully
+and replied:
+
+```text
+{"code":"invalid_request","message":"malformed control request: invalid type: string \"status\", expected internally tagged enum ControlCommand at line 1 column 26"}
+```
+
+`ControlRequest` wraps `ControlCommand`, which is internally tagged with
+`"command"`, so the wire request is nested. A documentation/assertion-only
+follow-up (`0f3a140`) documented the envelope and added round-trip/negative
+assertions inside the existing `control-api` wire test (still 7 tests). The
+operator then resent:
+
+```json
+{"id":1,"command":{"command":"status"}}
+```
+
+The request succeeded and returned:
+
+```text
+service_version          : 0.1.0
+identity_device_id       : 9cbdca2a93a71cafa011079dd88db167
+identity_fingerprint     : 6ebf82bbffee9dd3a30d25ba0687a1c7ca5a4629fb396ac72eb0c0e9bcb8f9d5
+driver_bridge_configured : True
+driver_bridge_active     : True
+driver_version           : 0.3.0
+abi_version              : 1
+max_inflight             : 64
+queue_depth              : 64
+in_flight                : 0
+completed_requests       : 0
+failed_requests          : 0
+last_error               :
+last_error_unix_ms       :
+```
+
+Raw `driver_bridge` JSON was:
+
+```json
+{
+    "abi_version":  1,
+    "active":  true,
+    "completed_requests":  0,
+    "driver_version":  "0.3.0",
+    "failed_requests":  0,
+    "in_flight":  0,
+    "max_inflight":  64,
+    "queue_depth":  64
+}
+```
+
+This is the first VM evidence that the control API is reachable with the
+LocalSystem-owned token and that `StatusReport.driver_bridge` reports the live
+driver and bridge state (`active`, ABI 1, driver 0.3.0, queue/in-flight limits
+64 and 64) with no error while idle. The bridge counters were zero at this idle
+point because no phone/disk request had been submitted yet; this does not yet
+prove steady-state `GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE` behavior.
+
+Next, in elevated PowerShell, the operator captured `control.token` status and
+`service.log` line count, ran `Restart-Service -Name HyperDriveXService -Force`,
+and polled until the service was `Running` and the control API answered again.
+The comparison reported:
+
+```text
+service_status                : Running
+start_type                    : Automatic
+identity_device_id_before     : 9cbdca2a93a71cafa011079dd88db167
+identity_device_id_after      : 9cbdca2a93a71cafa011079dd88db167
+identity_fingerprint_before   : 6ebf82bbffee9dd3a30d25ba0687a1c7ca5a4629fb396ac72eb0c0e9bcb8f9d5
+identity_fingerprint_after    : 6ebf82bbffee9dd3a30d25ba0687a1c7ca5a4629fb396ac72eb0c0e9bcb8f9d5
+identity_unchanged            : True
+identity_created_lines_before : 1
+identity_created_lines_after  : 1
+driver_bridge_configured      : True
+driver_bridge_active          : True
+driver_version                : 0.3.0
+abi_version                   : 1
+max_inflight                  : 64
+queue_depth                   : 64
+in_flight                     : 0
+completed_requests            : 0
+failed_requests               : 0
+last_error                    :
+```
+
+`service.log` lines appended since the restart were:
+
+```text
+1797862646922 6 info service stopping
+1797862646922 7 info driver bridge loop stopped
+1797862646934 8 info service stopped
+1797862647178 1 info service runtime starting (version 0.1.0, data dir C:\ProgramData\HyperDriveX)
+1797862647181 2 info control API listening on 127.0.0.1:47610
+1797862647182 3 info driver bridge loop starting
+1797862647188 4 info opened driver ROOT\HYPERDRIVEVMD (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight, capabilities 0xF)
+```
+
+The sequence numbers reset to 1 in the new process, and the new start logged no
+`generated and DPAPI-protected new service identity` line; the identity-created
+line count stayed at 1. `service-error.log` was reported `not present`. This
+confirms LocalSystem DPAPI unprotection of `identity.dpapi` across a service
+restart, identity/fingerprint persistence, clean SCM stop/start, and reopening
+of the real test-signed driver with another valid `GET_VERSION` on the
+disposable VM.
+
+Effective ACL capture from the same session:
+
+```text
+C:\ProgramData\HyperDriveX BUILTIN\Users:(OI)(CI)(RX)
+                           BUILTIN\Administrators:(OI)(CI)(F)
+                           NT AUTHORITY\SYSTEM:(OI)(CI)(F)
+
+C:\ProgramData\HyperDriveX\control.token BUILTIN\Users:(I)(RX)
+                                         BUILTIN\Administrators:(I)(F)
+                                         NT AUTHORITY\SYSTEM:(I)(F)
+
+C:\ProgramData\HyperDriveX\identity.dpapi BUILTIN\Users:(I)(RX)
+                                          BUILTIN\Administrators:(I)(F)
+                                          NT AUTHORITY\SYSTEM:(I)(F)
+```
+
+Observed ACL finding: both `control.token` and `identity.dpapi` were created by
+the service on first start and inherited `Users:(I)(RX)` from the data
+directory; the installer's pre-start `Users:R` grant on `control.token` only
+runs when the token already exists, and it did not tighten `identity.dpapi`.
+`Users` read on `control.token` is intentional for the desktop, while `RX` vs
+`R` and `Users` read on the DPAPI blob were not tightened. Local follow-up in
+this pass adds a post-start `icacls` step to `installer\install-service.ps1`
+that removes inheritance and re-applies explicit ACLs: `SYSTEM`/`Administrators`
+full control plus `Users:R` on `control.token`, and `SYSTEM`/`Administrators`
+full control only on `identity.dpapi` and `vault.key.dpapi` when present. That
+script change passed a PowerShell parser check but has not yet been rerun on
+the VM; the DPAPI blob remains user-account-bound under LocalSystem.
+
+Still unverified after this section: steady-state driver-bridge IOCTL polling
+with an active phone/disk, phone pairing/connection and `CONFIGURE_DEVICE`,
+SCSI INQUIRY/READ CAPACITY/disk appearance in Disk Management, NTFS/I/O/flush/
+UNMAP, the post-start ACL tightening on the VM, Driver Verifier,
+uninstall/reinstall, benchmarks, production signing, and independent review.
+This remains disposable-VM test-only, non-production evidence.

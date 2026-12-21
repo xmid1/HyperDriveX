@@ -63,7 +63,12 @@ exists.
   globally (default 5 per peer/60 s and 32 global/60 s, tracking at most 64
   peers). Valid tokens always bypass the limiter, loopback peers all share
   `127.0.0.1`, and a leaked valid token is not rate-limited; treat the control
-  API as same-machine trusted, not multi-user safe.
+  API as same-machine trusted, not multi-user safe. (2026-12-21 later pass: the
+  disposable VM confirmed fresh service-created `control.token` and
+  `identity.dpapi` inherited `Users:(I)(RX)` from the data directory; the
+  installer now re-applies explicit post-start ACLs so the token is
+  `Users:R` and the DPAPI files are `SYSTEM`/`Administrators` only, pending VM
+  re-verification; `TEST_RESULTS.md` section 10.17.)
 - `HyperDriveXService` has only been run with `--console` as the current
   non-admin user; SCM installation/start, LocalSystem DPAPI custody, and service
   ACLs are unverified. Current-user DPAPI data is not portable to another user
@@ -86,7 +91,16 @@ exists.
   live pending/state polls, DPAPI unprotect/identity persistence across service
   restart, effective service/data-directory ACLs, SCSI/disk operations, Driver
   Verifier, and uninstall/reinstall (`TEST_RESULTS.md` section 10.16;
-  disposable-VM test-only signing).
+  disposable-VM test-only signing). Second later-pass update (2026-12-21): on
+  the same disposable VM, control-API `status` succeeded (`driver_bridge_active:
+  True`, driver 0.3.0, ABI 1, max_inflight/queue_depth 64, no `last_error`) and
+  a service restart kept the same DPAPI identity/fingerprint with no new
+  identity line while reopening the driver (`TEST_RESULTS.md` section 10.17).
+  Effective ACL capture found `control.token` and `identity.dpapi` inherited
+  `Users:(I)(RX)` from the data directory; the installer now re-applies explicit
+  post-start ACLs locally (pending VM re-verification). Steady-state phone-driven
+  IOCTL/SCSI runtime, `CONFIGURE_DEVICE`, disk appearance/I/O/flush/UNMAP,
+  Driver Verifier, uninstall/reinstall, and benchmarks remain unverified.
 - Not yet hardened or complete in the service/runtime (from the audit):
   - Heartbeats are enabled in the live client (`Timeouts::default()`: 2 s
     interval / 10 s timeout) and the service loop calls `maintain_connection()`
@@ -122,7 +136,12 @@ exists.
     `GET_VERSION` (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight,
     capabilities `0xF`); steady-state `GET_PENDING_REQUEST`/
     `QUERY_DEVICE_STATE`, `CONFIGURE_DEVICE`, completion, and SCSI runtime
-    remain unverified; `TEST_RESULTS.md` section 10.16.)
+    remain unverified; `TEST_RESULTS.md` section 10.16.) Later-pass update
+    (2026-12-21): control-API `status` reported `driver_bridge_active: true`
+    with driver 0.3.0/ABI 1/limits 64, and a service restart kept the same
+    DPAPI identity/fingerprint while reopening the driver (`TEST_RESULTS.md`
+    section 10.17); active phone-driven polling, `CONFIGURE_DEVICE`, completion,
+    and SCSI runtime remain unverified.
   - Vault creation with `password: None` and `use_dpapi: false` needs validation
     review (falls back to DPAPI mode instead of returning a parameter error);
     the desktop UI always selects a mode explicitly.
@@ -368,7 +387,13 @@ exists.
   -DriverBridge` started `HyperDriveXService` as LocalSystem and its bridge
   opened the driver/`GET_VERSION` (`TEST_RESULTS.md` section 10.16); full
   elevated `install.ps1`, runtime SCSI/I/O, Driver Verifier, and uninstall/
-  reinstall remain unverified.
+  reinstall remain unverified. Another later-pass update (2026-12-21):
+  control-API `status` returned bridge active/driver 0.3.0/ABI 1/limits 64,
+  and a service restart kept the same LocalSystem DPAPI identity/fingerprint
+  while reopening the driver; VM ACL capture showed inherited `Users:(I)(RX)`
+  on fresh `control.token`/`identity.dpapi`, with installer post-start ACL
+  tightening added locally pending VM re-verification (`TEST_RESULTS.md`
+  section 10.17).
 
 ## 5. Android
 

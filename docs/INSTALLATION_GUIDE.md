@@ -49,6 +49,21 @@ disposable-VM test-only driver signing; control-API status/bridge counters,
 restart/DPAPI persistence, SCSI/disk I/O, Driver Verifier, and uninstall/
 reinstall remain unverified.
 
+Fourth later-pass note (2026-12-21): using the nested request envelope
+`{"id":1,"command":{"command":"status"}}`, the VM control API returned the
+LocalSystem identity `9cbdca2a93a71cafa011079dd88db167` (fingerprint
+`6ebf82bb...`), `driver_bridge_active: true`, driver 0.3.0, ABI 1,
+max_inflight/queue_depth 64, and no `last_error`; after
+`Restart-Service HyperDriveXService` the identity/fingerprint stayed unchanged,
+no new DPAPI identity line was logged, and the bridge reopened
+`ROOT\HYPERDRIVEVMD` (`TEST_RESULTS.md` section 10.17). Effective ACLs showed
+`control.token` and `identity.dpapi` inherited `Users:(I)(RX)` on first start;
+`install-service.ps1` now re-applies explicit post-start ACLs (Users `R` on
+token; SYSTEM/Administrators only on identity/vault key) pending VM
+re-verification. Steady-state driver polling with a phone, `CONFIGURE_DEVICE`,
+SCSI/disk appearance/I/O/flush/UNMAP, Driver Verifier, and uninstall/reinstall
+remain unverified.
+
 Date: 2026-12-20
 
 ## 1. What exists
@@ -191,7 +206,10 @@ What `install.ps1` does (each step is a child script run with `powershell.exe
    --version`, copies it to `<InstallDir>\hyperdrive-service.exe`, prepares the
    data directory and ACLs (`icacls /inheritance:r`, SYSTEM/Administrators full
    control, local `Users` read/execute on the directory; `config.json` RX and
-   `control.token` R for `Users` so the desktop app can connect), optionally
+   `control.token` R for `Users` so the desktop app can connect; after the
+   service starts, explicit ACLs are re-applied to service-created
+   `control.token` (`Users:R`), `identity.dpapi`, and `vault.key.dpapi`
+   (`SYSTEM`/`Administrators` full control only)), optionally
    sets `driver_bridge` in `config.json` (`-DriverBridge` /
    `-DisableDriverBridge`), creates/reconfigures the auto-start service
    `HyperDriveXService` as LocalSystem with `binPath = "\"<exe>\""[ --data-dir
@@ -229,7 +247,14 @@ Notes and cautions:
   `service.log` shows the bridge opening `ROOT\HYPERDRIVEVMD`/`GET_VERSION`
   (`TEST_RESULTS.md` section 10.16). Full `install.ps1`, control-API status,
   restart/DPAPI persistence, SCSI/I/O, Driver Verifier, and uninstall/reinstall
-  remain unverified.
+  remain unverified. Fourth later-pass update (2026-12-21): control-API
+  `status` succeeded through the nested envelope and a service restart kept the
+  same LocalSystem DPAPI identity/fingerprint while reopening the driver
+  (`TEST_RESULTS.md` section 10.17). Observed ACLs showed fresh `control.token`
+  and `identity.dpapi` inherited `Users:(I)(RX)`; `install-service.ps1` now
+  re-applies explicit post-start ACLs (pending VM re-verification). Steady-state
+  phone-driven SCSI/I/O, Driver Verifier, full `install.ps1`, and
+  uninstall/reinstall remain unverified.
 - Uninstall the service and desktop:
 
   ```powershell
@@ -469,4 +494,10 @@ with `GET_VERSION` ABI v1/driver 0.3.0/max 256 blocks/64 in flight/capabilities
 `0xF` (`TEST_RESULTS.md` section 10.16). Still unverified: control-API status,
 live pending/state IOCTL polls, restart/DPAPI persistence, effective ACL
 capture, phone pair/connect and `CONFIGURE_DEVICE`, SCSI/disk appearance/I/O,
+Driver Verifier, uninstall/reinstall, and benchmarks. Fourth later-pass note
+(2026-12-21): control-API `status` and restart/DPAPI persistence are now
+VM-verified (`TEST_RESULTS.md` section 10.17), and ACLs were captured;
+installer post-start ACL tightening is local pending VM re-verification.
+Still unverified: phone pair/connect and `CONFIGURE_DEVICE`, steady-state
+bridge polling with an active disk, SCSI/disk appearance/I/O/flush/UNMAP,
 Driver Verifier, uninstall/reinstall, and benchmarks.

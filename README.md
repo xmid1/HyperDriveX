@@ -77,10 +77,13 @@ a Windows computer as the virtual disk host.
 > `HyperDriveXService` as LocalSystem, and `service.log` shows the bridge
 > opening the real driver with `GET_VERSION` (ABI v1, driver 0.3.0, max 256
 > blocks, 64 in flight, capabilities `0xF`). This is non-production test-only
-> evidence; control-API status/bridge counters, restart/DPAPI persistence,
-> SCSI/disk appearance, I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall,
-> and benchmarks remain unverified (`docs/TEST_RESULTS.md` sections
-> 10.14-10.16).
+> evidence; control-API `status` and restart/DPAPI persistence then succeeded
+> on the VM (identical identity/fingerprint, bridge reopened the driver), while
+> effective ACLs showed inherited `Users:(I)(RX)` on `control.token` and
+> `identity.dpapi`; a local installer post-start ACL tightening awaits VM
+> re-verification. Steady-state pending/state polling, SCSI/disk appearance,
+> I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall, and benchmarks remain
+> unverified (`docs/TEST_RESULTS.md` sections 10.14-10.17).
 
 ## What exists
 
