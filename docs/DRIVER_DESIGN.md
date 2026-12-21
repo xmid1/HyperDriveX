@@ -514,3 +514,14 @@ but no `ROOT\HYPERDRIVEVMD\0000` instance was present during verification
 removes mis-enumerated instances matching `ROOT\HYPERDRIVEVMD` before binding;
 the VM rerun is pending. Install, root-device, SCSI/IOCTL, runtime, Driver
 Verifier, and HLK items remain unperformed.
+
+Another later-pass note (2026-12-21): the next rerun failed before cleanup
+because the same PowerShell session still held the older inline
+`HyperDriveDeviceApi` type, which lacked `FindPresentInstancesByHardwareId`.
+`pnputil /enum-devices /class SCSIAdapter` confirmed the misnamed node
+`ROOT\SCSIADAPTER\0000` (`HyperDrive X Virtual Disk Adapter`, `Status:
+Started`, `Driver Name: oem12.inf`) and no `ROOT\HYPERDRIVEVMD*` device existed
+(`TEST_RESULTS.md` section 10.13). The helper class is now
+`HyperDriveDeviceApiV2` so a newly pulled script compiles fresh even in an old
+session; the VM rerun is pending. Install, root-device, SCSI/IOCTL, runtime,
+Driver Verifier, and HLK items remain unperformed.

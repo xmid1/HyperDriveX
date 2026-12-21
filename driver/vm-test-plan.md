@@ -143,7 +143,9 @@ Dev Center; that path is not covered here.
    `DIF_REGISTERDEVICE`, then retries binding. Any existing node whose hardware
    ID matches `ROOT\HYPERDRIVEVMD` but whose instance ID is outside
    `ROOT\HYPERDRIVEVMD\*` is removed first. On success, `Get-PnpDevice` reports
-   `Status = OK` for `ROOT\HYPERDRIVEVMD\0000`.
+   `Status = OK` for `ROOT\HYPERDRIVEVMD\0000`. The inline C# helper is
+   versioned (`HyperDriveDeviceApiV2`) so pulling an updated installer works
+   even in a PowerShell session that cached an older helper type.
 
 2. Install and start the service (from an elevated PowerShell):
 

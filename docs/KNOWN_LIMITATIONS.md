@@ -291,6 +291,15 @@ exists.
   instance was present. The installer now uses `HYPERDRIVEVMD`, removes
   mis-enumerated instances matching the hardware ID, then binds. VM rerun is
   pending (`TEST_RESULTS.md` section 10.12).
+- **Stale in-session helper and misnamed node evidence (2026-12-21 later
+  pass):** the next rerun failed before cleanup because the same PowerShell
+  session still held the older `HyperDriveDeviceApi` type and lacked
+  `FindPresentInstancesByHardwareId`. `pnputil /enum-devices /class
+  SCSIAdapter` then confirmed the misnamed node `ROOT\SCSIADAPTER\0000`
+  (`HyperDrive X Virtual Disk Adapter`, `Status: Started`, driver `oem12.inf`),
+  while no `ROOT\HYPERDRIVEVMD*` device existed. The helper class was renamed
+  `HyperDriveDeviceApiV2` so a newly pulled script compiles fresh in an old
+  session. VM rerun is pending (`TEST_RESULTS.md` section 10.13).
 - **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage

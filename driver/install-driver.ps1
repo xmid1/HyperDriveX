@@ -138,7 +138,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public static class HyperDriveDeviceApi {
+public static class HyperDriveDeviceApiV2 {
     private const uint DICD_GENERATE_ID = 0x00000001;
     private const uint DIF_REGISTERDEVICE = 0x00000019;
     private const uint SPDRP_HARDWAREID = 0x00000001;
@@ -354,7 +354,7 @@ public static class HyperDriveDeviceApi {
     }
 }
 '@
-if (-not ("HyperDriveDeviceApi" -as [type])) {
+if (-not ("HyperDriveDeviceApiV2" -as [type])) {
     Add-Type -TypeDefinition $nativeSource -Language CSharp
 }
 
@@ -364,7 +364,7 @@ function Format-ErrorCode([int]$Code) {
 
 function Invoke-DriverBinding {
     $reboot = $false
-    $ok = [HyperDriveDeviceApi]::UpdateDriverForPlugAndPlayDevices(
+    $ok = [HyperDriveDeviceApiV2]::UpdateDriverForPlugAndPlayDevices(
         [IntPtr]::Zero,
         $hardwareId,
         $resolvedInf,
@@ -384,7 +384,7 @@ function Invoke-DriverBinding {
 $installFlags = 0x00000001 -bor 0x00000004  # INSTALLFLAG_FORCE | INSTALLFLAG_NONINTERACTIVE
 $errorNoSuchDevInst = [int]-536870389  # 0xE000020B = ERROR_NO_SUCH_DEVINST
 
-$existingInstances = @([HyperDriveDeviceApi]::FindPresentInstancesByHardwareId($hardwareId))
+$existingInstances = @([HyperDriveDeviceApiV2]::FindPresentInstancesByHardwareId($hardwareId))
 $misnamedInstances = @($existingInstances | Where-Object { $_ -notlike "$hardwareId\*" })
 foreach ($instanceId in $misnamedInstances) {
     Write-Host "Removing mis-enumerated device node $instanceId (hardware ID $hardwareId, expected instance ID under $hardwareId\)."
@@ -406,7 +406,7 @@ $binding = Invoke-DriverBinding
 if (-not $binding.Ok -and $binding.ErrorCode -eq $errorNoSuchDevInst) {
     Write-Host "No existing device matches $hardwareId (0xE000020B); creating a root-enumerated device node."
     $createError = 0
-    $created = [HyperDriveDeviceApi]::CreateRootEnumeratedDevice($resolvedInf, $hardwareId, [ref]$createError)
+    $created = [HyperDriveDeviceApiV2]::CreateRootEnumeratedDevice($resolvedInf, $hardwareId, [ref]$createError)
     if (-not $created) {
         $createHex = Format-ErrorCode $createError
         Stop-Install @"

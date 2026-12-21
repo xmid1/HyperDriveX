@@ -1569,3 +1569,59 @@ the VM**. Next: pull this commit, rerun `install-driver.ps1`, and capture the
 full installer output plus the `Get-PnpDevice` and `pnputil` verification
 commands. If status is not `OK`, also capture
 `Get-Content C:\Windows\INF\setupapi.dev.log -Tail 250`.
+
+### 10.13 Third fixed-installer rerun: misnamed ROOT\SCSIADAPTER\0000 confirmed started; stale in-session C# helper blocked cleanup (2026-12-21)
+
+After pulling `ec905ab`, the operator re-ran the installer in the same elevated
+PowerShell session used for the earlier attempts:
+
+```powershell
+.\driver\install-driver.ps1 -InfPath .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.inf
+```
+
+`pnputil /add-driver` reported the package already existed as `oem12.inf`,
+printed `Driver package is up-to-date on device: ROOT\SCSIADAPTER\0000`, and
+returned exit code 259 (the script treats a nonzero staging exit code as a
+warning). The script then stopped at:
+
+```text
+C:\HyperDriveX\driver\install-driver.ps1 : Method invocation failed because
+[HyperDriveDeviceApi] does not contain a method named
+'FindPresentInstancesByHardwareId'.
+```
+
+Root cause of this pass's error: the earlier script versions loaded
+`HyperDriveDeviceApi` into that PowerShell session via `Add-Type`, and the
+`if (-not ("HyperDriveDeviceApi" -as [type]))` guard skipped compiling the
+updated helper. PowerShell cannot replace an already-loaded .NET type in the
+same session, so the new `FindPresentInstancesByHardwareId` method was missing.
+
+Follow-up inspection produced the first concrete evidence of the misnamed
+node. `Get-PnpDevice | Where-Object InstanceId -like 'ROOT\HYPERDRIVEVMD*'`
+returned nothing, while `pnputil /enum-devices /class SCSIAdapter` showed:
+
+```text
+Instance ID:                ROOT\SCSIADAPTER\0000
+Device Description:         HyperDrive X Virtual Disk Adapter
+Class Name:                 SCSIAdapter
+Class GUID:                 {4d36e97b-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          HyperDrive X Project
+Status:                     Started
+Driver Name:                oem12.inf
+```
+
+This confirms the previous installer created a misnamed root node from the
+`SCSIAdapter` class name, the test-signed `oem12.inf` package bound to it, and
+the device reached `Started` under the wrong instance ID. The service still
+cannot use it because it locates `ROOT\HYPERDRIVEVMD` by hardware ID; the node
+was not removed during this run because the cleanup helper could not execute.
+
+Installer fix: renamed the inline C# helper class to `HyperDriveDeviceApiV2`
+(including its compiled-type guard and references) so a newly pulled script
+compiles a fresh helper even in a PowerShell session that still holds the old
+type. Local parse, C# compile, and read-only enumeration checks passed. Next:
+pull this commit and rerun the same installer command in the existing or a new
+elevated PowerShell session; the script should remove `ROOT\SCSIADAPTER\0000`,
+create `ROOT\HYPERDRIVEVMD\0000`, bind, and report `Status=OK`. Capture the full
+script output plus `Get-PnpDevice` for `ROOT\HYPERDRIVEVMD*` and
+`pnputil /enum-devices /class SCSIAdapter`.

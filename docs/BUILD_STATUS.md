@@ -669,6 +669,17 @@ Unverified (must not be claimed as verified on this host):
   parse/compile/enumeration passed; VM rerun is pending (`TEST_RESULTS.md`
   section 10.12). Driver installation, Driver Verifier, and runtime tests
   remain unverified.
+- **Misnamed node confirmed started; stale helper fixed (2026-12-21 later
+  pass):** the next rerun hit a stale `HyperDriveDeviceApi` type already loaded
+  in the same PowerShell session, so `FindPresentInstancesByHardwareId` was
+  missing and cleanup did not run. `pnputil /enum-devices /class SCSIAdapter`
+  confirmed `ROOT\SCSIADAPTER\0000` exists with description `HyperDrive X
+  Virtual Disk Adapter`, `Status: Started`, and `Driver Name: oem12.inf`; it is
+  the misnamed node and cannot be opened as `ROOT\HYPERDRIVEVMD`. The inline
+  helper class is now `HyperDriveDeviceApiV2` so a pulled script compiles a
+  fresh type even in an old session. Local parse/compile/enumeration passed;
+  VM rerun is pending (`TEST_RESULTS.md` section 10.13). Driver installation,
+  Driver Verifier, and runtime tests remain unverified.
 
 ## 5. Remaining high-priority work
 
