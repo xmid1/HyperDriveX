@@ -289,7 +289,14 @@ captured. A later inspection pass on the same unchanged artifacts (after
 pulling `a815276`, no rebuild) recorded `dumpbin` headers/imports and
 `Get-AuthenticodeSignature` results in `docs/TEST_RESULTS.md` section 10.5:
 x64 native image, imports only from `storport.sys` and `ntoskrnl.exe`, and
-`Status: NotSigned` for both `.sys` and `.cat`. Signing, installation, and
+`Status: NotSigned` for both `.sys` and `.cat`. At that point signing,
+installation, and runtime testing were pending. On 2026-12-21, in the
+disposable Azure-hosted Windows 11 test VM with Secure Boot disabled and test
+signing enabled, `sign-driver-test.ps1` test-signed the catalog with a
+disposable self-signed certificate (thumbprint
+`6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`) and `signtool verify /pa /v`
+succeeded (`docs/TEST_RESULTS.md` sections 10.9 and 10.10). This is test-only
+signing, not Microsoft production signing; installation, Driver Verifier, and
 runtime testing remain pending. While the
 driver is absent, the
 service's driver bridge logs the missing device and retries; pairing, remote

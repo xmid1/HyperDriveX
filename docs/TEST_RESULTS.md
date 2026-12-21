@@ -1386,3 +1386,43 @@ Root store, inspect the `TrustedPublisher` store policy/ACL, and retry the
 If policy blocks machine TrustedPublisher writes, this VM cannot complete
 test signing without changing that policy or using a test VM where
 administrators can write that store.
+
+### 10.10 Test-signed catalog and signature verification (2026-12-21)
+
+After pulling `68120dc`, the operator re-ran the hardened test-signing script
+from an elevated PowerShell:
+
+```powershell
+.\driver\sign-driver-test.ps1 -CatPath .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.cat
+```
+
+The script found `signtool.exe` at
+`C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe`,
+confirmed test signing was enabled, created a disposable code-signing
+certificate, imported it into the machine `Root` and `TrustedPublisher` stores
+with `certutil -addstore -f`, and successfully signed and verified the
+catalog:
+
+- Certificate subject/issuer: `HyperDrive X Test Driver (DISPOSABLE VM)`
+- Certificate thumbprint: `6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`
+- Expires: `Mon Jan 04 13:21:35 2027`
+- Sign result: `Successfully signed: C:\HyperDriveX\artifacts\driver\Release\x64\HyperDriveVmd\hyperdrivevmd.cat`; 1 file signed, 0 warnings, 0 errors.
+- Verify result: `Successfully verified: C:\HyperDriveX\artifacts\driver\Release\x64\HyperDriveVmd\hyperdrivevmd.cat`; 1 file verified, 0 warnings, 0 errors; `Catalog signature verified.`
+- Signed catalog SHA-256 reported by `signtool verify`: `89F37D28A25A6065A20F33144754125D25A46EA890D103C96DADCFBC89788FCB`
+- `File is not timestamped.` was reported (expected for this ephemeral self-signed test certificate).
+
+Follow-up diagnostics confirmed `xmidleg\xmidleg`, `IsInRole Administrator =
+True`, high mandatory level (`S-1-16-12288`) and `BUILTIN\Administrators`
+(`S-1-5-32-544`). `certutil -addstore -f TrustedPublisher` reported the
+certificate was present in the store and completed successfully; the
+`TrustedPublisher` registry ACL grants `BUILTIN\Administrators` `FullControl`.
+The earlier `Import-Certificate` access-denied failure did not recur on the
+`certutil` path.
+
+The package is now **test-signed for this disposable VM only**. The original
+unsigned catalog hash remains recorded in section 10.4; the signing script
+modified only the catalog, so `.sys`/`.inf` were not rewritten and should keep
+their section 10.4 hashes (re-confirm during the next capture). This is not
+Microsoft production signing or attestation. Driver installation, Driver
+Verifier, and runtime tests have not yet been performed. Next:
+`driver\install-driver.ps1` on this disposable VM.

@@ -261,6 +261,18 @@ exists.
   `.cat`. These are static binary facts only: signing, VM snapshot/Secure Boot
   changes, test signing, installation, Driver Verifier, and runtime behavior
   remain unverified (`TEST_RESULTS.md` section 10.5).
+- **Test-signed catalog in disposable VM (2026-12-21):** the operator disabled
+  Secure Boot in Azure and enabled test signing (`testsigning Yes`,
+  `Confirm-SecureBootUEFI` `False`), then `sign-driver-test.ps1` created a
+  disposable test certificate (thumbprint
+  `6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`), trusted it in machine `Root`
+  and `TrustedPublisher` via `certutil`, and signed the catalog.
+  `signtool verify /pa /v` reported `Successfully verified` (0 warnings, 0
+  errors) for the signed catalog (SHA-256
+  `89F37D28A25A6065A20F33144754125D25A46EA890D103C96DADCFBC89788FCB`).
+  This is **test-only, non-production signing** for a disposable VM; driver
+  installation, Driver Verifier, and runtime behavior remain unverified
+  (`TEST_RESULTS.md` sections 10.9 and 10.10).
 - **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage

@@ -27,6 +27,14 @@ unchanged artifacts (`TEST_RESULTS.md` sections 10.4 and 10.5). Catalog/test
 signing, Secure Boot changes, driver installation, Driver Verifier, and
 runtime tests remain unperformed.
 
+Further later-pass note (2026-12-21): in the disposable Azure-hosted test VM,
+Secure Boot was disabled in Azure (still `Trusted launch`), test signing was
+enabled, and the catalog was test-signed and `signtool verify /pa /v`
+succeeded with disposable cert thumbprint
+`6757CFE95F9512E6A6348F3A19DA8F1EEC489F78` (`TEST_RESULTS.md` sections 10.9
+and 10.10). Driver installation, Driver Verifier, and runtime tests remain
+unperformed; this is not production signing.
+
 ## 1. Objective
 
 Expose the HyperDrive-backed image as a real Windows block device so that:
@@ -397,7 +405,11 @@ tests exercise its telemetry path. It has never exchanged an IOCTL with a real
   `a815276`, no rebuild) recorded an x64 native image importing only
   `storport.sys` and `ntoskrnl.exe`, with `Get-AuthenticodeSignature`
   `Status: NotSigned` for both `.sys` and `.cat` (`TEST_RESULTS.md` section
-  10.5). Signing, installation, and runtime verification remain pending.
+  10.5). On 2026-12-21 the catalog was test-signed and verified in the
+  disposable Azure-hosted test VM with test signing enabled (certificate
+  thumbprint `6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`; `TEST_RESULTS.md`
+  sections 10.9 and 10.10). Installation and runtime verification remain
+  pending; this is not Microsoft production signing.
 - Install: `driver\install-driver.ps1` — `pnputil /add-driver <inf> /install`
   plus `newdev.dll!UpdateDriverForPlugAndPlayDevicesW` with
   `INSTALLFLAG_FORCE|INSTALLFLAG_NONINTERACTIVE` (`0x5`) so the root-enumerated
@@ -475,3 +487,10 @@ section 10.4; `dumpbin` headers/imports and `NotSigned` Authenticode results in
 section 10.5). That remains a package build/static-inspection result only; the
 signing, install, root-device, SCSI/IOCTL, runtime, Driver Verifier, and HLK
 items listed above are still not performed.
+
+Further later-pass note (2026-12-21): the test signer ran successfully in the
+disposable Azure-hosted test VM (certificate thumbprint
+`6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`; `signtool verify /pa /v`
+succeeded; `TEST_RESULTS.md` section 10.10). This remains disposable-VM test
+signing only; install, root-device, SCSI/IOCTL, runtime, Driver Verifier, and
+HLK items are still not performed.

@@ -632,6 +632,19 @@ Unverified (must not be claimed as verified on this host):
   `.cat`. Catalog signing, test signing, Secure Boot changes, installation,
   Driver Verifier, and runtime tests remain unverified (`TEST_RESULTS.md`
   section 10.5); Secure Boot remains enabled and test signing is not enabled.
+- **Test signing and test catalog signature (2026-12-21 later pass):** in the
+  disposable Azure-hosted Windows 11 VM, Secure Boot was disabled (Azure
+  security type remains `Trusted launch`), `bcdedit` reports `testsigning Yes`
+  (`Confirm-SecureBootUEFI` returned `False`), and
+  `driver\sign-driver-test.ps1` (hardened to use `certutil -addstore -f` and
+  `signtool /sm /s My`) test-signed `HyperDriveVmd.cat` with disposable
+  certificate thumbprint `6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`.
+  `signtool verify /pa /v` reported `Successfully verified` with 0 warnings
+  and 0 errors; signed catalog SHA-256
+  `89F37D28A25A6065A20F33144754125D25A46EA890D103C96DADCFBC89788FCB`. This is
+  a test-only self-signed catalog, not Microsoft production signing. Driver
+  installation, Driver Verifier, and runtime tests remain unverified
+  (`TEST_RESULTS.md` sections 10.9 and 10.10).
 
 ## 5. Remaining high-priority work
 
