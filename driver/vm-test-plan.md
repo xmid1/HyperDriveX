@@ -6,9 +6,13 @@ Later-pass status (2026-12-21): on the disposable Azure-hosted Windows 11 VM,
 a clean unsigned WDK build/package, test-only certificate signing, test-signed
 install, and driver start succeeded (`ROOT\HYPERDRIVEVMD\0000`, `Status: OK`,
 `Problem: CM_PROB_NONE`, `Started` under `oem12.inf`; `TEST_RESULTS.md`
-sections 10.4-10.14). The VM test matrix in this plan (service bridge,
-SCSI/IOCTL, I/O, Driver Verifier, uninstall/reinstall, etc.) has **not** been
-executed yet.
+sections 10.4-10.14). `installer\install-service.ps1 -DriverBridge` then
+registered `HyperDriveXService` as LocalSystem auto-start, but the first
+service start failed (`1066`/`1`, event `7024`) because the CLI parser rejected
+the SCM-supplied service-name `argv[0]`; the parser fix is local and pending
+VM re-verification (`TEST_RESULTS.md` section 10.15). The VM test matrix in
+this plan (service bridge, SCSI/IOCTL, I/O, Driver Verifier,
+uninstall/reinstall, etc.) has **not** been executed yet.
 
 The Storport virtual miniport source, INF, build project, and install/uninstall
 scripts exist in this repository, but the package has **not** been compiled
@@ -171,6 +175,12 @@ Dev Center; that path is not covered here.
    `-DriverBridge` adds `--driver-bridge` to the service command line so the
    service starts the kernel bridge loop. If the desktop binary was built,
    `installer\deploy-desktop.ps1` copies it and creates a Start Menu shortcut.
+
+   VM status (2026-12-21): the first elevated run registered
+   `HyperDriveXService` as LocalSystem auto-start, but `Start-Service` failed
+   (`1066`/`1`, event `7024`) before runtime init because the CLI parser
+   rejected the SCM-supplied service-name `argv[0]`. The parser fix is local
+   pending VM re-verification; see `TEST_RESULTS.md` section 10.15.
 
 3. Verify the driver was opened by the service. In
    `%ProgramData%\HyperDriveX\service.log` expect:

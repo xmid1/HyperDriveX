@@ -32,32 +32,43 @@ struct Options {
 impl Options {
     fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Self, String> {
         let mut options = Self::default();
+        options.apply_arguments(arguments)?;
+        Ok(options)
+    }
+
+    /// Applies CLI options to the current values. Options already set from
+    /// the process command line (such as `--data-dir` in the SCM `binPath`)
+    /// stay in effect unless a later argument overrides them.
+    fn apply_arguments(
+        &mut self,
+        arguments: impl IntoIterator<Item = OsString>,
+    ) -> Result<(), String> {
         let mut iter = arguments.into_iter();
         while let Some(argument) = iter.next() {
             let text = argument.to_string_lossy();
             match text.as_ref() {
-                "--console" => options.console = true,
-                "--driver-bridge" => options.driver_bridge = true,
-                "--help" | "-h" => options.help = true,
-                "--version" | "-V" => options.version = true,
+                "--console" => self.console = true,
+                "--driver-bridge" => self.driver_bridge = true,
+                "--help" | "-h" => self.help = true,
+                "--version" | "-V" => self.version = true,
                 "--data-dir" => {
                     let value = iter
                         .next()
                         .ok_or_else(|| "--data-dir requires a path".to_owned())?;
-                    options.data_dir = Some(PathBuf::from(value));
+                    self.data_dir = Some(PathBuf::from(value));
                 }
                 "--bind-addr" => {
                     let value = iter
                         .next()
                         .ok_or_else(|| "--bind-addr requires an address".to_owned())?;
-                    options.bind_addr = Some(value.to_string_lossy().into_owned());
+                    self.bind_addr = Some(value.to_string_lossy().into_owned());
                 }
-                "--iscsi" => options.iscsi = true,
+                "--iscsi" => self.iscsi = true,
                 "--iscsi-bind" => {
                     let value = iter
                         .next()
                         .ok_or_else(|| "--iscsi-bind requires an address".to_owned())?;
-                    options.iscsi_bind_addr = Some(value.to_string_lossy().into_owned());
+                    self.iscsi_bind_addr = Some(value.to_string_lossy().into_owned());
                 }
                 "--run-seconds" => {
                     let value = iter
@@ -67,13 +78,32 @@ impl Options {
                         .to_string_lossy()
                         .parse::<u64>()
                         .map_err(|_| "--run-seconds must be a nonnegative integer".to_owned())?;
-                    options.run_seconds = Some(seconds);
+                    self.run_seconds = Some(seconds);
                 }
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
-        Ok(options)
+        Ok(())
     }
+}
+
+/// Removes the service name that the SCM always passes as `lpServiceArgVectors[0]`
+/// (`ServiceMain` argument zero), leaving only optional service arguments for the
+/// regular CLI parser. An empty argument list is also accepted.
+fn scm_cli_arguments(arguments: Vec<OsString>) -> impl Iterator<Item = OsString> {
+    arguments.into_iter().skip(1)
+}
+
+/// Builds service-mode options from process command-line options (for example
+/// `--data-dir` placed in the SCM `binPath`) and then applies optional
+/// `StartService` arguments after stripping the SCM-supplied service name.
+fn parse_service_options(
+    process_options: Option<&Options>,
+    arguments: Vec<OsString>,
+) -> Result<Options, String> {
+    let mut options = process_options.cloned().unwrap_or_default();
+    options.apply_arguments(scm_cli_arguments(arguments))?;
+    Ok(options)
 }
 
 fn usage() -> String {
@@ -118,7 +148,7 @@ fn main() {
     #[cfg(windows)]
     {
         if !options.console {
-            match windows_host::run_dispatcher() {
+            match windows_host::run_dispatcher(options.clone()) {
                 Ok(()) => return,
                 Err(error) if windows_host::is_not_started_by_scm(&error) => {
                     eprintln!(
@@ -181,7 +211,7 @@ fn start_runtime(options: &Options) -> Result<Running, String> {
     };
     paths
         .ensure_directories()
-        .map_err(|error| format!("create data directory: {error}"))?;
+        .map_err(|error| format!("create data directory {}: {error}", paths.root().display()))?;
     let mut config = ServiceConfig::load_or_create(&paths)
         .map_err(|error| format!("load configuration: {error}"))?;
     if let Some(bind_addr) = &options.bind_addr {
@@ -329,16 +359,25 @@ fn run_until_stopped(
 mod windows_host {
     use super::*;
     use std::sync::mpsc;
+    use std::sync::OnceLock;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use windows_service::service::{
         ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
         ServiceType,
     };
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
     use windows_service::{define_windows_service, service_dispatcher};
+    use windows_sys::Win32::System::EventLog::{
+        DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
+    };
 
     define_windows_service!(ffi_service_main, service_main);
 
-    pub fn run_dispatcher() -> Result<(), windows_service::Error> {
+    static PROCESS_OPTIONS: OnceLock<Options> = OnceLock::new();
+
+    pub fn run_dispatcher(process_options: Options) -> Result<(), windows_service::Error> {
+        let _ = PROCESS_OPTIONS.set(process_options);
         service_dispatcher::start(SERVICE_NAME, ffi_service_main)
     }
 
@@ -351,9 +390,79 @@ mod windows_host {
 
     fn service_main(arguments: Vec<OsString>) {
         if let Err(error) = run_service(arguments) {
-            // Best-effort diagnostic; the SCM status update below records the
-            // failure exit code.
-            eprintln!("hyperdrive-service error: {error}");
+            report_service_error(&error);
+        }
+    }
+
+    /// Records a service startup/runtime error where an operator can find it
+    /// even when the process has no console attached: an append-only file under
+    /// the data directory (or TEMP as a fallback) and the Application event log.
+    fn report_service_error(error: &str) {
+        let timestamp_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let context = format!(
+            "ProgramData={:?} HYPERDRIVEX_DATA_DIR={:?} cwd={:?}",
+            std::env::var_os("ProgramData"),
+            std::env::var_os("HYPERDRIVEX_DATA_DIR"),
+            std::env::current_dir().ok()
+        );
+
+        let mut log_candidates = Vec::new();
+        if let Some(program_data) = std::env::var_os("ProgramData") {
+            if !program_data.is_empty() {
+                log_candidates.push(
+                    PathBuf::from(program_data)
+                        .join("HyperDriveX")
+                        .join("service-error.log"),
+                );
+            }
+        }
+        log_candidates.push(std::env::temp_dir().join("HyperDriveX-service-error.log"));
+        for path in log_candidates {
+            if let Some(parent) = path.parent() {
+                if std::fs::create_dir_all(parent).is_err() {
+                    continue;
+                }
+            }
+            let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            else {
+                continue;
+            };
+            let _ = writeln!(file, "{timestamp_ms} error {error}");
+            let _ = writeln!(file, "{timestamp_ms} context {context}");
+            let _ = file.flush();
+            break;
+        }
+
+        // SAFETY: both strings are NUL-terminated UTF-16 buffers that stay
+        // alive for the duration of the calls. RegisterEventSourceW may return
+        // NULL, in which case no event is reported; the file log above is
+        // still attempted.
+        unsafe {
+            let source: Vec<u16> = "HyperDriveXService\0".encode_utf16().collect();
+            let handle = RegisterEventSourceW(std::ptr::null(), source.as_ptr());
+            if !handle.is_null() {
+                let message = format!("HyperDriveXService error: {error}\0");
+                let message_wide: Vec<u16> = message.encode_utf16().collect();
+                let strings: [*const u16; 1] = [message_wide.as_ptr()];
+                ReportEventW(
+                    handle,
+                    EVENTLOG_ERROR_TYPE,
+                    0,
+                    1001,
+                    std::ptr::null_mut(),
+                    1,
+                    0,
+                    strings.as_ptr(),
+                    std::ptr::null_mut(),
+                );
+                DeregisterEventSource(handle);
+            }
         }
     }
 
@@ -384,7 +493,7 @@ mod windows_host {
             .set_service_status(running_status.clone())
             .map_err(|error| format!("report running status: {error}"))?;
 
-        let outcome = Options::parse(arguments).and_then(|options| {
+        let outcome = parse_service_options(PROCESS_OPTIONS.get(), arguments).and_then(|options| {
             // Ensure the service always uses the SCM stop path even if the
             // CLI did not include --console.
             let stop = Arc::new(AtomicBool::new(false));
@@ -403,5 +512,87 @@ mod windows_host {
         };
         let _ = status_handle.set_service_status(stopped_status);
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn scm_service_name_is_not_parsed_as_a_cli_option() {
+        let options = Options::parse(scm_cli_arguments(args(&[SERVICE_NAME]))).unwrap();
+        assert!(!options.console);
+        assert!(!options.driver_bridge);
+        assert!(options.data_dir.is_none());
+        assert!(options.bind_addr.is_none());
+    }
+
+    #[test]
+    fn scm_args_after_service_name_reach_cli_parser() {
+        let options = Options::parse(scm_cli_arguments(args(&[
+            SERVICE_NAME,
+            "--driver-bridge",
+            "--data-dir",
+            "C:\\ProgramData\\HyperDriveX",
+            "--bind-addr",
+            "127.0.0.1:47610",
+        ])))
+        .unwrap();
+        assert!(options.driver_bridge);
+        assert_eq!(
+            options.data_dir,
+            Some(PathBuf::from("C:\\ProgramData\\HyperDriveX"))
+        );
+        assert_eq!(options.bind_addr.as_deref(), Some("127.0.0.1:47610"));
+    }
+
+    #[test]
+    fn empty_service_arguments_keep_defaults() {
+        let options = Options::parse(scm_cli_arguments(Vec::new())).unwrap();
+        assert!(!options.console);
+        assert!(!options.driver_bridge);
+    }
+
+    #[test]
+    fn unknown_service_argument_is_still_rejected() {
+        let error =
+            Options::parse(scm_cli_arguments(args(&[SERVICE_NAME, "--bogus"]))).unwrap_err();
+        assert_eq!(error, "unknown argument: --bogus");
+    }
+
+    #[test]
+    fn service_mode_keeps_bin_path_options() {
+        let process_options = Options {
+            data_dir: Some(PathBuf::from("C:\\HyperDriveXData")),
+            ..Options::default()
+        };
+        let options = parse_service_options(
+            Some(&process_options),
+            args(&[SERVICE_NAME, "--bind-addr", "127.0.0.1:55555"]),
+        )
+        .unwrap();
+        assert_eq!(options.data_dir, Some(PathBuf::from("C:\\HyperDriveXData")));
+        assert_eq!(options.bind_addr.as_deref(), Some("127.0.0.1:55555"));
+    }
+
+    #[test]
+    fn start_service_argument_overrides_bin_path_option() {
+        let process_options = Options {
+            data_dir: Some(PathBuf::from("C:\\OldData")),
+            ..Options::default()
+        };
+        let options = parse_service_options(
+            Some(&process_options),
+            args(&[SERVICE_NAME, "--data-dir", "C:\\NewData"]),
+        )
+        .unwrap();
+        assert_eq!(options.data_dir, Some(PathBuf::from("C:\\NewData")));
     }
 }

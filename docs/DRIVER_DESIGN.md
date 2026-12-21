@@ -535,3 +535,11 @@ bound the test-signed `oem12.inf` package, and verification reported
 oem12.inf` (`TEST_RESULTS.md` section 10.14). This is disposable-VM test-only
 signing, not production signing. Service install/bridge, SCSI/IOCTL runtime,
 Driver Verifier, and HLK items remain unperformed.
+
+Third later-pass note (2026-12-21): `installer\install-service.ps1
+-DriverBridge` registered `HyperDriveXService` as LocalSystem auto-start on
+the VM, but first start failed (`1066`/`1`, event `7024`) before runtime init
+because `Options::parse` rejected the SCM-supplied service-name `argv[0]`. The
+parser fix and startup diagnostics are local-only pending VM re-verification;
+service start, driver-open IOCTL bridge, SCSI runtime, Driver Verifier, and HLK
+remain unperformed (`TEST_RESULTS.md` section 10.15).

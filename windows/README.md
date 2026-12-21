@@ -127,6 +127,10 @@ Data directory contents:
 - `vault/`: `vault.hdx` (format-v2 encrypted store), `vault.meta.json`, and
   optional `vault.key.dpapi` for DPAPI-mode vaults.
 - `service.log`: local service log.
+- `service-error.log`: appended by the service host on startup/runtime failure
+  (or `%TEMP%\HyperDriveX-service-error.log` fallback) when no `service.log`
+  could be opened; also attempted as Application Event Log event ID `1001`,
+  source `HyperDriveXService`.
 
 Control API (`shared/control-api`): newline-delimited JSON over loopback TCP
 after an `AuthRequest` token handshake. Commands: `ping`, `status`, `logs`,

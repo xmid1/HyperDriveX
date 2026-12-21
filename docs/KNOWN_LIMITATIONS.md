@@ -68,7 +68,14 @@ exists.
   non-admin user; SCM installation/start, LocalSystem DPAPI custody, and service
   ACLs are unverified. Current-user DPAPI data is not portable to another user
   or machine; a service installed later as LocalSystem cannot decrypt files
-  protected by a regular user and vice versa.
+  protected by a regular user and vice versa. (2026-12-21 later pass: on the
+  disposable test VM, `install-service.ps1 -DriverBridge` registered
+  `HyperDriveXService` as LocalSystem auto-start, but the first `Start-Service`
+  failed with `1066`/`1`/event `7024` before any runtime file was written
+  because `Options::parse` rejected the SCM-supplied service-name `argv[0]`.
+  The parser fix and `service-error.log`/Event Log diagnostics are local and
+  pending VM re-verification; LocalSystem DPAPI custody and service start/ACL
+  behavior remain unverified. `TEST_RESULTS.md` section 10.15.)
 - Not yet hardened or complete in the service/runtime (from the audit):
   - Heartbeats are enabled in the live client (`Timeouts::default()`: 2 s
     interval / 10 s timeout) and the service loop calls `maintain_connection()`
@@ -131,7 +138,13 @@ exists.
   kept for compatibility/tests but are not the live service path.
 - Installer scripts (`install.ps1`, `installer/*.ps1`) are only parser- and
   non-admin-guard-checked. Installer binaries are not code-signed; there is no
-  update mechanism, no production signing, and no rollback story.
+  update mechanism, no production signing, and no rollback story. (2026-12-21
+  later pass: `driver\install-driver.ps1` and
+  `installer\install-service.ps1` were executed elevated on the disposable
+  test VM; driver install succeeded, while service registration succeeded and
+  first start failed on the SCM `argv[0]` parser bug now fixed locally. Full
+  `install.ps1` end-to-end execution and re-verification remain pending;
+  `TEST_RESULTS.md` sections 10.14-10.15.)
 - The root `install.sh` is now a safe POSIX local build/test helper only; it
   does not install anything on Windows or Linux. The foreign Polygate script
   that previously occupied that path is quarantined as `.txt` and must not be

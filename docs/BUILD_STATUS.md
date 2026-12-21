@@ -531,7 +531,10 @@ Unverified (must not be claimed as verified on this host):
 - Real WDK compile/link, Inf2Cat, signing, `pnputil`/`UpdateDriverForPlugAndPlayDevicesW`
   install, device bind, or any SCSI/IOCTL exchange with `HyperDriveVmd`.
 - SCM installation/start of `HyperDriveXService` as LocalSystem, service ACLs,
-  installer scripts elevated end-to-end.
+  installer scripts elevated end-to-end. (Later-pass note 2026-12-21: SCM
+  registration as LocalSystem succeeded on the disposable VM, but start failed
+  on SCM `argv[0]`; fix is local-only and VM re-verification is pending;
+  `TEST_RESULTS.md` section 10.15.)
 - Reproduction of a real control-API session from desktop against running
   service + phone on this host (loopback tests exist; field log shows the pair/
   connect + control API working, with two token rejections before success).
@@ -692,6 +695,30 @@ Unverified (must not be claimed as verified on this host):
   with `-DriverBridge`, driver-open verification, SCSI/IOCTL/runtime tests,
   Driver Verifier, and uninstall/reinstall remain pending (`TEST_RESULTS.md`
   section 10.14).
+- **First SCM service install on VM; startup failed on SCM `argv[0]` (2026-12-21
+  later pass):** after pulling `a769619` and building release binaries on the
+  disposable VM, `installer\install-service.ps1 -DriverBridge` prepared the
+  ProgramData config/ACL, copied `hyperdrive-service.exe`
+  (`DE41911A...90FBCFFF`), and registered `HyperDriveXService` as LocalSystem
+  auto-start (`sc.exe qc`, event `7045`). `Start-Service`/`sc start` then
+  failed with state `STOP_PENDING`, `WIN32_EXIT_CODE 1066`,
+  `SERVICE_EXIT_CODE 1`, SCM events `7036` running/stopped and `7024`
+  "Incorrect function"; no `service.log` or vault/identity files were created
+  and `C:\ProgramData\HyperDriveX` contained only `config.json`. The same
+  installed binary succeeded in `--console` mode with a temp data directory
+  (control API `127.0.0.1:50676`, `vault/`, `control.token`, `identity.dpapi`,
+  `service.log`, exit 0). Cause: SCM passes the service name as
+  `ServiceMain` `argv[0]`, and `Options::parse` rejected
+  `HyperDriveXService` as an unknown CLI argument before runtime init. Locally
+  `scm_cli_arguments()` now drops that first SCM argument while preserving
+  later args and carries binPath process options (such as custom `--data-dir`)
+  into service mode, startup errors append to `service-error.log` +
+  best-effort Application Event Log `1001`, and `install-service.ps1` prints
+  `service-error.log` on failure. 6 new bin tests (42 service tests total),
+  fmt, clippy, PowerShell parse, and local release build
+  (`41DE22D1...C71F0D`, 2,905,088 bytes) passed. VM
+  rebuild/reinstall/start and bridge runtime verification remain pending
+  (`TEST_RESULTS.md` section 10.15).
 
 ## 5. Remaining high-priority work
 

@@ -41,6 +41,15 @@ service install, driver-bridge/SCSI runtime tests, Driver Verifier,
 uninstall/reinstall, Android build/device tests, and benchmarks remain
 unverified.
 
+Second later-pass note (2026-12-21): the first SCM installation of
+`HyperDriveXService` as LocalSystem succeeded in registering and staging the
+service with `-DriverBridge`, but `Start-Service`/`sc start` failed
+(`1066`/`1`, event 7024) before the runtime wrote `service.log`. The cause was
+the SCM-supplied service-name `argv[0]` being rejected by the CLI parser; the
+fix and new failure diagnostics are recorded in section 10.15 but have not yet
+been rerun on the VM. Service start/bridge/runtime, DPAPI under LocalSystem,
+Driver Verifier, and uninstall/reinstall remain unverified.
+
 This file separates what was actually executed here, what a user reported
 from an external field run (with the supplied log/diagnostics), historical
 results from other environments, and what remains unverified. Local tests
@@ -622,7 +631,9 @@ the console/iSCSI/desktop smokes were not repeated on those rebuilt binaries.
 - **The service has never been installed in the SCM** or run as LocalSystem.
   DPAPI identity custody was only exercised as the current interactive test user.
   `install.ps1` / `installer/*.ps1` were never run elevated end-to-end, and the
-  service has not been exercised through SCM start/stop.
+  service has not been exercised through SCM start/stop. (Later-pass note
+  2026-12-21: first SCM registration and failed start are recorded in section
+  10.15; SCM start/stop remains unverified.)
 - **The desktop app has unit tests and launch/close smoke only.** There is no
   automated UI/integration test against a live service and phone; the desktop
   UI (sidebar, dialogs, Gaming Mode tab, iSCSI Target tab, clipboard export) is
@@ -1696,3 +1707,117 @@ SCSI INQUIRY/READ CAPACITY/disk appearance, SCM service install with
 surprise removal, and uninstall/reinstall. Next: run
 `installer\install-service.ps1 -DriverBridge` and capture the service log
 showing `opened driver ROOT\HYPERDRIVEVMD`.
+
+### 10.15 First SCM service install/start on VM: LocalSystem registration succeeded, start failed before runtime init due to SCM `argv[0]` (2026-12-21)
+
+After pulling `a769619` and building the release binaries on the VM
+(`cargo build --release -p hyperdrive-service -p hyperdrive-desktop`,
+4m55s), the operator ran in elevated PowerShell:
+
+```powershell
+.\installer\install-service.ps1 -DriverBridge
+```
+
+The installer prepared `C:\ProgramData\HyperDriveX`, wrote the driver-bridge
+`config.json`, copied `hyperdrive-service.exe` to
+`C:\Program Files\HyperDriveX\hyperdrive-service.exe` (SHA-256
+`DE41911ACF089D654C7A16965D0953A46F39A7F9C8C173060FE5F54490FBCFFF`), and
+registered `HyperDriveXService` (`sc.exe qc` reported `TYPE : 10
+WIN32_OWN_PROCESS`, `START_TYPE : 2 AUTO_START`, `ERROR_CONTROL : 1 NORMAL`,
+`BINARY_PATH_NAME : C:\Program Files\HyperDriveX\hyperdrive-service.exe`,
+`DISPLAY_NAME : HyperDrive X Service`, `SERVICE_START_NAME : LocalSystem`).
+System event `7045` recorded the service installation at 1:50:45 PM. The
+installer's `Start-Service` call then failed:
+
+```text
+Start-Service failed: Failed to start service 'HyperDrive X Service (HyperDriveXService)'.
+```
+
+`Get-Service` reported `Status: Stopped`, `StartType: Automatic`; `sc.exe
+start` returned state `3 STOP_PENDING`, `WIN32_EXIT_CODE : 1066 (0x42a)`,
+`SERVICE_EXIT_CODE : 1 (0x1)`, and `PID : 10224`. System SCM events showed
+`7036` entered running, `7036` entered stopped, and `7024` terminated with
+service-specific error "Incorrect function" at 1:50:46 PM. `service.log` did
+not exist; `C:\ProgramData\HyperDriveX` contained only `config.json`
+(194 bytes, written at 1:50:44 PM) with ACL
+`BUILTIN\Users:(OI)(CI)(RX)`, `BUILTIN\Administrators:(OI)(CI)(F)`, and
+`NT AUTHORITY\SYSTEM:(OI)(CI)(F)`. The config content was:
+
+```json
+{
+    "bind_addr":  "127.0.0.1:47610",
+    "vault_name":  "HyperDrive Vault",
+    "client_device_name":  "XMidleg",
+    "client_name":  "HyperDrive Desktop",
+    "driver_bridge":  true
+}
+```
+
+The installed binary itself ran correctly in console mode with a temporary
+data directory (not `ProgramData`):
+
+```powershell
+$tmp = Join-Path $env:TEMP 'hdx-svc-diag'
+& 'C:\Program Files\HyperDriveX\hyperdrive-service.exe' --console --data-dir $tmp --bind-addr 127.0.0.1:0 --run-seconds 2
+```
+
+It printed the ready banner for control API `127.0.0.1:50676`, exited 0, and
+created `vault\`, `config.json` (350 bytes), `control.token` (64 bytes),
+`identity.dpapi` (910 bytes), and `service.log` (363 bytes). The log showed
+runtime starting, generated DPAPI-protected identity
+`b4a0606dc9cedd6ed155c679c9c77a10`, control API listening, stopping, and
+stopped. Locally (non-admin host, BOM-less UTF-8 config in a temp directory),
+the release binary printed the ready banner, logged `driver bridge loop
+starting` and `driver device ROOT\HYPERDRIVEVMD unavailable: Windows IOCTL
+error 2; will retry` (expected without a local driver), then stopped cleanly.
+An earlier local repro failure came from PowerShell 5.1 `Set-Content` adding a
+UTF-8 BOM; the installer writes BOM-less UTF-8 and the VM config parsed fine.
+
+Root cause: the Windows SCM always supplies at least one `ServiceMain`
+argument, with `lpServiceArgVectors[0]` equal to the service name.
+`windows-service` 0.8.1's `define_windows_service!` forwards all arguments
+from `parse_service_arguments(0..argc)`, and `run_service` passed them
+directly to `Options::parse`, which rejected `HyperDriveXService` with
+`unknown argument: HyperDriveXService` before runtime creation, config
+loading, or logging. `run_service` mapped the failure to
+`ServiceSpecific(1)`, reported by SCM as Win32 `1066`
+(`ERROR_SERVICE_SPECIFIC_ERROR`) and event `7024` "Incorrect function";
+because the code set status to `Running` before parsing, events `7036`
+running/stopped also appeared. Console mode has no service-name argument, so
+the same installed binary succeeded. This matches the failure occurring before
+any `vault/`, `identity.dpapi`, `service.log`, or `control.token` was written.
+
+Fix in this pass (local only; not yet VM-verified):
+
+- `windows/service/src/main.rs`: `scm_cli_arguments()` drops
+  `lpServiceArgVectors[0]` before `Options::parse` while preserving any
+  `StartService` arguments after it; service mode also carries the process
+  command-line options (`PROCESS_OPTIONS`/`parse_service_options()`) so a
+  custom `--data-dir` placed in the SCM `binPath` is no longer lost, with
+  `StartService` arguments overriding binPath values. Six new binary tests
+  cover the service-name-only case, extra args, an empty argument list, a
+  genuinely unknown argument, binPath option retention, and `StartService`
+  override. `start_runtime` directory-creation errors now include the data
+  directory path.
+- Startup/runtime failure diagnostics: `report_service_error` appends a
+  timestamped error plus environment/cwd context to
+  `%ProgramData%\HyperDriveX\service-error.log` (TEMP fallback) and makes a
+  best-effort Application Event Log report (event ID `1001`, source
+  `HyperDriveXService`) via `RegisterEventSourceW`/`ReportEventW`;
+  `windows/service/Cargo.toml` enables `windows-sys` features
+  `Win32_Security` and `Win32_System_EventLog`.
+- `installer/install-service.ps1` prints the tail of `service-error.log` when
+  present and names it in failure guidance.
+- Local validation: `cargo fmt --all -- --check`, `cargo clippy -p
+  hyperdrive-service --all-targets -- -D warnings`, `cargo test -p
+  hyperdrive-service` (19 lib + 6 bin + 5 iSCSI + 11 runtime + 1 service = 42
+  passed), and PowerShell parse check passed. Local release build produced
+  `hyperdrive-service.exe` 2,905,088 bytes, SHA-256
+  `41DE22D17B22E143791F106CB38B899CF210211AF2CD8AC478C758B4BCC71F0D`.
+
+Still unverified: pulling this commit and rebuilding on the VM, rerunning
+`installer\install-service.ps1 -DriverBridge`, confirming `HyperDriveXService`
+stays running and `service.log` logs `driver bridge loop starting` and `opened
+driver ROOT\HYPERDRIVEVMD ...`; LocalSystem DPAPI custody, service ACLs,
+driver IOCTL/SCSI runtime, Driver Verifier, uninstall/reinstall, and
+benchmarks.

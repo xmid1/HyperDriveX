@@ -235,14 +235,19 @@ try {
     Start-Service -Name $ServiceName -ErrorAction Stop
 } catch {
     $logPath = Join-Path $DataDir "service.log"
+    $errorLogPath = Join-Path $DataDir "service-error.log"
     Write-Host "Start-Service failed: $($_.Exception.Message)" -ForegroundColor Red
     if (Test-Path -LiteralPath $logPath) {
         Write-Host "Last service.log lines:" -ForegroundColor Yellow
         Get-Content -LiteralPath $logPath -Tail 15 | ForEach-Object { Write-Host "  $_" }
     }
+    if (Test-Path -LiteralPath $errorLogPath) {
+        Write-Host "Last service-error.log lines:" -ForegroundColor Yellow
+        Get-Content -LiteralPath $errorLogPath -Tail 15 | ForEach-Object { Write-Host "  $_" }
+    }
     Stop-Install @"
 The service could not be started.
-Check the Application event log and $logPath.
+Check the Application event log, $logPath, and $errorLogPath.
 A common cause is a control port conflict (change bind_addr in $configPath)
 or an invalid config.json.
 "@
@@ -261,9 +266,14 @@ do {
 
 if (-not $running) {
     $logPath = Join-Path $DataDir "service.log"
+    $errorLogPath = Join-Path $DataDir "service-error.log"
     Write-Host "Last service.log lines:" -ForegroundColor Yellow
     if (Test-Path -LiteralPath $logPath) {
         Get-Content -LiteralPath $logPath -Tail 15 | ForEach-Object { Write-Host "  $_" }
+    }
+    if (Test-Path -LiteralPath $errorLogPath) {
+        Write-Host "Last service-error.log lines:" -ForegroundColor Yellow
+        Get-Content -LiteralPath $errorLogPath -Tail 15 | ForEach-Object { Write-Host "  $_" }
     }
     Stop-Install "Service $ServiceName did not reach Running within $StartTimeoutSeconds seconds."
 }

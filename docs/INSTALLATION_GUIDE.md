@@ -30,6 +30,14 @@ installation, driver-bridge/SCSI runtime, Driver Verifier, uninstall/reinstall,
 Android build/device tests, and benchmarks remain unverified
 (`TEST_RESULTS.md` section 10.14).
 
+Second later-pass note (2026-12-21): `installer\install-service.ps1
+-DriverBridge` ran elevated on the same VM, configured `config.json`/ACL, and
+registered `HyperDriveXService` as LocalSystem auto-start, but the first
+`Start-Service` failed (1066/1, event 7024) before runtime init because the CLI
+parser rejected the SCM-supplied service-name `argv[0]`. The parser fix and
+new `service-error.log`/Event Log diagnostics are recorded in `TEST_RESULTS.md`
+section 10.15 and await VM re-verification.
+
 Date: 2026-12-20
 
 ## 1. What exists
@@ -127,6 +135,7 @@ vault\vault.hdx       format-v2 encrypted local vault
 vault\vault.meta.json vault metadata (name, key mode, geometry)
 vault\vault.key.dpapi DPAPI-wrapped vault key (only for DPAPI-mode vaults)
 service.log           local log
+service-error.log     service startup/runtime failure diagnostics (when created)
 ```
 
 The control API is newline-delimited JSON over loopback TCP after a bearer-token
@@ -194,8 +203,13 @@ Notes and cautions:
   means any local user can command the service; see `SECURITY_MODEL.md` and
   `KNOWN_LIMITATIONS.md`.
 - The scripts were only syntax-checked and non-admin guard-checked on this host.
-  They have **never** run elevated; expect to debug paths/ACL/SCM details on the
-  first real VM install.
+  (2026-12-21 later pass: `driver\install-driver.ps1` ran elevated on the
+  disposable VM and installed the test-signed driver;
+  `installer\install-service.ps1 -DriverBridge` registered
+  `HyperDriveXService` as LocalSystem, but first start failed on the SCM
+  `argv[0]` parser bug fixed locally and pending VM re-verification. Full
+  `install.ps1` elevated end-to-end is still unverified; `TEST_RESULTS.md`
+  sections 10.14-10.15.)
 - Uninstall the service and desktop:
 
   ```powershell
@@ -423,4 +437,9 @@ SCSI or IOCTL exchange, Disk Management/NTFS through the driver, elevated
 `install.ps1` or child installer scripts, SCM install/start as LocalSystem,
 DPAPI under the service account, reproduction of the desktop↔service↔phone
 session here, Android build logs on this host, real network sessions,
-performance, and independent security review.
+performance, and independent security review. Later-pass note (2026-12-21):
+test-signed driver install/start succeeded on the disposable VM
+(`TEST_RESULTS.md` section 10.14), and `install-service.ps1 -DriverBridge`
+registered `HyperDriveXService` as LocalSystem, but service start failed on
+the SCM `argv[0]` parser bug fixed locally; re-verification and runtime tests
+remain pending (section 10.15).
