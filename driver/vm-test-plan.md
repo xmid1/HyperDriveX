@@ -51,6 +51,28 @@ build remain pending (`TEST_RESULTS.md` section 10.19), after which the phone
 pairing/connect, driver-bridge polling, SCSI/I/O, Driver Verifier, and
 uninstall/reinstall steps still await execution.
 
+Next later-pass status (2026-12-21, phone pairing failure and routing fix): the
+operator reported VM desktop pairing failing with `Pair failed: pairing error:
+pairing exchange: transport I/O error: peer closed connection without sending
+TLS close_notify: ... (pairing_failed)`. Android had routed already-pinned
+client certificates straight to HDP even when a pairing offer was active, so a
+previously paired Windows identity's `HDXP` request was rejected as a bad
+`HDPX` frame and the socket closed without a response. The transport now
+inspects and replays the first four decrypted bytes while an offer is active
+(`HDXP` to pairing, other prefixes to HDP); local `cargo test --workspace`
+passes **375 tests** (`android/transport` 15: 3 unit + 12 loopback), no release
+or Android APK rebuild was done here. The phone APK/native library must be
+rebuilt/reinstalled from this commit; if `Paired computers` is `0`, the routing
+branch was not involved and phone host stop/cancel/app kill/network loss must
+be checked from phone state and `service.log` (`TEST_RESULTS.md` section 10.20).
+For retry/diagnostics record the phone's `Paired computers (N)` count, exact
+`Advertised phone address` (type a Tailscale `100.x.y.z` manually) and
+`Listening on port`, `Test-NetConnection <phone-ip> -Port <port>` from the VM,
+`Get-Content C:\ProgramData\HyperDriveX\service.log -Tail 30`, and
+`Get-Content C:\ProgramData\HyperDriveX\paired_servers.json`. Pairing/connect,
+then `CONFIGURE_DEVICE`, SCSI/disk appearance/I/O/flush/UNMAP, Driver Verifier,
+and uninstall/reinstall remain pending.
+
 The Storport virtual miniport source, INF, build project, and install/uninstall
 scripts exist in this repository, but the package has **not** been compiled
 against real WDK headers, linked with `storport.lib`, cataloged by Inf2Cat,

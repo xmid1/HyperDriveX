@@ -1,11 +1,16 @@
 # HyperDrive Desktop (Windows)
 
 Status: **IMPLEMENTED on Windows; partially verified.** The Rust workspace
-builds on Windows and all 367 workspace tests pass on the Windows host (see
-`../docs/TEST_RESULTS.md`), including 72 `hdp` tests, 16 `secure-transport`,
-20 `encryption`, 7 `control-api`, 5 connection runtime, 61 tests for the
-in-house loopback iSCSI target, 55 for `android/storage-engine` (incl. format-v2
-anchors/rekey/fault injection), 9 for `android/jni`, and 36 for the service. Release binaries
+builds on Windows and all 367 workspace tests passed on the Windows host on
+2026-12-20 (see `../docs/TEST_RESULTS.md`), including 72 `hdp` tests, 16
+`secure-transport`, 20 `encryption`, 7 `control-api`, 5 connection runtime, 61
+tests for the in-house loopback iSCSI target, 55 for `android/storage-engine`
+(incl. format-v2 anchors/rekey/fault injection), 9 for `android/jni`, and 36
+for the service. Later-pass note (2026-12-21): **375 tests pass** after the
+paired-client re-pairing routing fix (`android/transport` 15) and restoring
+the 6 pre-existing `windows/service/src/main.rs` tests omitted from the 367
+summary; phone/VM pairing verification remains pending (`../docs/TEST_RESULTS.md`
+section 10.20). Release binaries
 `hyperdrive-service.exe` and `hyperdrive-desktop.exe` were built and
 smoke-tested (the latest 2026-12-20 Android format-v2 JNI wiring rebuild passed
 tests/release build with unchanged service/desktop binaries; the
@@ -283,7 +288,11 @@ runtime/vault/control-server modules are unchanged).
   `hyperdrive-iscsi`, 55 `hyperdrive-storage` incl. 13 unit + 4 service + 38
   store tests, 9 `android/jni`, 36 service, 11 desktop; legacy helpers isolated
   in `hyperdrive_encryption::legacy` and `hyperdrive_service::legacy` with
-  counts unchanged).
+  counts unchanged). Later-pass note (2026-12-21): `cargo test --workspace`
+  now passes **375 tests** (`android/transport` 15: unit 3 + loopback 12;
+  `windows/service` 42 including 6 pre-existing `src/main.rs` SCM-argument
+  tests omitted above); targeted fmt/clippy passed on the routing fix, no
+  release rebuild or VM rerun yet.
 - Release build of service and desktop (2026-12-20 Android format-v2 JNI
   wiring pass): PASS (`hyperdrive-service.exe`
   2,899,968 bytes, SHA-256

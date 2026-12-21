@@ -30,7 +30,7 @@ use hyperdrive_hdp_io::{write_frames, FrameIoError, FrameReader};
 use hyperdrive_secure_transport::{
     evaluate_pairing_request, read_pairing_request_cancellable, write_pairing_response,
     DeviceIdentity, PairingAcceptance, PairingError, PairingOffer, PairingServer, ServerStream,
-    TlsError, TlsServer,
+    TlsError, TlsServer, PAIRING_MAGIC,
 };
 use hyperdrive_server::{HostError, ServerHost};
 use subtle::ConstantTimeEq;
@@ -710,10 +710,26 @@ fn handle_connection(
             }
         };
     let peer_fingerprint = *stream.peer_fingerprint();
-    if find_paired(&paired, &peer_fingerprint).is_some() {
+    let peer_paired = find_paired(&paired, &peer_fingerprint).is_some();
+    if pairing_active {
+        if peer_paired {
+            // A computer that is already paired may still have a pairing offer
+            // created for it after reinstall/re-pair. Inspect the first
+            // decrypted bytes instead of assuming every paired certificate is
+            // an HDP session; otherwise its pairing request is misread as a
+            // bad HDP frame and the socket closes without a pairing response.
+            let mut prefix = [0_u8; 4];
+            stream.read_prefix_cancellable(&mut prefix, || shared.stop.load(Ordering::Acquire))?;
+            if &prefix == PAIRING_MAGIC {
+                handle_pairing(&mut stream, peer, shared)
+            } else {
+                serve_hdp_session(&mut stream, shared)
+            }
+        } else {
+            handle_pairing(&mut stream, peer, shared)
+        }
+    } else if peer_paired {
         serve_hdp_session(&mut stream, shared)
-    } else if pairing_active {
-        handle_pairing(&mut stream, peer, shared)
     } else {
         shared.failed_connections.fetch_add(1, Ordering::AcqRel);
         record_error(shared, "unpaired client certificate rejected".to_owned());

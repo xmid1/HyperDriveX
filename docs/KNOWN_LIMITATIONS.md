@@ -464,7 +464,9 @@ exists.
     wake/join. Residual: only one active HDP session is served at a time
     (`session_gate`); additional paired clients wait and occupy connection
     slots. All evidence is loopback only (13 Rust tests); no phone/network
-    validation exists here.
+    validation exists here. (Later-pass note 2026-12-21: paired-client
+    re-pairing prefix dispatch raised this to 15 tests: unit 3 + loopback 12;
+    still loopback only, phone APK/VM verification pending.)
   - `android/jni` wraps all 38 `extern "system"` exports (21 host + 17
     transport) in `guard_jni`, converts Rust panics to Java
     `IllegalStateException` (`native panic: ...`) with safe defaults, and
@@ -658,11 +660,14 @@ exists.
   harness — 28 vectors PASS — but not the Android app). `cargo fmt`, `clippy`,
   workspace tests, release
   build, service/desktop/iSCSI console smoke, driver stub compile and the
-  327-check host harness are the verified local evidence (**367 Rust tests**,
-  including 72 `hdp`, 20 `encryption`, 16 `secure-transport`, 7 `control-api`,
-  61 `windows/iscsi`, 5 `windows/connection`, 36 service, 55
-  `android/storage-engine`, 13 `android/transport`, and 9 `android/jni`
-  tests). The 2026-12-20 Android format-v2 JNI wiring rebuild (service/desktop
+  327-check host harness are the verified local evidence (**375 Rust tests** as
+  of 2026-12-21, including 72 `hdp`, 20 `encryption`, 16 `secure-transport`,
+  7 `control-api`, 61 `windows/iscsi`, 5 `windows/connection`, 42 service, 55
+  `android/storage-engine`, 15 `android/transport`, and 9 `android/jni`
+  tests; the prior 367 summary's `windows/service` row omitted 6 pre-existing
+  `src/main.rs` SCM-argument unit tests, and the 2 new `android/transport`
+  loopback tests cover paired-client re-pairing during an active offer). The
+  2026-12-20 Android format-v2 JNI wiring rebuild (service/desktop
   unchanged: `hyperdrive-service.exe` 2,899,968 bytes, SHA-256
   `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
   `hyperdrive-desktop.exe` 7,499,776 bytes, SHA-256
@@ -695,4 +700,9 @@ exists.
   passes 11 desktop + 367 workspace tests and a local launch smoke; VM launch
   is pending (`TEST_RESULTS.md` section 10.19). The driver package is
   test-only signed on the disposable VM, not production signed.
-- No benchmark or fault-injection data exists.
+- Later-pass note (2026-12-21): the paired-client re-pairing routing fix added
+  2 `android/transport` loopback tests (now 15: unit 3 + loopback 12), and the
+  current workspace total is **375 passed** (also counting the 6 pre-existing
+  `windows/service/src/main.rs` tests omitted from the earlier 367 summary).
+  This is loopback evidence only; phone APK rebuild/device and VM pairing
+  remain unverified (`TEST_RESULTS.md` section 10.20). No benchmark or fault-injection data exists.

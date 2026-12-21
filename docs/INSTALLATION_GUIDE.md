@@ -81,6 +81,28 @@ launch/close smoke. Rebuilding/redeploying/launching the wgpu build on the VM,
 then phone pairing/`CONFIGURE_DEVICE`, SCSI/I/O/flush/UNMAP, Driver Verifier,
 and uninstall/reinstall remain pending (`TEST_RESULTS.md` section 10.19).
 
+Seventh later-pass note (2026-12-21): the operator reported VM phone pairing
+failing with `Pair failed: pairing error: pairing exchange: transport I/O
+error: peer closed connection without sending TLS close_notify: ...
+(pairing_failed)`. Android routed already-pinned client certificates straight
+to an HDP session even while a pairing offer was active, so a previously paired
+Windows identity's `HDXP` pairing request was rejected as a bad `HDPX` frame
+and the socket closed without a response. The transport now inspects and
+replays the first four decrypted bytes while an offer is active (`HDXP` to
+pairing, other prefixes to HDP); local workspace tests are **375 passed**
+(`android/transport` 15: unit 3 + loopback 12). The phone APK/native library
+must be rebuilt and reinstalled with this fix (not built on this host). For
+retries/diagnostics from the phone and VM, see `TEST_RESULTS.md` section 10.20:
+record the phone's `Paired computers (N)` count, exact `Advertised phone
+address` / `Listening on port`, `Test-NetConnection <phone-ip> -Port <port>`
+from the VM, `Get-Content C:\ProgramData\HyperDriveX\service.log -Tail 30`, and
+`Get-Content C:\ProgramData\HyperDriveX\paired_servers.json`. A Tailscale
+`100.x.y.z` address must be typed manually in `Advertised phone address`. If
+the desktop still claims the phone while offering a new code, use the desktop
+`Paired phones` row actions (`Connect` or `Forget phone`) or the phone's
+`Forget paired computers...` -> `Forget all` before trying a fresh code. VM
+pairing/connect/`CONFIGURE_DEVICE`/SCSI evidence remains pending.
+
 Date: 2026-12-20
 
 ## 1. What exists
@@ -467,11 +489,14 @@ See `installer/quarantine/README.md`.
 
 ## 8. What is verified vs not
 
-Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 367 tests including
-72 `hdp`, 16 `secure-transport`, 20 `encryption`, 7 `control-api`, 5
-`windows/connection`, 61 `windows/iscsi`, 36 service, 55
+Verified on this host: see `TEST_RESULTS.md` (fmt, clippy, 367 tests as of
+2026-12-20 including 72 `hdp`, 16 `secure-transport`, 20 `encryption`, 7
+`control-api`, 5 `windows/connection`, 61 `windows/iscsi`, 36 service, 55
 `android/storage-engine`, 13 `android/transport`, and 9 `android/jni` tests;
-legacy `KeyHierarchy`/`Vault`/HKDF helpers are isolated in
+later-pass note 2026-12-21: **375 passed**, with `windows/service` 42
+(including the 6 pre-existing `src/main.rs` SCM-argument tests omitted from
+the earlier total) and `android/transport` 15 after the paired-client
+re-pairing routing fix; legacy `KeyHierarchy`/`Vault`/HKDF helpers are isolated in
 `hyperdrive_encryption::legacy` and synthetic `Service` in
 `hyperdrive_service::legacy`). Release build dated 2026-12-20:
 `hyperdrive-service.exe` 2,899,968 bytes, SHA-256

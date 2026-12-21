@@ -33,8 +33,10 @@ Implemented modules:
 - `transport/`: authoritative TLS 1.3 TCP listener, bounded concurrent
   workers (cap 16), dual-stack wildcard binding, one-time pairing offers,
   paired-client fingerprints, exporter-bound HDP AUTH, monotonic offer/host
-  clocks, cancellable TLS/pairing reads, and session cleanup (Rust; 13 tests:
-  3 unit + 10 loopback).
+  clocks, cancellable TLS/pairing reads, and session cleanup (Rust; 13 tests
+  as of 2026-12-20: 3 unit + 10 loopback; later-pass note 2026-12-21: 15 tests,
+  3 unit + 12 loopback after the paired-client re-pairing `HDXP`/`HDPX` prefix
+  routing fix, see `../docs/TEST_RESULTS.md` section 10.20).
 - `jni/`: `hyperdrive-android-jni` crate producing `libhyperdrive_android.so`;
   exposes `NativeHost`, identity generation, transport lifecycle/pairing,
   format-v2 encrypted open (`NativeHost::open_encrypted`,
@@ -223,8 +225,9 @@ jobs on `ubuntu-latest` — but no GitHub-hosted run or artifact exists yet. The
 user reports building the latest APK in GitHub Codespaces and running it on a
 physical phone; the 2026-12-19 field-run `service.log` shows pairing and an
 `ACTIVE` HDP connection over ADB forwarding, but raw Gradle/APK output and
-device screenshots were not supplied. The Rust workspace passes **367 tests**
-on Windows (`docs/TEST_RESULTS.md`), including **82 Android Rust tests**:
+device screenshots were not supplied. As of 2026-12-20 the Rust workspace
+passed **367 tests** on Windows (`docs/TEST_RESULTS.md`), including **82
+Android Rust tests**:
 storage-engine 55 (unit 13: 2 anchor + 2 crypto + 1 format + 8 store
 fault-injection/cleanup tests; service 4; store 38: 32 earlier + 6
 anchor/rollback/rekey integration tests), server host 5, JNI 9
@@ -233,8 +236,14 @@ errors, create-on-existing protection, and bad-key-length rejection), and
 transport 13 (3 unit + 10 loopback, including
 first-frame `SESSION_RESET` resumption of a suspended session without a new
 session/AUTH, stray-reset rejection, stalled TLS/pairing concurrency, active
-session pairing, wildcard IPv4/IPv6 probing, and the 16-connection cap). The
-2026-12-20 passes updated Android transport/JNI sources for the private pairing
+session pairing, wildcard IPv4/IPv6 probing, and the 16-connection cap).
+
+Later-pass note (2026-12-21): the workspace now passes **375 tests** (0
+failed), with `android/transport` at 15 tests (3 unit + 12 loopback) after
+adding paired-client `HDXP`/`HDPX` prefix routing with replay for re-pairing
+during an active offer, and `windows/service` at 42 including the 6
+pre-existing `src/main.rs` SCM-argument tests omitted from the earlier 367
+summary. The 2026-12-20 passes updated Android transport/JNI sources for the private pairing
 accessors, `Zeroizing` identity bundle, heartbeat/reconnect session resumption,
 concurrent bounded workers, dual-stack binding, monotonic clocks, cancellable
 reads, JNI panic/lifecycle hardening, format-v2 storage-core anchor/rekey/cleanup

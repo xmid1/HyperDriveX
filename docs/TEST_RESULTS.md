@@ -109,6 +109,24 @@ pairing/connection and `CONFIGURE_DEVICE`, steady-state phone-driven
 flush/UNMAP, Driver Verifier, uninstall/reinstall, benchmarks, and production
 signing.
 
+Seventh later-pass note (2026-12-21): the operator reported a VM phone-pairing
+failure ending in `Pair failed: pairing error: pairing exchange: transport I/O
+error: peer closed connection without sending TLS close_notify: ...
+(pairing_failed)`. The Android transport routed any already-pinned client
+certificate to an HDP session before checking whether an active pairing offer
+was present, so re-pairing a previously paired Windows identity misread its
+`HDXP` pairing request as a malformed `HDPX` frame and closed the socket without
+a pairing response. The transport now reads and replays the first four
+decrypted bytes to dispatch `HDXP` to pairing even for an already-paired client
+while leaving paired HDP reconnects intact (`android/transport` 15 tests: unit
+3 + loopback 12; `shared/secure-transport` 16). Local `cargo fmt`, targeted
+clippy, targeted tests, and full `cargo test --workspace` pass (**375 tests**;
+the 2026-12-20 367 tables below are retained but omitted 6 pre-existing
+`windows/service/src/main.rs` tests and these 2 new loopback tests). VM
+root-cause confirmation (`Paired computers` count, `service.log`,
+`paired_servers.json`), phone APK rebuild/reinstall, and VM pairing remain
+pending (section 10.20).
+
 This file separates what was actually executed here, what a user reported
 from an external field run (with the supplied log/diagnostics), historical
 results from other environments, and what remains unverified. Local tests
@@ -220,6 +238,13 @@ the later hardening passes.
 | `shared/hdp-io` | `io` | 2 |
 | `shared/windows-abi` | unit | 8 |
 | **Total** | | **367** |
+
+Later-pass note (2026-12-21): current breakdown updates two rows:
+`android/transport` is 15 (unit 3 + loopback 12) after the paired-client
+re-pairing routing tests, and `windows/service` is 42 (unit 19 +
+`src/main.rs` 6 + `iscsi` 5 + `runtime` 11 + `service` 1); the 6 SCM-argument
+tests in `src/main.rs` pre-dated this table but were omitted from its 367
+total. Current workspace total is **375 passed, 0 failed** (section 10.20).
 
 ### 3.1 Coverage added in the 2026-12-19 loopback iSCSI pass
 
@@ -2215,3 +2240,71 @@ pairing/connection and `CONFIGURE_DEVICE`, steady-state driver-bridge polling,
 SCSI disk appearance/I/O/flush/UNMAP, the `vault.key.dpapi` ACL branch, Driver
 Verifier, uninstall/reinstall, benchmarks, production signing, and independent
 security review. This remains disposable-VM test-only, non-production evidence.
+
+### 10.20 Paired-client re-pairing routing fix (2026-12-21; local only, VM verification pending)
+
+The operator reported this desktop error while attempting phone pairing against
+the service on the disposable Azure-hosted Windows 11 test VM (test-only
+signing):
+
+```text
+Pair failed: pairing error: pairing exchange: transport I/O error: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof (pairing_failed)
+```
+
+Code inspection found a routing defect in `android/transport/src/lib.rs`
+(`handle_connection`): after the TLS 1.3 handshake completed, any peer whose
+certificate fingerprint was already in Android's paired-client set was routed
+to `serve_hdp_session` before checking whether the connection carried a pairing
+request. When a pairing offer was active and a previously paired Windows
+computer tried to pair again (for example after desktop state loss/re-pairing),
+its 37-byte `HDXP` pairing request was read as an HDP frame, rejected as bad
+`HDPX` magic, and the socket closed without a pairing response. The Windows
+client then failed while reading the 6-byte pairing response with the reported
+unexpected-EOF error. A fresh Windows identity not yet in Android's paired set
+was routed to `handle_pairing` and did not hit this branch; if the phone's
+`Paired computers` count is `0`, another cause (phone host stopped/cancelled,
+connection/network loss, or app killed during the exchange) must be checked
+from `service.log` and phone state.
+
+Local fix:
+
+- `shared/secure-transport/src/pairing.rs` / `lib.rs`: exported
+  `PAIRING_MAGIC` (`HDXP`).
+- `shared/secure-transport/src/tls.rs`: added a small replay buffer to
+  `ServerStream` and `ServerStream::read_prefix_cancellable`, which reads the
+  first decrypted bytes with the existing 10 s timeout and 100 ms cancellation
+  polling, then replays them to subsequent reads unchanged.
+- `android/transport/src/lib.rs`: with an active pairing offer, an
+  already-paired certificate now has its first four decrypted bytes inspected:
+  `HDXP` routes to `handle_pairing`, anything else continues to
+  `serve_hdp_session`. Unpaired peers during an active offer still go directly
+  to `handle_pairing`, and connections with no active offer keep the previous
+  pinned-handshake/session routing.
+- `android/transport/tests/transport.rs`: added two loopback regression tests:
+  `paired_client_can_pair_again_while_offer_is_active` (already-paired client
+  completes `pair_as_client` with `Accepted`, paired count stays 1, pairing
+  count increments) and
+  `paired_client_hdp_session_opens_during_active_pairing_offer` (already-paired
+  client still completes AUTH and reaches `ACTIVE` while a pairing offer is
+  active, exercising prefix replay on the HDP path).
+
+Local validation on this Windows host (2026-12-21):
+
+- `cargo fmt --all -- --check`: PASS.
+- `cargo clippy -p hyperdrive-secure-transport -p hyperdrive-android-transport --all-targets -- -D warnings`: PASS.
+- `cargo test -p hyperdrive-secure-transport -p hyperdrive-android-transport`: PASS (`shared/secure-transport` 16 tests; `android/transport` 3 unit + 12 loopback tests).
+- `cargo test --workspace`: PASS (**375 passed, 0 failed, 0 ignored**; includes the 6 pre-existing `windows/service/src/main.rs` tests omitted from the earlier 367 table).
+
+Not yet verified: rebuilding the Android native library/APK with this commit
+(no Android SDK/NDK or device on this host), installing it on the phone, and
+retrying pairing against the VM service. The VM may still show the old
+behavior until the phone APK is rebuilt or the paired set is cleared. For the
+next VM attempt, record: phone `Paired computers` count and `Forget all` usage;
+exact `Advertised phone address` (a Tailscale `100.x.y.z` address must be typed
+manually because the app only lists site-local IPv4 addresses) and
+`Listening on port`; `Test-NetConnection <phone-ip> -Port <port>` from the VM;
+`Get-Content C:\ProgramData\HyperDriveX\service.log -Tail 30`; and
+`Get-Content C:\ProgramData\HyperDriveX\paired_servers.json`. This is
+disposable-VM test-only, non-production evidence; Driver Verifier,
+uninstall/reinstall, benchmarks, production signing, and independent review
+remain pending.

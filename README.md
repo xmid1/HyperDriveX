@@ -248,6 +248,16 @@ and HDP/iSCSI/HKDF results remain):
   carries the earlier 16 storage/anchor/rekey/fault inject tests plus legacy
   helper isolation in `hyperdrive_encryption::legacy` and
   `hyperdrive_service::legacy`.
+
+Later-pass note (2026-12-21): after adding the paired-client re-pairing
+routing fix and its 2 `android/transport` loopback tests, `cargo test
+--workspace` passes **375 tests, 0 failed, 0 ignored** (`android/transport` is
+now 15: unit 3 + loopback 12; `windows/service` is 42 including 6 pre-existing
+`src/main.rs` SCM-argument tests omitted from the 367 total above). Targeted
+fmt/clippy/tests passed; no release rebuild or Android APK build was performed
+for this fix, and VM pairing/`CONFIGURE_DEVICE`/SCSI evidence remains pending
+(`docs/TEST_RESULTS.md` section 10.20).
+
 - `cargo build --workspace --release`: PASS; release binaries
   `target/release/hyperdrive-service.exe` (2,899,968 bytes, SHA-256
   `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`) and

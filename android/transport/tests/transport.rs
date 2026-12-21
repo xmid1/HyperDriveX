@@ -780,6 +780,75 @@ fn active_hdp_session_does_not_block_another_client_pairing() {
     });
 }
 
+#[test]
+fn paired_client_can_pair_again_while_offer_is_active() {
+    let running = start_server();
+    let client_identity = DeviceIdentity::generate().expect("client identity");
+    let _first_offer = establish_pairing(&running.transport, &client_identity);
+
+    let encoded = running
+        .transport
+        .create_pairing_offer("127.0.0.1", unix_ms())
+        .expect("second pairing offer");
+    let offer = PairingOffer::decode(&encoded).expect("decode second offer");
+    let mut pairing_stream = connect_tls(
+        &client_identity,
+        *offer.server_fingerprint(),
+        offer.endpoint(),
+    );
+    let status = pair_as_client(&mut pairing_stream, offer.token()).expect("re-pairing");
+    assert_eq!(status, PairingStatus::Accepted);
+    drop(pairing_stream);
+
+    wait_for(Duration::from_secs(3), || {
+        let snapshot = running.transport.snapshot();
+        !snapshot.pairing_active && snapshot.active_connections == 0
+    });
+    let snapshot = running.transport.snapshot();
+    assert_eq!(snapshot.paired_clients, 1);
+    assert_eq!(snapshot.total_pairings, 2);
+    assert_eq!(snapshot.total_sessions, 0);
+}
+
+#[test]
+fn paired_client_hdp_session_opens_during_active_pairing_offer() {
+    let running = start_server();
+    let client_identity = DeviceIdentity::generate().expect("client identity");
+    let _first_offer = establish_pairing(&running.transport, &client_identity);
+
+    let encoded = running
+        .transport
+        .create_pairing_offer("127.0.0.1", unix_ms())
+        .expect("second pairing offer");
+    let active_offer = PairingOffer::decode(&encoded).expect("decode second offer");
+    assert!(running.transport.snapshot().pairing_active);
+
+    let mut stream = connect_tls(
+        &client_identity,
+        *active_offer.server_fingerprint(),
+        active_offer.endpoint(),
+    );
+    let mut exporter = [0_u8; 32];
+    stream
+        .export_keying_material(&mut exporter, AUTH_TLS_EXPORTER_LABEL, None)
+        .expect("TLS exporter");
+    let mut session = ClientSession::new(client_config())
+        .expect("client session")
+        .with_auth(ClientAuth::tls_exporter(exporter));
+    let mut reader = FrameReader::new();
+    let events = pump_handshake(&mut stream, &mut reader, &mut session);
+    assert_eq!(session.state(), SessionState::Active);
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, ClientEvent::Opened { .. })));
+    assert!(running.transport.snapshot().pairing_active);
+
+    drop(stream);
+    wait_for(Duration::from_secs(3), || {
+        running.transport.snapshot().active_sessions == 0
+    });
+}
+
 fn ipv6_loopback_available() -> bool {
     TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).is_ok()
 }

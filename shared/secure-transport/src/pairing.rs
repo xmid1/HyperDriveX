@@ -20,7 +20,8 @@ pub const PAIRING_PROTOCOL_VERSION: u8 = 1;
 pub const PAIRING_TTL_MS: u64 = 120_000;
 const QR_PREFIX: &str = "HDX1:";
 const OFFER_MAGIC: &[u8; 8] = b"HDXPAIR1";
-const REQUEST_MAGIC: &[u8; 4] = b"HDXP";
+/// First four bytes of every pairing request/response payload.
+pub const PAIRING_MAGIC: &[u8; 4] = b"HDXP";
 const REQUEST_LEN: usize = 37;
 const RESPONSE_LEN: usize = 6;
 const MAX_ENDPOINT_LEN: usize = 255;
@@ -299,14 +300,14 @@ impl PairingRequest {
 
 pub fn encode_pairing_request(request: &PairingRequest) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(REQUEST_LEN);
-    bytes.extend_from_slice(REQUEST_MAGIC);
+    bytes.extend_from_slice(PAIRING_MAGIC);
     bytes.push(request.protocol_version);
     bytes.extend_from_slice(request.token.as_slice());
     bytes
 }
 
 pub fn decode_pairing_request(bytes: &[u8]) -> Result<PairingRequest, PairingError> {
-    if bytes.len() != REQUEST_LEN || &bytes[..4] != REQUEST_MAGIC {
+    if bytes.len() != REQUEST_LEN || &bytes[..4] != PAIRING_MAGIC {
         return Err(PairingError::InvalidEncoding);
     }
     if bytes[4] != PAIRING_PROTOCOL_VERSION {
@@ -375,14 +376,14 @@ pub struct PairingResponse {
 
 pub fn encode_pairing_response(response: &PairingResponse) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(RESPONSE_LEN);
-    bytes.extend_from_slice(REQUEST_MAGIC);
+    bytes.extend_from_slice(PAIRING_MAGIC);
     bytes.push(response.protocol_version);
     bytes.push(response.status as u8);
     bytes
 }
 
 pub fn decode_pairing_response(bytes: &[u8]) -> Result<PairingResponse, PairingError> {
-    if bytes.len() != RESPONSE_LEN || &bytes[..4] != REQUEST_MAGIC {
+    if bytes.len() != RESPONSE_LEN || &bytes[..4] != PAIRING_MAGIC {
         return Err(PairingError::InvalidEncoding);
     }
     if bytes[4] != PAIRING_PROTOCOL_VERSION {

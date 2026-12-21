@@ -16,7 +16,7 @@ pub use identity::{certificate_fingerprint, DeviceIdentity, IdentityError};
 pub use pairing::{
     decode_pairing_request, decode_pairing_response, encode_pairing_request,
     encode_pairing_response, PairedDevice, PairingError, PairingOffer, PairingRequest,
-    PairingResponse, PairingServer, PairingStatus, PAIRING_TTL_MS,
+    PairingResponse, PairingServer, PairingStatus, PAIRING_MAGIC, PAIRING_TTL_MS,
 };
 pub use tls::{
     accept_pairing_connection, accept_server, connect_client, evaluate_pairing_request,

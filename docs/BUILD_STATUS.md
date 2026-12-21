@@ -96,8 +96,11 @@ launch/close smoke; VM rebuild/redeploy/launch remains pending
 
 - **Rust workspace:** 19 crates; `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass
-  with **367 tests, 0 failures** (breakdown in section 3). The latest
-  2026-12-20 pass wires Android format-v2 create/open and status into
+  with **375 tests, 0 failures** (as of 2026-12-21; earlier passes recorded 367;
+  breakdown in section 3 and its later-pass note). The 2026-12-21 pass adds the
+  Android paired-client re-pairing prefix-routing fix (2 new loopback tests) and
+  restores the 6 pre-existing `windows/service/src/main.rs` tests omitted from
+  the prior 367 table. The latest 2026-12-20 pass wires Android format-v2 create/open and status into
   `android/jni` (38 exports total), adds encrypted/legacy host tests in
   `android/jni` (6→9 tests), and adds the app-side Keystore-wrapped volume-key
   flow (Kotlin/Java uncompiled here); earlier in the same date the workspace
@@ -233,7 +236,7 @@ launch/close smoke; VM rebuild/redeploy/launch remains pending
 | Block store v1 (plaintext) | TESTED | 55 storage-engine tests total; Linux/Windows Rust tests only, no device power-cut test |
 | Block store v2 (AES-256-GCM) | TESTED (core) | 55 storage-engine tests total; encrypted data slots, journal payloads, and checkpoints; keyed HMAC-SHA256 superblocks; persisted monotonic nonce allocator with 65,536-sequence synced reservations and high-water recovery; Argon2id password KDF or raw/DPAPI key; optional external rollback-anchor APIs (`RollbackAnchor` / reference `AnchorFile`) and whole-store key-epoch `rekey_with_key`/`rekey_with_password`; `PendingFile` creation/rekey cleanup and ordered write/sync fault injection; used by Windows vault; encrypted create/open plus status wired to Android JNI/app (new stores) with a Keystore-wrapped volume key, legacy v1 stores still open unencrypted; anchors/rekey still not wired to Android; whole-file rollback residual risk |
 | Android HDP server host + storage adapter | TESTED (host) | 5 server tests, 8 adapter tests; device runtime unverified |
-| Android TLS 1.3 transport + pairing | TESTED (loopback) | 13 tests (unit 3 + loopback 10); bounded concurrent workers (cap 16), dual-stack wildcard bind (IPv6 preferred, IPv4 same port, IPv4 fallback), monotonic offer/host clocks, cancellable TLS/pairing reads with prompt shutdown, `session_gate` for one active HDP session; first-frame dispatch: fresh `HELLO` starts a new session (counts `total_sessions`), matching `SESSION_RESET` resumes a suspended `ServerHost` session without a new session/AUTH; stray reset rejected; not tested on device |
+| Android TLS 1.3 transport + pairing | TESTED (loopback) | 15 tests (unit 3 + loopback 12); bounded concurrent workers (cap 16), dual-stack wildcard bind (IPv6 preferred, IPv4 same port, IPv4 fallback), monotonic offer/host clocks, cancellable TLS/pairing reads with prompt shutdown, `session_gate` for one active HDP session; first-frame dispatch: fresh `HELLO` starts a new session (counts `total_sessions`), matching `SESSION_RESET` resumes a suspended `ServerHost` session without a new session/AUTH; stray reset rejected; with an active pairing offer an already-paired client's first four decrypted bytes are replayed for `HDXP`/`HDPX` dispatch so paired re-pairing and paired HDP reconnects both work; not tested on device |
 | Android JNI boundary | TESTED (host) | 9 tests (unit 3 + host 6); all 38 `extern "system"` exports (21 host + 17 transport) wrapped in `guard_jni` panic containment (`IllegalStateException`, `native panic: ...`), host close atomic against transport start/registration, format-v2 `nativeOpenServerEncrypted` (trailing `byte[] volumeKey`, exact-32-byte validation before touching path, key copied into `Zeroizing<Vec<u8>>`, errors never include key bytes) and `nativeEncrypted`/`nativeKeyEpoch`/`nativeStoreFormatVersion` status getters, lints mirrored with `unsafe_code = "deny"` + wrapper-only `#[allow(unsafe_code)]`; no `Java_*` device/JVM tests, Android app Kotlin/Java uncompiled here |
 | Android Compose app / foreground service | IMPLEMENTED (user-reported build/run; uncompiled here) | MainActivity redesigned (edge-to-edge/`safeDrawingPadding`, custom palette, read-only forces TRIM off, worker-thread polling/actions, sensitive clipboard on API 33+, Gaming guidance card, store-format/key-epoch rows and honest encryption/migration copy), `HyperDriveService` uses `allowTrim && !readOnly` and opens new stores encrypted v2 with a Keystore-wrapped volume key (`VolumeKeyStore`: AES-256-GCM alias `hyperdrive_volume_wrapping_key`, 62-byte blob + AAD `HDX-VOLUME-KEY-V1`), zeroes Java key in `finally`, legacy stores without a wrapped key still open plaintext v1 with no migration, erase clears key and rotates disk UUID; manifest `adjustResize`; user reports APK built in GitHub Codespaces and run on a physical phone (field-run log shows pairing + ACTIVE HDP connection over ADB forwarding; raw Gradle log/screenshots not supplied); no Android app Gradle/Kotlin compile on this host, no device Keystore/power-cut test |
 | Shared secure transport | TESTED | 16 tests: TLS 1.3 pinning, identity import key-match verification and zeroizing bundle, pairing offers/requests with private fields and redacted `Debug`, per-IP/global pairing failure limiter, malformed/unsupported-version TLS pairing accounting, exporter AUTH |
@@ -285,6 +288,16 @@ and 18 doc-test suites; 0 ignored; 0 doc tests).
 | `hyperdrive-windows-connection` | 5 |
 | `hyperdrive-desktop` | 11 |
 | **Total** | **367** |
+
+Later-pass note (2026-12-21): `cargo test --workspace` now reports **375 passed,
+0 failed** after adding two paired-client routing tests (`android/transport` now
+15: unit 3 + loopback 12) and counting the 6 pre-existing
+`windows/service/src/main.rs` tests omitted from the table above (service now
+42: unit 19 + `src/main.rs` 6 + `iscsi` 5 + `runtime` 11 + `service` 1).
+Targeted clippy for `hyperdrive-secure-transport` and
+`hyperdrive-android-transport`, `cargo fmt --all -- --check`, and the full
+workspace run passed; see `TEST_RESULTS.md` section 10.20. No release rebuild,
+Android APK/device test, or VM rerun was done for this routing fix.
 
 Additional 2026-12-20 CI/JVM validation:
 
@@ -506,7 +519,10 @@ Verified on this host:
 
 - `cargo fmt --all -- --check` clean.
 - `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- `cargo test --workspace`: 367 passed, 0 failed (2026-12-20).
+- `cargo test --workspace`: 367 passed, 0 failed (2026-12-20); later-pass
+  note (2026-12-21): 375 passed, 0 failed after the paired-client routing fix
+  (includes 6 pre-existing `windows/service/src/main.rs` tests omitted from the
+  earlier summary; `TEST_RESULTS.md` section 10.20).
 - `cargo build --workspace --release` succeeds (service 2,899,968 bytes,
   SHA-256 `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
   desktop 7,499,776 bytes, SHA-256

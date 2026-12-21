@@ -224,6 +224,14 @@ derivation compatibility exists for these in-memory/legacy helpers).
    re-enabling its global count. A distributed attacker with five addresses can
    still burn an offer, and the 64-address table can evict the oldest entry.
 
+   Later-pass note (2026-12-21): when a pairing offer is active, an
+   already-pinned client certificate is routed by the first four decrypted
+   bytes of the TLS stream (`HDXP` to the pairing exchange, any other prefix to
+   HDP session handling) using a replay buffer in `ServerStream`. This lets a
+   previously paired Windows identity re-pair after desktop state loss without
+   breaking paired HDP reconnects during an active offer. Local loopback tests
+   were added; phone/VM verification remains pending.
+
 There is no QR code, SAS/PIN flow, per-computer permission dialog, individual
 revocation, or active-session kill UI. Paired fingerprints live in app-private
 preferences on Android without separate integrity binding. Pairing is not
@@ -658,7 +666,11 @@ Diagnostic bundles and scrubbing do not exist yet.
   `android/jni` tests (2 unit: panic payload formatting and deterministic
   close-vs-transport-start lifecycle race avoiding use-after-close; 4 host JNI
   boundary tests). These are Rust host/loopback tests only — no real JVM
-  invocation, NDK build, APK, or device run.
+  invocation, NDK build, APK, or device run. Later-pass note (2026-12-21): two
+  loopback tests were added for paired-client re-pairing and paired HDP
+  connection during an active pairing offer (`android/transport` is now 15
+  tests: unit 3 + loopback 12), including first-four-byte `HDXP`/`HDPX` prefix
+  dispatch with replay; still host/loopback only, no device run.
 - Windows driver tests under Driver Verifier with hostile user-mode responses,
   short reads, duplicate completions, stale request IDs, timeout/cancel races,
   surprise removal, and power transitions — all pending a real WDK build in a

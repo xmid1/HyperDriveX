@@ -397,6 +397,8 @@ impl TlsServer {
         Ok(ServerStream {
             inner: StreamOwned::new(connection, stream),
             peer_fingerprint,
+            replay: Vec::new(),
+            replay_offset: 0,
         })
     }
 }
@@ -469,6 +471,8 @@ pub fn accept_server(server: &TlsServer, stream: TcpStream) -> Result<ServerStre
 pub struct ServerStream {
     inner: StreamOwned<ServerConnection, TcpStream>,
     peer_fingerprint: [u8; 32],
+    replay: Vec<u8>,
+    replay_offset: usize,
 }
 
 impl ServerStream {
@@ -502,10 +506,72 @@ impl ServerStream {
     pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.inner.sock.set_write_timeout(timeout)
     }
+
+    /// Reads exactly `prefix.len()` decrypted bytes while polling `should_stop`
+    /// between short socket-read slices, then stages those bytes so subsequent
+    /// reads observe them before any later stream data. Used to route an
+    /// accepted connection by its first protocol bytes.
+    pub fn read_prefix_cancellable(
+        &mut self,
+        prefix: &mut [u8],
+        should_stop: impl Fn() -> bool,
+    ) -> Result<(), TlsError> {
+        if !self.replay.is_empty() {
+            return Err(TlsError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "stream prefix already staged",
+            )));
+        }
+        set_pair_timeout(self)?;
+        let deadline = Instant::now() + IO_TIMEOUT;
+        let mut filled = 0;
+        while filled < prefix.len() {
+            if should_stop() {
+                return Err(cancelled_error("stream prefix read cancelled"));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(timed_out_error("stream prefix read timed out"));
+            }
+            self.set_read_timeout(Some(remaining.min(CANCEL_POLL_INTERVAL)))?;
+            match self.inner.read(&mut prefix[filled..]) {
+                Ok(0) => {
+                    return Err(TlsError::Io(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "connection closed while reading protocol prefix",
+                    )));
+                }
+                Ok(count) => filled += count,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(TlsError::Io(error)),
+            }
+        }
+        self.replay.clear();
+        self.replay.extend_from_slice(prefix);
+        self.replay_offset = 0;
+        Ok(())
+    }
 }
 
 impl Read for ServerStream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.replay_offset < self.replay.len() {
+            let remaining = &self.replay[self.replay_offset..];
+            let count = remaining.len().min(buffer.len());
+            buffer[..count].copy_from_slice(&remaining[..count]);
+            self.replay_offset += count;
+            if self.replay_offset == self.replay.len() {
+                self.replay.clear();
+                self.replay_offset = 0;
+            }
+            return Ok(count);
+        }
         self.inner.read(buffer)
     }
 }

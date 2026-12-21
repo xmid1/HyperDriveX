@@ -8,8 +8,8 @@ installed and launched from the disk; kernel driver, SCM service install,
 elevated installer, Android device runtime reproduction here,
 Wi-Fi/USB-tethering sessions, TRIM/UNMAP, real mid-mount reconnect, raw Disk
 Management/NTFS output, and performance remain unverified.**
-Implemented and tested in the Rust workspace (367 tests on this
-Windows host): HDP v1 wire codec and sans-I/O session engines (bounded pinned
+Implemented and tested in the Rust workspace (375 tests on this
+Windows host as of 2026-12-21; earlier passes recorded 367): HDP v1 wire codec and sans-I/O session engines (bounded pinned
 duplicate cache, `BlockWrite + BUSY` retry, handshake `ERROR`/request-ID checks,
 AUTH feature/replay validation, negotiated `max_payload` on reassembled
 `PARTIAL` payloads, reset only from `SUSPENDED`, zeroizing non-`Copy` AUTH key
@@ -167,6 +167,11 @@ such.
 2. The Windows client pairs with a one-time `HDX1:` offer (endpoint, server
    certificate fingerprint, 32-byte token, 120-second TTL) and pins the server
    certificate; Android stores the client certificate fingerprint on success.
+   Later-pass note (2026-12-21): while a pairing offer is active, an
+   already-pinned client's first four decrypted bytes are inspected and
+   replayed (`HDXP` routes to the pairing exchange; other prefixes continue as
+   an HDP session), so a previously paired Windows identity can re-pair without
+   breaking HDP reconnections during an active offer.
 3. Windows performs mutual certificate authentication, HDP AUTH over the TLS
    exporter, version negotiation, and session open. The Android device issues a
    random nonzero session identifier.
@@ -198,7 +203,7 @@ not implemented yet.
 | Block-store HDP adapter | Maps server requests to store operations, policy, error codes | Implemented/tested (8 tests); wired to server host/JNI |
 | Shared secure transport | TLS 1.3 mutual pinning, device identity, pairing offers, exporter material | Implemented/tested (16 tests); key-match import validation, zeroizing identity bundles, private/redacted pairing values with per-IP/global failure limits; used by Android transport and Windows connection |
 | Shared frame I/O | Bounded blocking frame read/write over byte streams | Implemented/tested (2 tests) |
-| Android TLS transport | Listener, pairing server, paired fingerprints, exporter AUTH, session cleanup, first-frame `HELLO`/`SESSION_RESET` dispatch | Implemented/loopback-tested (13 tests: unit 3 + loopback 10); bounded concurrent workers (cap 16), dual-stack wildcard bind, monotonic offer/host clocks, cancellable TLS/pairing reads, one active HDP session gate; discovery/device runtime pending |
+| Android TLS transport | Listener, pairing server, paired fingerprints, exporter AUTH, session cleanup, first-frame `HELLO`/`SESSION_RESET` dispatch, first-four-byte `HDXP`/`HDPX` prefix routing with replay for already-paired re-pairing during an active offer | Implemented/loopback-tested (15 tests: unit 3 + loopback 12); bounded concurrent workers (cap 16), dual-stack wildcard bind, monotonic offer/host clocks, cancellable TLS/pairing reads, one active HDP session gate; discovery/device runtime pending |
 | Windows connection runtime | TCP + pinned TLS 1.3 + HDP AUTH client driving the translator, heartbeat maintenance, lazy `SESSION_RESET` reconnect | Implemented/loopback-tested (5 tests); one in-flight operation, no pipelining; reconnect is lazy on next I/O/maintenance and reset rejection is terminal |
 | HDP translator | Windows storage operation to HDP and back | Implemented/tested against mock server (8 tests); wired into service connection |
 | Adaptive transport control | Weighted bearer selection, hysteresis, chunk sizing, migration state machine | Sans-I/O core tested (11 tests); not wired to service; single pinned TLS/TCP path used instead |
@@ -653,7 +658,7 @@ tests/            Reserved for integration/fault-injection/benchmarks (none yet)
 | --- | --- | --- |
 | 1 | Architecture, repo, HDP v1 spec, codec tests | Implemented and tested |
 | 2 | Session/auth/retry state machine, cross-language HDP tests | Session layer implemented/tested incl. bounded pinned dedup + `BlockWrite + BUSY` retry fixes (audit #2/#3), handshake `ERROR`/AUTH/PARTIAL hardening, and zeroizing non-`Copy` AUTH key types (`hdp` 72 tests); JVM vectors/fuzz smoke run earlier on Linux; independent AUTH review pending |
-| 3 | Android block storage engine + app | v1/v2 hardened core (55 tests, incl. anchored create/open/rollback/forward-update, whole-store rekey, creation/rekey cleanup, ordered write/sync fault injection), adapter, server host, JNI boundary (9 tests: panic containment/lifecycle/lints/encrypted open/status, 38 exports), TLS transport/pairing (13 tests: bounded concurrency/dual-stack/monotonic/cancellation) implemented and loopback/host tested; unanchored format-v2 encrypted create/open/status wired to JNI/app for new stores with a Keystore-wrapped volume key (Kotlin/Java uncompiled here); legacy plaintext-v1 stores still open unencrypted with no migration; anchors/rekey not wired to JNI/app; user reports debug APK built in GitHub Codespaces and run on a physical phone (field log shows pairing + active HDP connection; raw Gradle log not supplied); device power-cut, Keystore, and JVM verification pending |
+| 3 | Android block storage engine + app | v1/v2 hardened core (55 tests, incl. anchored create/open/rollback/forward-update, whole-store rekey, creation/rekey cleanup, ordered write/sync fault injection), adapter, server host, JNI boundary (9 tests: panic containment/lifecycle/lints/encrypted open/status, 38 exports), TLS transport/pairing (15 tests: unit 3 + loopback 12 covering bounded concurrency/dual-stack/monotonic/cancellation and paired-client re-pairing `HDXP`/`HDPX` prefix routing) implemented and loopback/host tested; unanchored format-v2 encrypted create/open/status wired to JNI/app for new stores with a Keystore-wrapped volume key (Kotlin/Java uncompiled here); legacy plaintext-v1 stores still open unencrypted with no migration; anchors/rekey not wired to JNI/app; user reports debug APK built in GitHub Codespaces and run on a physical phone (field log shows pairing + active HDP connection; raw Gradle log not supplied); device power-cut, Keystore, and JVM verification pending |
 | 4 | Windows client, translator, service, desktop | Translator, connection, service runtime (Gaming Mode/bridge telemetry, loopback iSCSI target + backend, hardened control server), control API (`set_iscsi`), hardened v2 vault, driver bridge, redesigned desktop (seven sections incl. iSCSI Target, 11 unit tests), and binaries built/tested on Windows; user-reported field run shows real Windows iSCSI Initiator login/logout + SCSI I/O over ADB forwarding and reports GPT/NTFS + CS 1.6 (not reproduced here). SCM install, real driver bridge exchange, raw Disk Management/NTFS output, TRIM, reconnect, Wi-Fi/tethering, and reproduction remain pending |
 | 5 | Adaptive transports and failover | Sans-I/O control core tested; single pinned TLS/TCP path in use; discovery/multi-bearer/failover integration pending |
 | 6 | Windows driver in isolated VM | 0.3.0 64-slot multi-queue source, ABI, INF, project, scripts, VM plan written; stub compile + 327-check host harness; real WDK build, signing, install, and VM tests unverified |

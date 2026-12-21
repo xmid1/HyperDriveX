@@ -2,7 +2,12 @@
 
 Shared, platform-neutral building blocks used by the Android and Windows
 components. All four crates are implemented and covered by tests in the
-workspace (367 Rust tests total on the Windows host).
+workspace (367 Rust tests total on the Windows host as of 2026-12-20;
+later-pass note 2026-12-21: **375 tests** after adding 2 `android/transport`
+paired-client re-pairing routing tests and counting 6 pre-existing
+`windows/service/src/main.rs` tests omitted from the earlier 367 total; the
+shared crates still total 33 tests: 16 `secure-transport` + 2 `hdp-io` + 7
+`control-api` + 8 `windows-abi`).
 
 | Crate | Purpose | Tests |
 | --- | --- | --- |

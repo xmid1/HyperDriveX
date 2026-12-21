@@ -457,13 +457,17 @@ wrong-key/mode errors, and create-on-existing), 5 server-host tests, and 13
 Android TLS transport tests (3 unit monotonic/offer/wake + 10 loopback including
 stalled-handshake/pairing concurrency, active-session pairing, wildcard
 IPv4/IPv6 probes, 16-slot connection cap, and first-frame `SESSION_RESET`
-resumption of a suspended session); the
-other 285 tests cover HDP (72, including the session-hardening and
-secret-hygiene passes), shared crates, and Windows crates (including the
-loopback iSCSI target, connection reconnect tests, control-server limit/
-rate-limit tests, and service/desktop integration). Earlier on Linux
-(2026-12-18, before the additional v2/Windows/iSCSI tests were added) 157 Rust
-tests passed, 7 Android JVM
+resumption of a suspended session). Later-pass note (2026-12-21): the same
+suite now passes **375 tests** (0 failed), with `android/transport` at 15 tests
+(unit 3 + loopback 12) after paired-client `HDXP`/`HDPX` prefix routing with
+replay, and `windows/service` at 42 including the 6 pre-existing `src/main.rs`
+tests omitted from the earlier 367 summary; no phone/VM rerun yet, see
+`TEST_RESULTS.md` section 10.20. The other tests cover HDP (72, including the
+session-hardening and secret-hygiene passes), shared crates, and Windows
+crates (including the loopback iSCSI target, connection reconnect tests,
+control-server limit/rate-limit tests, and service/desktop integration).
+Earlier on Linux (2026-12-18, before the additional v2/Windows/iSCSI tests were
+added) 157 Rust tests passed, 7 Android JVM
 unit tests passed (5 capacity + 2 pairing fingerprint formatting), native
 libraries built for three ABIs, the debug APK built with all three ABIs, and a
 host-JVM smoke test loaded the Linux library and exercised the
