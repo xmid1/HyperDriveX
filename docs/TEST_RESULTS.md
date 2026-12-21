@@ -1337,3 +1337,13 @@ change has been made. When proceeding, the intended minimal platform change is
 to keep `Security type` as `Trusted launch` and disable only `Enable secure
 boot` (not switch to the one-way `Standard` security type), after confirming a
 restore/snapshot path and disposable-VM status.
+
+Later on 2026-12-20 the operator confirmed the VM is a testing VM and asked
+whether to stop the VM and disable Secure Boot. A completed restore point or
+snapshot was still not confirmed, and no Azure or guest change has been made.
+
+On 2026-12-21 the operator reported creating a restore point and disabling
+Secure Boot. Neither the restore point details nor the resulting in-guest
+Secure Boot state have been captured yet. The next evidence is
+`Confirm-SecureBootUEFI` returning `False` and `bcdedit` still showing no
+`testsigning` entry before test signing is enabled.
