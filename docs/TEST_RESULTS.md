@@ -1426,3 +1426,26 @@ their section 10.4 hashes (re-confirm during the next capture). This is not
 Microsoft production signing or attestation. Driver installation, Driver
 Verifier, and runtime tests have not yet been performed. Next:
 `driver\install-driver.ps1` on this disposable VM.
+
+Post-signing artifact capture before installation (2026-12-21): `Get-FileHash`
+and `Get-AuthenticodeSignature` on the signed package reported:
+
+| Artifact | Bytes | SHA-256 (`Get-FileHash`) |
+| --- | ---: | --- |
+| `HyperDriveVmd.sys` | 22528 | `077425E07B53D39548BC6A92541C50689CA07B84FE0B262E969DC7DD1D88FEE2` |
+| `HyperDriveVmd.inf` | 2413 | `FCA49D89859275169A1BAD6C9CE8B35816F63D6086E6E336D657DD542CA3B494` |
+| `HyperDriveVmd.cat` (signed) | 2664 | `DAAB26B1B0EA89F0C9F1183807037973060CFD4197BA3B392840616C54A3D20C` |
+
+`Get-AuthenticodeSignature` for `HyperDriveVmd.cat` returned `Status: Valid`,
+`StatusMessage: Signature verified.`, subject
+`CN=HyperDrive X Test Driver (DISPOSABLE VM)`, thumbprint
+`6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`. The raw file SHA-256 of the signed
+catalog is `DAAB26B1...A3D20C`; the `89F37D28...788FCB` value that `signtool
+verify` printed on its `Hash of file (sha256)` line is not the raw
+`Get-FileHash` value, so it must not be cited as the signed `.cat` file hash.
+The `.sys` and `.inf` hashes are unchanged from section 10.4.
+
+The pasted transcript after signing contains no `install-driver.ps1`
+invocation, and both `Get-PnpDevice` and `pnputil /enum-drivers` returned no
+`HyperDriveVmd` entry, so installation has not yet been demonstrated. Next:
+run the install script and capture its output and device status.

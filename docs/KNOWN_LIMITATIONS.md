@@ -268,8 +268,10 @@ exists.
   `6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`), trusted it in machine `Root`
   and `TrustedPublisher` via `certutil`, and signed the catalog.
   `signtool verify /pa /v` reported `Successfully verified` (0 warnings, 0
-  errors) for the signed catalog (SHA-256
-  `89F37D28A25A6065A20F33144754125D25A46EA890D103C96DADCFBC89788FCB`).
+  errors) for the signed catalog (2664 bytes, raw file SHA-256
+  `DAAB26B1B0EA89F0C9F1183807037973060CFD4197BA3B392840616C54A3D20C`;
+  `Get-AuthenticodeSignature` `Valid`; `signtool`'s `Hash of file (sha256)`
+  line is a different value, not the raw file hash).
   This is **test-only, non-production signing** for a disposable VM; driver
   installation, Driver Verifier, and runtime behavior remain unverified
   (`TEST_RESULTS.md` sections 10.9 and 10.10).

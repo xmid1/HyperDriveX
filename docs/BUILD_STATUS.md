@@ -640,8 +640,10 @@ Unverified (must not be claimed as verified on this host):
   `signtool /sm /s My`) test-signed `HyperDriveVmd.cat` with disposable
   certificate thumbprint `6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`.
   `signtool verify /pa /v` reported `Successfully verified` with 0 warnings
-  and 0 errors; signed catalog SHA-256
-  `89F37D28A25A6065A20F33144754125D25A46EA890D103C96DADCFBC89788FCB`. This is
+  and 0 errors. The signed catalog is 2664 bytes with raw file SHA-256
+  `DAAB26B1B0EA89F0C9F1183807037973060CFD4197BA3B392840616C54A3D20C`
+  (`Get-FileHash`; `Get-AuthenticodeSignature` `Valid`); `signtool`'s
+  `Hash of file (sha256)` line (`89F37D...`) is not the raw file hash. This is
   a test-only self-signed catalog, not Microsoft production signing. Driver
   installation, Driver Verifier, and runtime tests remain unverified
   (`TEST_RESULTS.md` sections 10.9 and 10.10).
