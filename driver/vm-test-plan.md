@@ -117,9 +117,9 @@ $cert = New-SelfSignedCertificate -Type CodeSigningCert `
     -KeyExportPolicy Exportable -KeyLength 2048 -HashAlgorithm SHA256 `
     -NotAfter (Get-Date).AddDays(14)
 Export-Certificate -Cert $cert -FilePath C:\hdx-test\HyperDriveXTestRoot.cer
-Import-Certificate -FilePath C:\hdx-test\HyperDriveXTestRoot.cer -CertStoreLocation Cert:\LocalMachine\Root
-Import-Certificate -FilePath C:\hdx-test\HyperDriveXTestRoot.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
-signtool sign /v /fd SHA256 /sha1 $cert.Thumbprint /s My artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.cat
+certutil -addstore -f Root C:\hdx-test\HyperDriveXTestRoot.cer
+certutil -addstore -f TrustedPublisher C:\hdx-test\HyperDriveXTestRoot.cer
+signtool sign /v /sm /s My /fd SHA256 /sha1 $cert.Thumbprint artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.cat
 signtool verify /pa /v artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.cat
 ```
 

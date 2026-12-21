@@ -1366,7 +1366,9 @@ The script found `signtool.exe` at
 confirmed test signing was enabled, created a disposable code-signing
 certificate with thumbprint
 `0AEC2127BB27A98D83E0C6E5331FCD755CDBB712`, exported its public certificate,
-and then failed while importing that certificate into the machine Root store:
+completed the Root-store import (line 145) without error, and then failed at
+line 146 while importing that certificate into the machine TrustedPublisher
+store:
 
 ```text
 Import-Certificate : Access is denied. (Exception from HRESULT: 0x80070005 (E_ACCESSDENIED))
@@ -1374,12 +1376,13 @@ At C:\HyperDriveX\driver\sign-driver-test.ps1:146 char:1
 + Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\Local ...
 ```
 
-The certificate exists in `Cert:\LocalMachine\My` but is not confirmed in
-`Cert:\LocalMachine\Root` or `Cert:\LocalMachine\TrustedPublisher`. The catalog
-has not been signed, `signtool verify` has not run, and no driver installation
-or Driver Verifier step has been attempted. Next: confirm the session is
-elevated/high-integrity, inspect the machine Root store policy/ACL, and retry
-the trust import with `certutil -addstore -f` in an elevated shell. If the
-policy blocks machine-root writes, this VM cannot complete test signing
-without changing that policy or using a test VM where administrators can write
-the LocalMachine Root store.
+The certificate exists in `Cert:\LocalMachine\My`; the `Root` import
+completed before the line 146 failure, while `TrustedPublisher` trust is
+missing. The catalog has not been signed, `signtool verify` has not run, and
+no driver installation or Driver Verifier step has been attempted. Next:
+confirm the session is elevated/high-integrity, verify the certificate in the
+Root store, inspect the `TrustedPublisher` store policy/ACL, and retry the
+`TrustedPublisher` import with `certutil -addstore -f` in an elevated shell.
+If policy blocks machine TrustedPublisher writes, this VM cannot complete
+test signing without changing that policy or using a test VM where
+administrators can write that store.

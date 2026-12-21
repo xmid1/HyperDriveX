@@ -142,12 +142,19 @@ $cerDir = Join-Path $env:ProgramData "HyperDriveX-test-signing"
 New-Item -ItemType Directory -Path $cerDir -Force | Out-Null
 $cerPath = Join-Path $cerDir "HyperDriveXTestRoot.cer"
 Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
-Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
-Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\TrustedPublisher" | Out-Null
+foreach ($store in @("Root", "TrustedPublisher")) {
+    $certutilOutput = & certutil.exe -addstore -f $store $cerPath 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Sign "certutil could not add the test certificate to the machine $store store (exit code $LASTEXITCODE). Run this script elevated in a disposable VM whose administrators can write LocalMachine\$store.`n$($certutilOutput -join "`n")"
+    }
+    if (-not (Test-Path -LiteralPath "Cert:\LocalMachine\$store\$($cert.Thumbprint)")) {
+        Stop-Sign "The test certificate is missing from Cert:\LocalMachine\$store after import."
+    }
+}
 Write-Host "Public certificate: $cerPath"
 
 Write-Step "Signing HyperDriveVmd.cat"
-& $signtool sign /v /fd SHA256 /sha1 $cert.Thumbprint /s My $resolvedCat
+& $signtool sign /v /sm /s My /fd SHA256 /sha1 $cert.Thumbprint $resolvedCat
 if ($LASTEXITCODE -ne 0) {
     Stop-Sign "signtool sign failed with exit code $LASTEXITCODE."
 }
@@ -156,10 +163,9 @@ Write-Step "Verifying catalog signature"
 & $signtool verify /pa /v $resolvedCat
 $verifyExit = $LASTEXITCODE
 if ($verifyExit -ne 0) {
-    Write-Warning "signtool verify returned $verifyExit. Check that the test certificate chain is trusted in this disposable VM before installing."
-} else {
-    Write-Host "Catalog signature verified." -ForegroundColor Green
+    Stop-Sign "signtool verify failed with exit code $verifyExit. Do not install this catalog."
 }
+Write-Host "Catalog signature verified." -ForegroundColor Green
 
 Write-Host ""
 Write-Host "Next steps (DISPOSABLE TEST VM ONLY):" -ForegroundColor Yellow
