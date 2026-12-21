@@ -80,10 +80,13 @@ a Windows computer as the virtual disk host.
 > evidence; control-API `status` and restart/DPAPI persistence then succeeded
 > on the VM (identical identity/fingerprint, bridge reopened the driver), while
 > effective ACLs showed inherited `Users:(I)(RX)` on `control.token` and
-> `identity.dpapi`; a local installer post-start ACL tightening awaits VM
-> re-verification. Steady-state pending/state polling, SCSI/disk appearance,
+> `identity.dpapi`; the installer's post-start ACL tightening then verified on
+> the VM (`control.token`: Administrators/SYSTEM `F` + Users `R`;
+> `identity.dpapi`: Administrators/SYSTEM `F` only, no inherited ACEs;
+> `vault.key.dpapi` absent so that branch remains unverified). Steady-state
+> pending/state polling, phone pairing/`CONFIGURE_DEVICE`, SCSI/disk appearance,
 > I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall, and benchmarks remain
-> unverified (`docs/TEST_RESULTS.md` sections 10.14-10.17).
+> unverified (`docs/TEST_RESULTS.md` sections 10.14-10.18).
 
 ## What exists
 

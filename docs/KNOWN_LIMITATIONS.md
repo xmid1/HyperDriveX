@@ -67,8 +67,11 @@ exists.
   disposable VM confirmed fresh service-created `control.token` and
   `identity.dpapi` inherited `Users:(I)(RX)` from the data directory; the
   installer now re-applies explicit post-start ACLs so the token is
-  `Users:R` and the DPAPI files are `SYSTEM`/`Administrators` only, pending VM
-  re-verification; `TEST_RESULTS.md` section 10.17.)
+  `Users:R` and the DPAPI files are `SYSTEM`/`Administrators` only, verified on
+  the VM: `control.token` = Administrators/SYSTEM `(F)` + Users `(R)` and
+  `identity.dpapi` = Administrators/SYSTEM `(F)` only, no inherited ACEs
+  (`vault.key.dpapi` absent, branch unverified; `TEST_RESULTS.md` sections
+  10.17-10.18).)
 - `HyperDriveXService` has only been run with `--console` as the current
   non-admin user; SCM installation/start, LocalSystem DPAPI custody, and service
   ACLs are unverified. Current-user DPAPI data is not portable to another user
@@ -98,7 +101,10 @@ exists.
   identity line while reopening the driver (`TEST_RESULTS.md` section 10.17).
   Effective ACL capture found `control.token` and `identity.dpapi` inherited
   `Users:(I)(RX)` from the data directory; the installer now re-applies explicit
-  post-start ACLs locally (pending VM re-verification). Steady-state phone-driven
+  post-start ACLs, and a VM rerun confirmed Administrators/SYSTEM `(F)` +
+  Users `(R)` on `control.token` and Administrators/SYSTEM `(F)` only on
+  `identity.dpapi`, no inherited ACEs (`vault.key.dpapi` absent, branch
+  unverified; `TEST_RESULTS.md` section 10.18). Steady-state phone-driven
   IOCTL/SCSI runtime, `CONFIGURE_DEVICE`, disk appearance/I/O/flush/UNMAP,
   Driver Verifier, uninstall/reinstall, and benchmarks remain unverified.
 - Not yet hardened or complete in the service/runtime (from the audit):
@@ -141,7 +147,12 @@ exists.
     with driver 0.3.0/ABI 1/limits 64, and a service restart kept the same
     DPAPI identity/fingerprint while reopening the driver (`TEST_RESULTS.md`
     section 10.17); active phone-driven polling, `CONFIGURE_DEVICE`, completion,
-    and SCSI runtime remain unverified.
+    and SCSI runtime remain unverified. Later-pass update (2026-12-21): the VM
+    rerun of the installer's post-start ACL step confirmed `control.token` =
+    Administrators/SYSTEM `(F)` + Users `(R)` and `identity.dpapi` =
+    Administrators/SYSTEM `(F)` only, no inherited ACEs (`vault.key.dpapi`
+    absent; section 10.18); steady-state phone-driven polling,
+    `CONFIGURE_DEVICE`, completion, and SCSI runtime remain unverified.
   - Vault creation with `password: None` and `use_dpapi: false` needs validation
     review (falls back to DPAPI mode instead of returning a parameter error);
     the desktop UI always selects a mode explicitly.
@@ -392,8 +403,9 @@ exists.
   and a service restart kept the same LocalSystem DPAPI identity/fingerprint
   while reopening the driver; VM ACL capture showed inherited `Users:(I)(RX)`
   on fresh `control.token`/`identity.dpapi`, with installer post-start ACL
-  tightening added locally pending VM re-verification (`TEST_RESULTS.md`
-  section 10.17).
+  tightening then verified on the VM: Administrators/SYSTEM `(F)` + Users `(R)`
+  on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi`,
+  no inherited ACEs (`vault.key.dpapi` absent; `TEST_RESULTS.md` section 10.18).
 
 ## 5. Android
 

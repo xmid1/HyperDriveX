@@ -40,10 +40,13 @@ control API `status` returned `driver_bridge_active: true` (driver 0.3.0, ABI
 `HyperDriveXService` the DPAPI identity/fingerprint stayed unchanged with no
 new identity line while the bridge reopened the driver (`../docs/TEST_RESULTS.md`
 section 10.17). Effective ACLs showed fresh `control.token`/`identity.dpapi`
-inherited `Users:(I)(RX)`; the installer now re-applies explicit post-start
-ACLs locally (pending VM re-verification). Steady-state phone-driven
-IOCTL/SCSI runtime, disk appearance/I/O/flush/UNMAP, Driver Verifier,
-uninstall/reinstall, and production signing remain unverified.
+inherited `Users:(I)(RX)`; after the installer's post-start ACL step was rerun,
+`icacls` confirmed `control.token` = Administrators/SYSTEM `(F)` + Users `(R)`
+and `identity.dpapi` = Administrators/SYSTEM `(F)` only, both without inherited
+ACEs (`vault.key.dpapi` absent, branch unverified; `../docs/TEST_RESULTS.md`
+section 10.18). Steady-state phone-driven IOCTL/SCSI runtime, disk appearance/
+I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall, and production signing
+remain unverified.
 
 ## Crates and binaries
 
@@ -149,13 +152,15 @@ Data directory contents:
   (2026-12-21): a service restart on the VM unprotected the same
   identity/fingerprint without a new identity line, and `service-error.log`
   stayed absent, while ACL capture showed inherited `Users:(I)(RX)`; the
-  installer now re-applies explicit post-start ACLs locally (pending VM
-  re-verification; section 10.17).
+  installer now re-applies explicit post-start ACLs after startup, and a VM
+  rerun confirmed `identity.dpapi` = Administrators/SYSTEM `(F)` only, no
+  inherited ACEs (section 10.18).
 - `control.token`: 64 hex characters; compared in constant time by the control
   server. Later-pass note (2026-12-21): on the VM it inherited
   `Users:(I)(RX)` because the service creates it on first start; the installer
-  now re-applies explicit `Users:R` after startup (pending VM re-verification;
-  `../docs/TEST_RESULTS.md` section 10.17).
+  now re-applies explicit ACLs after startup, and a VM rerun confirmed
+  `control.token` = Administrators/SYSTEM `(F)` + Users `(R)` with no
+  inherited ACEs (`../docs/TEST_RESULTS.md` section 10.18).
 - `paired_servers.json`: paired phone records (fingerprints, endpoints, names,
   timestamps).
 - `vault/`: `vault.hdx` (format-v2 encrypted store), `vault.meta.json`, and
@@ -212,9 +217,12 @@ appearance, and I/O remain unverified (`../docs/TEST_RESULTS.md` section
 10.16). Further later-pass note (2026-12-21): control-API `status` returned
 `driver_bridge_active: true` (driver 0.3.0, ABI 1, max_inflight/queue_depth
 64) and a service restart kept the same DPAPI identity/fingerprint while
-reopening the driver (`../docs/TEST_RESULTS.md` section 10.17); active
-phone-driven polling, `CONFIGURE_DEVICE`, disk appearance, and I/O remain
-unverified.
+reopening the driver (`../docs/TEST_RESULTS.md` section 10.17); the installer's
+post-start ACL step was then VM-verified (`control.token` = Administrators/
+SYSTEM `(F)` + Users `(R)`; `identity.dpapi` = Administrators/SYSTEM `(F)`
+only, no inherited ACEs; `vault.key.dpapi` absent, branch unverified; section
+10.18). Active phone-driven polling, `CONFIGURE_DEVICE`, disk appearance, and
+I/O remain unverified.
 
 Loopback iSCSI target (`windows/iscsi` + `windows/service/src/iscsi.rs`): when
 `iscsi_enabled` is true the runtime starts the target at boot (best-effort: a
@@ -317,14 +325,17 @@ runtime/vault/control-server modules are unchanged).
   on the VM (`status` showed bridge active/driver 0.3.0/ABI 1/limits 64;
   restart kept the same identity/fingerprint and reopened the driver), and
   ACLs were captured (`control.token`/`identity.dpapi` inherited
-  `Users:(I)(RX)`); installer post-start ACL tightening is local pending VM
-  re-verification, while full `install.ps1` elevated end-to-end, desktop
-  deployment, uninstall, and phone-driven SCSI/I/O remain unverified
-  (`../docs/TEST_RESULTS.md` section 10.17).
+  `Users:(I)(RX)`); the installer's post-start ACL tightening was then verified
+  on the VM (`control.token` = Administrators/SYSTEM `(F)` + Users `(R)` and
+  `identity.dpapi` = Administrators/SYSTEM `(F)` only, no inherited ACEs;
+  `vault.key.dpapi` absent, branch unverified), while full `install.ps1`
+  elevated end-to-end, desktop deployment, uninstall, and phone-driven SCSI/I/O
+  remain unverified (`../docs/TEST_RESULTS.md` sections 10.17-10.18).
 - Installer scripts end-to-end (service install, ACLs, config patch, shortcuts,
   uninstall). (2026-12-21 later pass: `driver\install-driver.ps1` and
-  `installer\install-service.ps1 -DriverBridge` ran elevated on the VM;
-  desktop deployment, full `install.ps1`, and uninstall remain unverified.)
+  `installer\install-service.ps1 -DriverBridge` ran elevated on the VM,
+  including the verified post-start secret ACL step; desktop deployment, full
+  `install.ps1`, and uninstall remain unverified.)
 - Reproduction of a real control-API/phone session here (loopback tests exist;
   the field log shows control API + pairing + HDP connection working, with two
   control-token rejections before the desktop connected).

@@ -76,11 +76,21 @@ the VM showed `control.token` and `identity.dpapi` inheriting `Users:(I)(RX)`
 from the data directory because the service creates them on first start; a
 local installer follow-up now re-applies explicit post-start ACLs (Users `R`
 on `control.token`; `SYSTEM`/`Administrators` full control only on
-`identity.dpapi` and `vault.key.dpapi`) and awaits VM re-verification.
-Steady-state `GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE` polling with a phone,
-phone pairing/connection and `CONFIGURE_DEVICE`, SCSI/disk appearance/I/O/
-flush/UNMAP, Driver Verifier, uninstall/reinstall, benchmarks, and production
-signing remain unverified; this is still disposable-VM test-only signing.
+`identity.dpapi` and `vault.key.dpapi`), verified on the VM in section 10.18
+(`control.token`: Administrators/SYSTEM `(F)` + Users `(R)`;
+`identity.dpapi`: Administrators/SYSTEM `(F)` only, no inherited ACEs;
+`vault.key.dpapi` absent so that branch remains unverified).
+
+Fifth later-pass note (2026-12-21): after rerunning
+`installer\install-service.ps1 -DriverBridge` elevated on the VM,
+`HyperDriveXService` remained `Running`/`Automatic` and `icacls` confirmed the
+explicit post-start ACLs above with no inherited `(I)` entries (section 10.18).
+Still unverified: `status`/identity capture immediately after this rerun, the
+`vault.key.dpapi` ACL branch, steady-state phone-driven `GET_PENDING_REQUEST`/
+`QUERY_DEVICE_STATE` polling, phone pairing/connection and `CONFIGURE_DEVICE`,
+SCSI disk appearance/I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall,
+benchmarks, and production signing. This is still disposable-VM test-only
+evidence, not production signing.
 
 This file separates what was actually executed here, what a user reported
 from an external field run (with the supplied log/diagnostics), historical
@@ -2076,3 +2086,47 @@ SCSI INQUIRY/READ CAPACITY/disk appearance in Disk Management, NTFS/I/O/flush/
 UNMAP, the post-start ACL tightening on the VM, Driver Verifier,
 uninstall/reinstall, benchmarks, production signing, and independent review.
 This remains disposable-VM test-only, non-production evidence.
+
+### 10.18 Post-start ACL tightening verified on VM (2026-12-21)
+
+After pulling `a679098` (post-start ACL step in `installer\install-service.ps1`)
+and rerunning it elevated with `-DriverBridge`, the operator captured the
+service state and effective ACLs on the same disposable Azure-hosted Windows
+11 test VM (test-only signing, `HyperDriveXService` as LocalSystem):
+
+```text
+Name      : HyperDriveXService
+Status    : Running
+StartType : Automatic
+
+C:\ProgramData\HyperDriveX\control.token BUILTIN\Administrators:(F)
+                                         NT AUTHORITY\SYSTEM:(F)
+                                         BUILTIN\Users:(R)
+
+C:\ProgramData\HyperDriveX\identity.dpapi BUILTIN\Administrators:(F)
+                                          NT AUTHORITY\SYSTEM:(F)
+```
+
+`Test-Path "$env:ProgramData\HyperDriveX\vault\vault.key.dpapi"` returned false
+(no DPAPI-mode vault key exists yet on this VM), so the installer's
+`vault.key.dpapi` ACL branch was not exercised by this capture.
+
+The installer's post-start `icacls` step now re-applies explicit ACLs with
+`/inheritance:r` after the service creates the token/identity:
+`control.token` grants full control to `Administrators` and `SYSTEM` plus
+read-only to `Users`; `identity.dpapi` grants full control only to
+`Administrators` and `SYSTEM`. Both outputs show no inherited `(I)` entries,
+closing the 10.17 finding where fresh files inherited `Users:(I)(RX)` from the
+data directory. The service stayed `Running`/`Automatic` after the installer
+rerun; the next step is to confirm the LocalSystem DPAPI identity/fingerprint
+and `driver_bridge_active` again via `status` (or include it with the phone
+pairing/connect run) and exercise the `vault.key.dpapi` ACL branch once a
+DPAPI-mode vault is created.
+
+Still unverified after this section: ID/status output immediately after this
+installer rerun, the `vault.key.dpapi` ACL branch, steady-state driver-bridge
+IOCTL polling with an active phone/disk, phone pairing/connection and
+`CONFIGURE_DEVICE`, SCSI INQUIRY/READ CAPACITY/disk appearance in Disk
+Management, NTFS/I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall,
+benchmarks, production signing, and independent review. This remains
+disposable-VM test-only, non-production evidence.

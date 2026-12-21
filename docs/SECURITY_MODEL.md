@@ -59,10 +59,12 @@ service's loopback control API `status` returned bridge active with driver
 DPAPI identity/fingerprint persisted unchanged, no new identity was generated,
 and the bridge reopened the driver (`TEST_RESULTS.md` section 10.17). Effective
 ACLs showed fresh `control.token`/`identity.dpapi` inherited `Users:(I)(RX)`;
-the installer now re-applies explicit post-start ACLs (token `Users:R`,
-identity/vault key SYSTEM/Administrators only) pending VM re-verification.
-Steady-state phone-driven SCSI/IOCTL runtime, the driver device ACL, production
-attestation/HLK, and independent review remain unverified.
+after the installer's post-start ACL step was rerun on the VM, `icacls`
+confirmed `control.token` = Administrators/SYSTEM `(F)` + Users `(R)` and
+`identity.dpapi` = Administrators/SYSTEM `(F)` only, both without inherited
+ACEs (`vault.key.dpapi` absent, branch unverified; `TEST_RESULTS.md` section
+10.18). Steady-state phone-driven SCSI/IOCTL runtime, the driver device ACL,
+production attestation/HLK, and independent review remain unverified.
 
 Date: 2026-12-20
 
@@ -105,8 +107,8 @@ Date: 2026-12-20
 | Block data and journal at rest | Format v2 AES-256-GCM for data slots, journal payloads, and checkpoints; HMAC-SHA256-authenticated superblocks with a persisted monotonic nonce allocator; optional external rollback-anchor APIs (`RollbackAnchor`/reference `AnchorFile`) and whole-store `rekey_with_key`/`rekey_with_password` in the storage core. Windows vault uses format v2; the Android JNI boundary now exposes encrypted v2 create/open plus status getters, and the app creates/opens new stores as encrypted v2 with a Keystore-wrapped volume key while existing legacy plaintext-v1 stores still open unencrypted (Kotlin/Java uncompiled and device-untested here) | Whole-file rollback to an older coherent snapshot is not detectable without trusted external state; `AnchorFile` is a reference checksummed file, not a hardware root of trust; anchors/rekey are not wired into the vault, JNI, or Android app; rekey is a host-tested whole-file temp+rename rewrite; no Android v1→v2 migration or encrypted/plaintext fallback |
 | Android device identity bundle | AES-256-GCM wrapped by Android Keystore key in app-private preferences; `to_bundle()` returns `Zeroizing<Vec<u8>>` and `from_der` verifies the private key matches the certificate | Key is not a non-exportable Keystore TLS key; untested on device; Keystore not always hardware-backed |
 | Android volume key | Random 256-bit volume key wrapped by an Android Keystore AES-256-GCM key (`hyperdrive_volume_wrapping_key`; Base64 blob in `hyperdrive_secrets`/`wrapped_volume_key`, 62 bytes, version 1, 12-byte IV, 32-byte ciphertext + 16-byte tag, AAD `HDX-VOLUME-KEY-V1`); used for new format-v2 stores; cleared on erase; app passes it only to `nativeOpenServerEncrypted` and zeroes the Java array in `finally`, while JNI holds its copy in `Zeroizing<Vec<u8>>` | Kotlin/Java code uncompiled and device-untested here; Keystore may be software-backed on some devices; raw unwrapped key lives in app/native process memory while the store is open and raw `[u8; 32]` copies inside `storage-engine` are not yet explicitly zeroized; legacy plaintext-v1 stores have no wrapped key and are not migrated; no anchors/rekey UI |
-| Windows service identity | `identity.dpapi` protected with current-user DPAPI (no `CRYPTPROTECT_LOCAL_MACHINE`); identity bundle zeroized in memory and key-match validated on import | Under LocalSystem, DPAPI is machine/service-account bound; not portable between accounts. Later-pass note (2026-12-21): `HyperDriveXService` ran as LocalSystem on the disposable VM, generated DPAPI identity `9cbdca2a93a71cafa011079dd88db167`, and after a service restart unprotected it with the same identity/fingerprint without generating a new one (`TEST_RESULTS.md` section 10.17); observed `Users:(I)(RX)` inheritance on the blob was addressed by local installer post-start ACL tightening pending VM re-verification |
-| Windows control token | `control.token` (64 hex), compared in constant time; server rejects non-loopback binds inside `start_with_config`; caps concurrent connections (default 16) and rate-limits invalid tokens per peer/global (defaults 5 per 60 s and 32 global, up to 64 tracked peer buckets); client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. A valid token always bypasses the invalid-token limiter, loopback peers share `127.0.0.1` (so the per-peer budget is effectively host-wide), and there is no per-user authorization or protection for a leaked valid token. Later-pass note (2026-12-21): on the disposable VM fresh `control.token` inherited `Users:(I)(RX)` (not explicit `R`) because the service creates it after the installer's pre-start grant; the installer now re-applies `/inheritance:r` with explicit `Users:R` after startup, pending VM re-verification (`TEST_RESULTS.md` section 10.17) |
+| Windows service identity | `identity.dpapi` protected with current-user DPAPI (no `CRYPTPROTECT_LOCAL_MACHINE`); identity bundle zeroized in memory and key-match validated on import | Under LocalSystem, DPAPI is machine/service-account bound; not portable between accounts. Later-pass note (2026-12-21): `HyperDriveXService` ran as LocalSystem on the disposable VM, generated DPAPI identity `9cbdca2a93a71cafa011079dd88db167`, and after a service restart unprotected it with the same identity/fingerprint without generating a new one (`TEST_RESULTS.md` section 10.17); observed `Users:(I)(RX)` inheritance on the blob was fixed by installer post-start ACL tightening, verified on the VM (`identity.dpapi` = Administrators/SYSTEM `(F)` only, no inherited ACEs; section 10.18) |
+| Windows control token | `control.token` (64 hex), compared in constant time; server rejects non-loopback binds inside `start_with_config`; caps concurrent connections (default 16) and rate-limits invalid tokens per peer/global (defaults 5 per 60 s and 32 global, up to 64 tracked peer buckets); client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. A valid token always bypasses the invalid-token limiter, loopback peers share `127.0.0.1` (so the per-peer budget is effectively host-wide), and there is no per-user authorization or protection for a leaked valid token. Later-pass note (2026-12-21): on the disposable VM fresh `control.token` inherited `Users:(I)(RX)` (not explicit `R`) because the service creates it after the installer's pre-start grant; the installer now re-applies `/inheritance:r` with explicit `Users:R` after startup, verified on the VM (`control.token` = Administrators/SYSTEM `(F)` + Users `(R)`, no inherited ACEs; `TEST_RESULTS.md` sections 10.17-10.18) |
 | Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`); `KeyHierarchy`/`Vault` helpers are isolated in `hyperdrive_encryption::legacy`, use RFC 5869 HKDF-SHA256 epoch derivation, and implement `ZeroizeOnDrop` | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; helper epoch keys changed vs older SHA-256 builds and helpers are in-memory/legacy with no persisted derivation compatibility to preserve; vault does not expose rekey/anchor wiring |
 | Paired records (Android/Wnd) | Android: in app-private preferences; Windows: `paired_servers.json` (fingerprints, endpoints, names, timestamps) | No integrity binding or per-computer permissions |
 | Session state | Memory only; random IDs; expiration on Android session engine; Windows heartbeats enabled (2 s / 10 s) and lazy reconnect resumes the same suspended session with `SESSION_RESET` + bootstrap | Reconnect relies on pinned mutual TLS 1.3 (AUTH is not repeated on reset); in-flight operation errors are not retried silently; reset rejection is terminal; loopback-tested only, not field/device verified |
@@ -441,8 +443,12 @@ Implemented in `windows/encryption` and `android/storage-engine`
   note: `HyperDriveXService` generated a DPAPI-protected identity while running
   as LocalSystem on the disposable VM; a subsequent service restart unprotected
   the same identity/fingerprint without generating a new identity
-  (`TEST_RESULTS.md` section 10.17); `identity.dpapi` ACL tightening was added
-  locally and awaits VM re-verification.)
+  (`TEST_RESULTS.md` section 10.17); a subsequent VM rerun of the installer's
+  post-start ACL step confirmed `control.token` = Administrators/SYSTEM `(F)` +
+  Users `(R)` and `identity.dpapi` = Administrators/SYSTEM `(F)` only, both
+  without inherited ACEs (`vault.key.dpapi` absent, branch unverified;
+  `TEST_RESULTS.md` section 10.18; `HyperDriveXService` stayed
+  `Running`/`Automatic`).
 - The local vault is a separate encrypted store under `vault/`. Password mode
   requires the password on each unlock; DPAPI mode creates a random 32-byte key
   wrapped with current-user DPAPI in `vault.key.dpapi`. `VaultCreateParams`
@@ -457,8 +463,11 @@ Implemented in `windows/encryption` and `android/storage-engine`
   `control.token` and `identity.dpapi` inherited `Users:(I)(RX)`; the installer
   now re-applies explicit post-start ACLs (token `SYSTEM`/`Administrators` full
   control + `Users:R`; identity and `vault.key.dpapi` `SYSTEM`/`Administrators`
-  full control only), parser-checked locally and pending VM re-verification
-  (`TEST_RESULTS.md` section 10.17).
+  full control only), and a VM rerun confirmed `control.token` =
+  Administrators/SYSTEM `(F)` + Users `(R)` and `identity.dpapi` =
+  Administrators/SYSTEM `(F)` only, both without inherited ACEs
+  (`vault.key.dpapi` absent, branch unverified; `TEST_RESULTS.md` section
+  10.18).
   **Consequence:** the control API authenticates possession of a token that any
   local user can read. Any local user can issue control commands (including
   reading/writing an unlocked vault or using paired remote connections through

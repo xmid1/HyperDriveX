@@ -59,10 +59,15 @@ no new DPAPI identity line was logged, and the bridge reopened
 `ROOT\HYPERDRIVEVMD` (`TEST_RESULTS.md` section 10.17). Effective ACLs showed
 `control.token` and `identity.dpapi` inherited `Users:(I)(RX)` on first start;
 `install-service.ps1` now re-applies explicit post-start ACLs (Users `R` on
-token; SYSTEM/Administrators only on identity/vault key) pending VM
-re-verification. Steady-state driver polling with a phone, `CONFIGURE_DEVICE`,
-SCSI/disk appearance/I/O/flush/UNMAP, Driver Verifier, and uninstall/reinstall
-remain unverified.
+token; SYSTEM/Administrators only on identity/vault key). Fifth later-pass note
+(2026-12-21): after rerunning the installer on the VM, `HyperDriveXService`
+stayed `Running`/`Automatic` and `icacls` confirmed `control.token` =
+Administrators/SYSTEM `(F)` + Users `(R)` and `identity.dpapi` =
+Administrators/SYSTEM `(F)` only, both without inherited ACEs
+(`vault.key.dpapi` absent, branch unverified; `TEST_RESULTS.md` section 10.18).
+Steady-state driver polling with a phone, `CONFIGURE_DEVICE`, SCSI/disk
+appearance/I/O/flush/UNMAP, Driver Verifier, and uninstall/reinstall remain
+unverified.
 
 Date: 2026-12-20
 
@@ -252,7 +257,10 @@ Notes and cautions:
   same LocalSystem DPAPI identity/fingerprint while reopening the driver
   (`TEST_RESULTS.md` section 10.17). Observed ACLs showed fresh `control.token`
   and `identity.dpapi` inherited `Users:(I)(RX)`; `install-service.ps1` now
-  re-applies explicit post-start ACLs (pending VM re-verification). Steady-state
+  re-applies explicit post-start ACLs, which a VM rerun verified:
+  `control.token` = Administrators/SYSTEM `(F)` + Users `(R)` and
+  `identity.dpapi` = Administrators/SYSTEM `(F)` only, both without inherited
+  ACEs (`vault.key.dpapi` absent, branch unverified; section 10.18). Steady-state
   phone-driven SCSI/I/O, Driver Verifier, full `install.ps1`, and
   uninstall/reinstall remain unverified.
 - Uninstall the service and desktop:
@@ -497,7 +505,10 @@ capture, phone pair/connect and `CONFIGURE_DEVICE`, SCSI/disk appearance/I/O,
 Driver Verifier, uninstall/reinstall, and benchmarks. Fourth later-pass note
 (2026-12-21): control-API `status` and restart/DPAPI persistence are now
 VM-verified (`TEST_RESULTS.md` section 10.17), and ACLs were captured;
-installer post-start ACL tightening is local pending VM re-verification.
-Still unverified: phone pair/connect and `CONFIGURE_DEVICE`, steady-state
-bridge polling with an active disk, SCSI/disk appearance/I/O/flush/UNMAP,
-Driver Verifier, uninstall/reinstall, and benchmarks.
+installer post-start ACL tightening was then VM-verified: `control.token` =
+Administrators/SYSTEM `(F)` + Users `(R)` and `identity.dpapi` =
+Administrators/SYSTEM `(F)` only, no inherited ACEs (`vault.key.dpapi` absent,
+branch unverified; section 10.18). Still unverified: phone pair/connect and
+`CONFIGURE_DEVICE`, steady-state bridge polling with an active disk, SCSI/disk
+appearance/I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall, and
+benchmarks.

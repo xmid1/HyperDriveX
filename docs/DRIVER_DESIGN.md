@@ -564,3 +564,12 @@ ACLs showed service-created `control.token`/`identity.dpapi` inherited
 (pending VM re-verification). Steady-state `GET_PENDING_REQUEST`/
 `QUERY_DEVICE_STATE` polling, `CONFIGURE_DEVICE`, SCSI/disk appearance,
 I/O/flush/UNMAP, Driver Verifier, HLK, and reinstall remain unperformed.
+
+Sixth later-pass note (2026-12-21): after rerunning the installer on the VM,
+`HyperDriveXService` stayed `Running`/`Automatic` and `icacls` confirmed
+explicit post-start ACLs: `control.token` = Administrators/SYSTEM `(F)` +
+Users `(R)`; `identity.dpapi` = Administrators/SYSTEM `(F)` only, both without
+inherited ACEs (`vault.key.dpapi` absent, so its branch is unverified;
+`TEST_RESULTS.md` section 10.18). Steady-state `GET_PENDING_REQUEST`/
+`QUERY_DEVICE_STATE` polling, `CONFIGURE_DEVICE`, SCSI/disk appearance,
+I/O/flush/UNMAP, Driver Verifier, HLK, and reinstall remain unperformed.
