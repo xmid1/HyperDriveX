@@ -1347,3 +1347,39 @@ Secure Boot. Neither the restore point details nor the resulting in-guest
 Secure Boot state have been captured yet. The next evidence is
 `Confirm-SecureBootUEFI` returning `False` and `bcdedit` still showing no
 `testsigning` entry before test signing is enabled.
+
+### 10.9 Test signing enabled; certificate trust import blocked (2026-12-21)
+
+The Azure portal screenshot now shows `Security type: Trusted launch`,
+`Enable secure boot: Disabled`, `Enable vTPM: Enabled`, and
+`Integrity monitoring: Disabled`. Inside the VM, `bcdedit /enum "{current}"`
+showed `testsigning Yes`, and `Confirm-SecureBootUEFI` returned `False`.
+
+The operator then ran:
+
+```powershell
+.\driver\sign-driver-test.ps1 -CatPath .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.cat
+```
+
+The script found `signtool.exe` at
+`C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe`,
+confirmed test signing was enabled, created a disposable code-signing
+certificate with thumbprint
+`0AEC2127BB27A98D83E0C6E5331FCD755CDBB712`, exported its public certificate,
+and then failed while importing that certificate into the machine Root store:
+
+```text
+Import-Certificate : Access is denied. (Exception from HRESULT: 0x80070005 (E_ACCESSDENIED))
+At C:\HyperDriveX\driver\sign-driver-test.ps1:146 char:1
++ Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\Local ...
+```
+
+The certificate exists in `Cert:\LocalMachine\My` but is not confirmed in
+`Cert:\LocalMachine\Root` or `Cert:\LocalMachine\TrustedPublisher`. The catalog
+has not been signed, `signtool verify` has not run, and no driver installation
+or Driver Verifier step has been attempted. Next: confirm the session is
+elevated/high-integrity, inspect the machine Root store policy/ACL, and retry
+the trust import with `certutil -addstore -f` in an elevated shell. If the
+policy blocks machine-root writes, this VM cannot complete test signing
+without changing that policy or using a test VM where administrators can write
+the LocalMachine Root store.
