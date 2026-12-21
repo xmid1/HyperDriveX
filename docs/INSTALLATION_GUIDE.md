@@ -262,7 +262,7 @@ shutdown /r /t 0
 # After reboot, elevated PowerShell in the repo root:
 .\driver\build-driver.ps1             # MSBuild + Inf2Cat -> artifacts\driver\Release\x64\HyperDriveVmd
 .\driver\sign-driver-test.ps1         # creates test cert in LocalMachine store, signs .cat, verifies /pa /v
-.\driver\install-driver.ps1           # pnputil /add-driver /install + UpdateDriverForPlugAndPlayDevicesW
+.\driver\install-driver.ps1           # pnputil /add-driver /install + create ROOT\HYPERDRIVEVMD node + UpdateDriverForPlugAndPlayDevicesW
 ```
 
 `build-driver.ps1` takes `-Configuration` (default `Release`) and `-Platform`
@@ -274,8 +274,14 @@ LocalMachine Root + TrustedPublisher, exports the public cert to
 `%ProgramData%\HyperDriveX-test-signing\HyperDriveXTestRoot.cer`, signs the
 catalog with the newest SDK x64 `signtool.exe`, and verifies with `/pa /v`. It
 does not enable test signing or reboot. `install-driver.ps1` accepts
-`-InfPath`. `uninstall-driver.ps1` removes devices (`pnputil /remove-device`,
-fallback `Remove-PnpDevice`) and the staged driver package.
+`-InfPath`; it stages the package with `pnputil` and calls
+`UpdateDriverForPlugAndPlayDevicesW` after creating the root-enumerated
+`ROOT\HYPERDRIVEVMD` devnode with `SetupDiCreateDeviceInfo` +
+`DIF_REGISTERDEVICE` when no matching device exists (the 2026-12-21 VM attempt
+staged `oem12.inf` but failed with `0xE000020B` because the old script did not
+create the node; fixed, VM rerun pending). `uninstall-driver.ps1` removes
+devices (`pnputil /remove-device`, fallback `Remove-PnpDevice`) and the staged
+driver package.
 
 Production distribution requires a Microsoft-signed package (attestation or
 HLK); none exists. On 2026-12-20 a disposable Windows 11 VM completed a clean

@@ -411,11 +411,13 @@ tests exercise its telemetry path. It has never exchanged an IOCTL with a real
   sections 10.9 and 10.10). Installation and runtime verification remain
   pending; this is not Microsoft production signing.
 - Install: `driver\install-driver.ps1` — `pnputil /add-driver <inf> /install`
-  plus `newdev.dll!UpdateDriverForPlugAndPlayDevicesW` with
-  `INSTALLFLAG_FORCE|INSTALLFLAG_NONINTERACTIVE` (`0x5`) so the root-enumerated
-  device is created/bound. Uninstall: `pnputil /remove-device` (fallback
-  `Remove-PnpDevice`) and staged-package removal via `pnputil /enum-drivers` +
-  `Win32_PnPSignedDriver`.
+  plus creating a root-enumerated `ROOT\HYPERDRIVEVMD` devnode
+  (`SetupDiCreateDeviceInfo` + `DIF_REGISTERDEVICE`, invoked when the binding
+  API reports `0xE000020B` / `ERROR_NO_SUCH_DEVINST`) and
+  `newdev.dll!UpdateDriverForPlugAndPlayDevicesW` with
+  `INSTALLFLAG_FORCE|INSTALLFLAG_NONINTERACTIVE` (`0x5`) to bind the package.
+  Uninstall: `pnputil /remove-device` (fallback `Remove-PnpDevice`) and
+  staged-package removal via `pnputil /enum-drivers` + `Win32_PnPSignedDriver`.
 - Test signing: `driver\sign-driver-test.ps1` is for a **disposable VM only**.
   It creates a `CN=HyperDrive X Test Driver (DISPOSABLE VM)` code-signing
   certificate in `Cert:\LocalMachine\My`, exports the public `.cer` to
@@ -494,3 +496,12 @@ disposable Azure-hosted test VM (certificate thumbprint
 succeeded; `TEST_RESULTS.md` section 10.10). This remains disposable-VM test
 signing only; install, root-device, SCSI/IOCTL, runtime, Driver Verifier, and
 HLK items are still not performed.
+
+Another later-pass note (2026-12-21): the first test-signed install attempt
+staged `HyperDriveVmd.inf` as `oem12.inf`, then failed with `0xE000020B`
+(`ERROR_NO_SUCH_DEVINST`) because the installer had not created the
+root-enumerated devnode before calling `UpdateDriverForPlugAndPlayDevicesW`.
+The installer was fixed to create the devnode and retry binding, but the fix
+has not yet been exercised on the VM (`TEST_RESULTS.md` section 10.11). Install,
+root-device, SCSI/IOCTL, runtime, Driver Verifier, and HLK items remain
+unperformed.

@@ -275,6 +275,15 @@ exists.
   This is **test-only, non-production signing** for a disposable VM; driver
   installation, Driver Verifier, and runtime behavior remain unverified
   (`TEST_RESULTS.md` sections 10.9 and 10.10).
+- **Install attempt and installer fix (2026-12-21 later pass):** the elevated
+  VM run staged `HyperDriveVmd.inf` as `oem12.inf` successfully, but
+  `UpdateDriverForPlugAndPlayDevicesW` failed for `ROOT\HYPERDRIVEVMD` with
+  `-536870389` (`0xE000020B`, `ERROR_NO_SUCH_DEVINST` from `setupapi.h`).
+  The old installer did not create the root-enumerated devnode before binding.
+  `install-driver.ps1` was updated to create it with
+  `SetupDiCreateDeviceInfo` + `DIF_REGISTERDEVICE` when the update API reports
+  no such device, then retry. Local parse and C# compilation succeeded; rerun
+  on the disposable VM is still pending (`TEST_RESULTS.md` section 10.11).
 - **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage
@@ -289,8 +298,13 @@ exists.
 - No Microsoft-signed driver package exists. Test signing is restricted to a
   disposable VM; users must never disable Secure Boot or driver signature
   enforcement on a primary machine.
-- `driver/build-driver.ps1`, `install-driver.ps1`, `sign-driver-test.ps1`, and
-  `uninstall-driver.ps1` have never run elevated with a WDK installed.
+- As of the earlier audit, `driver/build-driver.ps1`, `install-driver.ps1`,
+  `sign-driver-test.ps1`, and `uninstall-driver.ps1` had never run elevated
+  with a WDK installed. Later-pass update (2026-12-21): on the disposable VM,
+  build, test signing, and `pnputil` staging have now run elevated; binding
+  failed with `0xE000020B` because the root-enumerated devnode was not created,
+  and the installer fix awaits VM rerun. Runtime verification and uninstall
+  remain unverified (`TEST_RESULTS.md` section 10.11).
 
 ## 5. Android
 

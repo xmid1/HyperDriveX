@@ -647,6 +647,18 @@ Unverified (must not be claimed as verified on this host):
   a test-only self-signed catalog, not Microsoft production signing. Driver
   installation, Driver Verifier, and runtime tests remain unverified
   (`TEST_RESULTS.md` sections 10.9 and 10.10).
+- **Test-signed install attempt (2026-12-21 later pass):** `install-driver.ps1`
+  staged the signed package as `oem12.inf` (`pnputil /add-driver` succeeded),
+  then failed in `UpdateDriverForPlugAndPlayDevicesW` for
+  `ROOT\HYPERDRIVEVMD` with Win32 error `-536870389` (`0xE000020B`). That code
+  is Windows SDK `setupapi.h` `ERROR_NO_SUCH_DEVINST`: no existing device
+  matched the hardware ID, because the old installer never created the
+  root-enumerated devnode before calling the update API. The installer was
+  fixed to create the node with `SetupDiCreateDeviceInfo` +
+  `DIF_REGISTERDEVICE` and retry binding; local parse/C# compile passed, but
+  the fixed installer has not yet been rerun on the VM. Driver installation,
+  Driver Verifier, and runtime tests remain unverified (`TEST_RESULTS.md`
+  sections 10.10 and 10.11).
 
 ## 5. Remaining high-priority work
 

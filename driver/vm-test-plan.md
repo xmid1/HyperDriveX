@@ -135,9 +135,12 @@ Dev Center; that path is not covered here.
    driver\install-driver.ps1 -InfPath artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.inf
    ```
 
-   Expected: `pnputil /add-driver ... /install` stages the package,
-   `UpdateDriverForPlugAndPlayDevicesW` creates/binds
-   `ROOT\HYPERDRIVEVMD\0000`, and `Get-PnpDevice` reports `Status = OK`.
+   Expected: `pnputil /add-driver ... /install` stages the package. If no
+   existing device matches `ROOT\HYPERDRIVEVMD`, `UpdateDriverForPlugAndPlayDevicesW`
+   returns `0xE000020B` (`ERROR_NO_SUCH_DEVINST`) and the script creates the
+   root-enumerated device node with `SetupDiCreateDeviceInfo` +
+   `DIF_REGISTERDEVICE`, then retries binding. On success,
+   `Get-PnpDevice` reports `Status = OK` for `ROOT\HYPERDRIVEVMD\0000`.
 
 2. Install and start the service (from an elevated PowerShell):
 

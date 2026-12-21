@@ -9,8 +9,9 @@
       1. validates the package folder (HyperDriveVmd.inf/.sys/.cat),
       2. warns when test signing is not enabled,
       3. stages the package with pnputil,
-      4. creates/binds the ROOT\HYPERDRIVEVMD device with
-         UpdateDriverForPlugAndPlayDevicesW (same mechanism as devcon install),
+      4. ensures the root-enumerated ROOT\HYPERDRIVEVMD device node exists
+         (SetupDiCreateDeviceInfo + DIF_REGISTERDEVICE, like devcon install),
+         then binds the package with UpdateDriverForPlugAndPlayDevicesW,
       5. verifies the PnP device status.
 
     The unsigned artifacts produced by build-driver.ps1 cannot load on a normal
@@ -130,8 +131,22 @@ Write-Step "Creating/binding the root-enumerated adapter ($hardwareId)"
 $nativeSource = @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
-public static class HyperDriveNative {
+public static class HyperDriveDeviceApi {
+    private const uint DICD_GENERATE_ID = 0x00000001;
+    private const uint DIF_REGISTERDEVICE = 0x00000019;
+    private const uint SPDRP_HARDWAREID = 0x00000001;
+    private static readonly IntPtr InvalidHandleValue = new IntPtr(-1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SP_DEVINFO_DATA {
+        public uint cbSize;
+        public Guid ClassGuid;
+        public uint DevInst;
+        public IntPtr Reserved;
+    }
+
     [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "UpdateDriverForPlugAndPlayDevicesW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool UpdateDriverForPlugAndPlayDevices(
@@ -140,29 +155,149 @@ public static class HyperDriveNative {
         string FullInfPath,
         uint InstallFlags,
         [MarshalAs(UnmanagedType.Bool)] out bool bRebootRequired);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiGetINFClassW(
+        string InfName,
+        out Guid ClassGuid,
+        StringBuilder ClassName,
+        uint ClassNameSize,
+        out uint RequiredSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern IntPtr SetupDiCreateDeviceInfoList(
+        ref Guid ClassGuid,
+        IntPtr hwndParent);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiCreateDeviceInfoW(
+        IntPtr DeviceInfoSet,
+        string DeviceName,
+        ref Guid ClassGuid,
+        string DeviceDescription,
+        IntPtr hwndParent,
+        uint CreationFlags,
+        ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiSetDeviceRegistryPropertyW(
+        IntPtr DeviceInfoSet,
+        ref SP_DEVINFO_DATA DeviceInfoData,
+        uint Property,
+        byte[] PropertyBuffer,
+        uint PropertyBufferSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiCallClassInstaller(
+        uint InstallFunction,
+        IntPtr DeviceInfoSet,
+        ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+    public static bool CreateRootEnumeratedDevice(string infPath, string hardwareId, out int errorCode) {
+        errorCode = 0;
+        Guid classGuid;
+        StringBuilder className = new StringBuilder(256);
+        uint requiredSize;
+        if (!SetupDiGetINFClassW(infPath, out classGuid, className, (uint)className.Capacity, out requiredSize)) {
+            errorCode = Marshal.GetLastWin32Error();
+            return false;
+        }
+        IntPtr devInfoSet = SetupDiCreateDeviceInfoList(ref classGuid, IntPtr.Zero);
+        if (devInfoSet == InvalidHandleValue) {
+            errorCode = Marshal.GetLastWin32Error();
+            return false;
+        }
+        try {
+            SP_DEVINFO_DATA devInfoData = new SP_DEVINFO_DATA();
+            devInfoData.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
+            if (!SetupDiCreateDeviceInfoW(devInfoSet, className.ToString(), ref classGuid, null, IntPtr.Zero, DICD_GENERATE_ID, ref devInfoData)) {
+                errorCode = Marshal.GetLastWin32Error();
+                return false;
+            }
+            byte[] hwidBuffer = Encoding.Unicode.GetBytes(hardwareId + "\0\0");
+            if (!SetupDiSetDeviceRegistryPropertyW(devInfoSet, ref devInfoData, SPDRP_HARDWAREID, hwidBuffer, (uint)hwidBuffer.Length)) {
+                errorCode = Marshal.GetLastWin32Error();
+                return false;
+            }
+            if (!SetupDiCallClassInstaller(DIF_REGISTERDEVICE, devInfoSet, ref devInfoData)) {
+                errorCode = Marshal.GetLastWin32Error();
+                return false;
+            }
+            return true;
+        } finally {
+            SetupDiDestroyDeviceInfoList(devInfoSet);
+        }
+    }
 }
 '@
-if (-not ("HyperDriveNative" -as [type])) {
+if (-not ("HyperDriveDeviceApi" -as [type])) {
     Add-Type -TypeDefinition $nativeSource -Language CSharp
 }
+
+function Format-ErrorCode([int]$Code) {
+    return ('0x{0:X8}' -f ([uint32]([int64]$Code -band 0xFFFFFFFFL)))
+}
+
+function Invoke-DriverBinding {
+    $reboot = $false
+    $ok = [HyperDriveDeviceApi]::UpdateDriverForPlugAndPlayDevices(
+        [IntPtr]::Zero,
+        $hardwareId,
+        $resolvedInf,
+        [uint32]$installFlags,
+        [ref]$reboot)
+    $code = 0
+    if (-not $ok) {
+        $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    }
+    return [pscustomobject]@{
+        Ok            = $ok
+        ErrorCode     = $code
+        RebootRequired = $reboot
+    }
+}
+
 $installFlags = 0x00000001 -bor 0x00000004  # INSTALLFLAG_FORCE | INSTALLFLAG_NONINTERACTIVE
-$rebootRequired = $false
-$ok = [HyperDriveNative]::UpdateDriverForPlugAndPlayDevices(
-    [IntPtr]::Zero,
-    $hardwareId,
-    $resolvedInf,
-    [uint32]$installFlags,
-    [ref]$rebootRequired)
-if (-not $ok) {
-    $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+$errorNoSuchDevInst = [int]-536870389  # 0xE000020B = ERROR_NO_SUCH_DEVINST
+$binding = Invoke-DriverBinding
+if (-not $binding.Ok -and $binding.ErrorCode -eq $errorNoSuchDevInst) {
+    Write-Host "No existing device matches $hardwareId (0xE000020B); creating a root-enumerated device node."
+    $createError = 0
+    $created = [HyperDriveDeviceApi]::CreateRootEnumeratedDevice($resolvedInf, $hardwareId, [ref]$createError)
+    if (-not $created) {
+        $createHex = Format-ErrorCode $createError
+        Stop-Install @"
+Could not create a root-enumerated device node for $hardwareId.
+SetupAPI error ${createError} (${createHex}).
+Review C:\Windows\INF\setupapi.dev.log and driver\vm-test-plan.md.
+"@
+    }
+    Write-Host "Root-enumerated device node created; binding the driver package."
+    $binding = Invoke-DriverBinding
+}
+if (-not $binding.Ok) {
+    $code = $binding.ErrorCode
+    $hexCode = Format-ErrorCode $code
     $message = $code
-    try {
-        $message = (New-Object ComponentModel.Win32Exception($code)).Message
-    } catch {
+    if ($code -eq $errorNoSuchDevInst) {
+        $message = "ERROR_NO_SUCH_DEVINST: no device matches hardware ID $hardwareId (0xE000020B)."
+    } else {
+        try {
+            $message = (New-Object ComponentModel.Win32Exception($code)).Message
+        } catch {
+        }
     }
     Stop-Install @"
 UpdateDriverForPlugAndPlayDevicesW failed for $hardwareId.
-Win32 error ${code}: $message
+Error ${code} (${hexCode}): $message
 Common causes:
   * the catalog/sys is unsigned or test-signed while test signing is off,
   * the test certificate is not in Trusted Root / Trusted Publishers,
@@ -170,7 +305,7 @@ Common causes:
 Review C:\Windows\INF\setupapi.dev.log and driver\vm-test-plan.md.
 "@
 }
-if ($rebootRequired) {
+if ($binding.RebootRequired) {
     Write-Warning "Windows reported that a reboot is required to finish the driver installation."
 }
 

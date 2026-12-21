@@ -1449,3 +1449,62 @@ The pasted transcript after signing contains no `install-driver.ps1`
 invocation, and both `Get-PnpDevice` and `pnputil /enum-drivers` returned no
 `HyperDriveVmd` entry, so installation has not yet been demonstrated. Next:
 run the install script and capture its output and device status.
+
+### 10.11 Test-signed install attempt: package staged, binding failed with 0xE000020B (2026-12-21)
+
+After pulling `bc5091a`, the operator ran the installer from an elevated
+PowerShell on the disposable VM:
+
+```powershell
+.\driver\install-driver.ps1 -InfPath .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.inf
+```
+
+The script found the signed package, reported `Test signing is enabled
+(disposable test VM only).`, and `pnputil /add-driver ... /install` staged it
+successfully:
+
+```text
+Adding driver package:  HyperDriveVmd.inf
+Driver package added successfully.
+Published Name:         oem12.inf
+Total driver packages:  1
+Added driver packages:  1
+```
+
+The script then failed while calling `UpdateDriverForPlugAndPlayDevicesW`:
+
+```text
+DRIVER INSTALL FAILED:
+UpdateDriverForPlugAndPlayDevicesW failed for ROOT\HYPERDRIVEVMD.
+Win32 error -536870389: Unknown error (0xe000020b)
+```
+
+No `Get-PnpDevice` verification output or `Get-PnpDevice` device entry was
+captured in this run because the script stopped at the failed binding call.
+The error code itself identifies the root cause: Windows SDK
+`um\setupapi.h` defines
+`ERROR_NO_SUCH_DEVINST (APPLICATION_ERROR_MASK|ERROR_SEVERITY_ERROR|0x20B)`,
+which is `0xE000020B` (`-536870389`). `UpdateDriverForPlugAndPlayDevicesW`
+only updates an existing device matching the hardware ID; it returns this
+error when no device matches `ROOT\HYPERDRIVEVMD` and does not create a
+root-enumerated devnode. Microsoft's `devcon install` creates the root node
+first with `SetupDiCreateDeviceInfoList`, `SetupDiCreateDeviceInfo`,
+`SPDRP_HARDWAREID`, and `SetupDiCallClassInstaller(DIF_REGISTERDEVICE)`,
+then calls `UpdateDriverForPlugAndPlayDevicesW`. The prior
+`install-driver.ps1` skipped node creation, so the failed call was not a
+signature/trust error; staging had already succeeded. The VM
+`setupapi.dev.log` has not yet been captured for this pass.
+
+Installer fix in this pass: `driver\install-driver.ps1` now uses a
+self-contained `HyperDriveDeviceApi` C# helper that calls
+`UpdateDriverForPlugAndPlayDevicesW`; when it returns `0xE000020B`
+(`ERROR_NO_SUCH_DEVINST`), the script creates the root-enumerated device
+node with `SetupDiCreateDeviceInfoList` / `SetupDiCreateDeviceInfoW` /
+`SPDRP_HARDWAREID` / `SetupDiCallClassInstaller(DIF_REGISTERDEVICE)`, then
+retries `UpdateDriverForPlugAndPlayDevicesW`. Errors are formatted in hex and
+the `ERROR_NO_SUCH_DEVINST` hint is decoded explicitly. Local checks parsed
+the script and compiled the C# helper with no errors; the fixed installer has
+**not yet been rerun on the VM**. Next: pull this commit, rerun
+`driver\install-driver.ps1 -InfPath ...`, and capture the full output plus
+`Get-PnpDevice` / `pnputil /enum-devices` and the final device status. If it
+still fails, capture `C:\Windows\INF\setupapi.dev.log` tail.
