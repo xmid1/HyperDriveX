@@ -69,6 +69,18 @@ a Windows computer as the virtual disk host.
 > [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md),
 > [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md), and
 > [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
+>
+> **Later-pass status (2026-12-21):** on a disposable Azure-hosted Windows 11
+> test VM with test-only driver signing, the WDK-built `HyperDriveVmd` was
+> test-signed, installed, and started as `ROOT\HYPERDRIVEVMD\0000`; after
+> `b9d8b84`, `installer\install-service.ps1 -DriverBridge` started
+> `HyperDriveXService` as LocalSystem, and `service.log` shows the bridge
+> opening the real driver with `GET_VERSION` (ABI v1, driver 0.3.0, max 256
+> blocks, 64 in flight, capabilities `0xF`). This is non-production test-only
+> evidence; control-API status/bridge counters, restart/DPAPI persistence,
+> SCSI/disk appearance, I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall,
+> and benchmarks remain unverified (`docs/TEST_RESULTS.md` sections
+> 10.14-10.16).
 
 ## What exists
 

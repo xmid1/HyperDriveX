@@ -14,6 +14,17 @@ VM re-verification (`TEST_RESULTS.md` section 10.15). The VM test matrix in
 this plan (service bridge, SCSI/IOCTL, I/O, Driver Verifier,
 uninstall/reinstall, etc.) has **not** been executed yet.
 
+Next later-pass status (2026-12-21): after pulling `b9d8b84` and rebuilding on
+the VM, `installer\install-service.ps1 -DriverBridge` started
+`HyperDriveXService` as LocalSystem (`Running`/`Automatic`); `service.log`
+records runtime init, control API `127.0.0.1:47610`, bridge loop start, and
+`opened driver ROOT\HYPERDRIVEVMD (ABI v1, driver 0.3.0, max 256 blocks, 64 in
+flight, capabilities 0xF)`. Steady-state `GET_PENDING_REQUEST`/
+`QUERY_DEVICE_STATE` polling, control-API status/bridge counters,
+restart/DPAPI persistence, `CONFIGURE_DEVICE`, SCSI/disk appearance,
+I/O/flush/UNMAP, Driver Verifier, and uninstall/reinstall remain unexecuted
+(`TEST_RESULTS.md` section 10.16; disposable-VM test-only signing).
+
 The Storport virtual miniport source, INF, build project, and install/uninstall
 scripts exist in this repository, but the package has **not** been compiled
 against real WDK headers, linked with `storport.lib`, cataloged by Inf2Cat,
@@ -182,13 +193,24 @@ Dev Center; that path is not covered here.
    rejected the SCM-supplied service-name `argv[0]`. The parser fix is local
    pending VM re-verification; see `TEST_RESULTS.md` section 10.15.
 
+   VM status (2026-12-21 later pass): after pulling `b9d8b84` and rebuilding,
+   the same command succeeded end-to-end on the VM: `HyperDriveXService` is
+   `Running`/`Automatic` as LocalSystem and the installer printed
+   `HyperDriveXService is running.` (`TEST_RESULTS.md` section 10.16).
+
 3. Verify the driver was opened by the service. In
    `%ProgramData%\HyperDriveX\service.log` expect:
 
    ```text
    driver bridge loop starting
-   opened driver ROOT\HYPERDRIVEVMD (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight)
+   opened driver ROOT\HYPERDRIVEVMD (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight, capabilities 0xF)
    ```
+
+   VM status (2026-12-21 later pass): `service.log` confirms both lines on the
+   disposable VM (`TEST_RESULTS.md` section 10.16). The steady-state
+   `GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE` loop, control-API
+   `driver_bridge` counters, and restart/DPAPI persistence have not yet been
+   captured.
 
    Before a phone is connected/configured, `GET_PENDING_REQUEST` is idle and no
    disk capacity is exposed. `TEST UNIT READY` fails with NOT READY / no medium

@@ -75,7 +75,18 @@ exists.
   because `Options::parse` rejected the SCM-supplied service-name `argv[0]`.
   The parser fix and `service-error.log`/Event Log diagnostics are local and
   pending VM re-verification; LocalSystem DPAPI custody and service start/ACL
-  behavior remain unverified. `TEST_RESULTS.md` section 10.15.)
+  behavior remain unverified. `TEST_RESULTS.md` section 10.15.) Later-pass
+  update (2026-12-21): after `b9d8b84`, `installer\install-service.ps1
+  -DriverBridge` left `HyperDriveXService` `Running`/`Automatic` as LocalSystem
+  on the disposable VM; `service.log` records runtime init, a new DPAPI
+  identity `9cbdca2a93a71cafa011079dd88db167`, control API
+  `127.0.0.1:47610`, bridge loop start, and `opened driver
+  ROOT\HYPERDRIVEVMD` (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight,
+  capabilities `0xF`). Still unverified: control-API status/bridge counters,
+  live pending/state polls, DPAPI unprotect/identity persistence across service
+  restart, effective service/data-directory ACLs, SCSI/disk operations, Driver
+  Verifier, and uninstall/reinstall (`TEST_RESULTS.md` section 10.16;
+  disposable-VM test-only signing).
 - Not yet hardened or complete in the service/runtime (from the audit):
   - Heartbeats are enabled in the live client (`Timeouts::default()`: 2 s
     interval / 10 s timeout) and the service loop calls `maintain_connection()`
@@ -106,7 +117,12 @@ exists.
     `driver_bridge_active` and completes salvageable truncated packets
     (first 16 bytes present with a nonzero request ID) with `INVALID_REQUEST`;
     packets shorter than 16 bytes or with request ID 0 are logged and dropped
-    because no driver queue slot can be resolved.
+    because no driver queue slot can be resolved. (2026-12-21 later pass: on
+    the disposable VM the service opened `ROOT\HYPERDRIVEVMD` and completed
+    `GET_VERSION` (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight,
+    capabilities `0xF`); steady-state `GET_PENDING_REQUEST`/
+    `QUERY_DEVICE_STATE`, `CONFIGURE_DEVICE`, completion, and SCSI runtime
+    remain unverified; `TEST_RESULTS.md` section 10.16.)
   - Vault creation with `password: None` and `use_dpapi: false` needs validation
     review (falls back to DPAPI mode instead of returning a parameter error);
     the desktop UI always selects a mode explicitly.
@@ -324,7 +340,10 @@ exists.
   bullet above, but SCSI/IOCTL behavior is untested):** SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage
-  required by Windows 10/11 is unconfirmed.
+  required by Windows 10/11 is unconfirmed. Later-pass update (2026-12-21): the
+  service has now opened the installed adapter and completed `GET_VERSION`
+  over the real bridge IOCTL (`TEST_RESULTS.md` section 10.16); the remaining
+  SCSI/IOCTL runtime items are still unverified.
 - Design limits of the driver: 64-slot FIFO queue (no shared-memory ring, tagged
   queuing, or per-CPU queues), 4096-byte logical sectors only (no 512-byte
   mode), no power-policy queue handling beyond completing flush/power SRBs, and a
@@ -345,6 +364,11 @@ exists.
   (2026-12-21): the test-signed package did install and start as
   `ROOT\HYPERDRIVEVMD\0000` (`TEST_RESULTS.md` section 10.14); SCSI/IOCTL
   runtime, Driver Verifier, and uninstall/reinstall remain unverified.
+  Another later-pass update (2026-12-21): `installer\install-service.ps1
+  -DriverBridge` started `HyperDriveXService` as LocalSystem and its bridge
+  opened the driver/`GET_VERSION` (`TEST_RESULTS.md` section 10.16); full
+  elevated `install.ps1`, runtime SCSI/I/O, Driver Verifier, and uninstall/
+  reinstall remain unverified.
 
 ## 5. Android
 

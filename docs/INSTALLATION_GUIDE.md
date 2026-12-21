@@ -38,6 +38,17 @@ parser rejected the SCM-supplied service-name `argv[0]`. The parser fix and
 new `service-error.log`/Event Log diagnostics are recorded in `TEST_RESULTS.md`
 section 10.15 and await VM re-verification.
 
+Third later-pass note (2026-12-21): after pulling `b9d8b84` and rebuilding on
+the disposable VM, `installer\install-service.ps1 -DriverBridge` succeeded
+end-to-end: `HyperDriveXService` is `Running`/`Automatic` as LocalSystem, and
+`service.log` records runtime init, a new DPAPI identity, control API
+`127.0.0.1:47610`, `driver bridge loop starting`, and `opened driver
+ROOT\HYPERDRIVEVMD` (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight,
+capabilities `0xF`; `TEST_RESULTS.md` section 10.16). This is still
+disposable-VM test-only driver signing; control-API status/bridge counters,
+restart/DPAPI persistence, SCSI/disk I/O, Driver Verifier, and uninstall/
+reinstall remain unverified.
+
 Date: 2026-12-20
 
 ## 1. What exists
@@ -209,7 +220,13 @@ Notes and cautions:
   `HyperDriveXService` as LocalSystem, but first start failed on the SCM
   `argv[0]` parser bug fixed locally and pending VM re-verification. Full
   `install.ps1` elevated end-to-end is still unverified; `TEST_RESULTS.md`
-  sections 10.14-10.15.)
+  sections 10.14-10.15.) Later-pass update (2026-12-21): after `b9d8b84`,
+  `installer\install-service.ps1 -DriverBridge` started
+  `HyperDriveXService` as LocalSystem on the VM (`Running`/`Automatic`) and
+  `service.log` shows the bridge opening `ROOT\HYPERDRIVEVMD`/`GET_VERSION`
+  (`TEST_RESULTS.md` section 10.16). Full `install.ps1`, control-API status,
+  restart/DPAPI persistence, SCSI/I/O, Driver Verifier, and uninstall/reinstall
+  remain unverified.
 - Uninstall the service and desktop:
 
   ```powershell
@@ -442,4 +459,11 @@ test-signed driver install/start succeeded on the disposable VM
 (`TEST_RESULTS.md` section 10.14), and `install-service.ps1 -DriverBridge`
 registered `HyperDriveXService` as LocalSystem, but service start failed on
 the SCM `argv[0]` parser bug fixed locally; re-verification and runtime tests
-remain pending (section 10.15).
+remain pending (section 10.15). Third later-pass note (2026-12-21): after
+`b9d8b84`, `install-service.ps1 -DriverBridge` started `HyperDriveXService` as
+LocalSystem and `service.log` shows the bridge opening `ROOT\HYPERDRIVEVMD`
+with `GET_VERSION` ABI v1/driver 0.3.0/max 256 blocks/64 in flight/capabilities
+`0xF` (`TEST_RESULTS.md` section 10.16). Still unverified: control-API status,
+live pending/state IOCTL polls, restart/DPAPI persistence, effective ACL
+capture, phone pair/connect and `CONFIGURE_DEVICE`, SCSI/disk appearance/I/O,
+Driver Verifier, uninstall/reinstall, and benchmarks.

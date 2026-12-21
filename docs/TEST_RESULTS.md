@@ -50,6 +50,18 @@ fix and new failure diagnostics are recorded in section 10.15 but have not yet
 been rerun on the VM. Service start/bridge/runtime, DPAPI under LocalSystem,
 Driver Verifier, and uninstall/reinstall remain unverified.
 
+Third later-pass note (2026-12-21): after pulling `b9d8b84` and rebuilding on
+the disposable VM, `installer\install-service.ps1 -DriverBridge` started
+`HyperDriveXService` as LocalSystem (`Status: Running`, `StartType:
+Automatic`); `service.log` records runtime init, a new DPAPI-protected
+LocalSystem identity, control API `127.0.0.1:47610`, `driver bridge loop
+starting`, and `opened driver ROOT\HYPERDRIVEVMD` (ABI v1, driver 0.3.0, max
+256 blocks, 64 in flight, capabilities `0xF`; section 10.16). Control-API
+status/diagnostics, live pending/state polls, DPAPI identity persistence
+across restart, SCSI/disk appearance, I/O/flush/unmap, Driver Verifier, and
+uninstall/reinstall remain unverified; this is disposable-VM test-only
+signing.
+
 This file separates what was actually executed here, what a user reported
 from an external field run (with the supplied log/diagnostics), historical
 results from other environments, and what remains unverified. Local tests
@@ -1821,3 +1833,80 @@ stays running and `service.log` logs `driver bridge loop starting` and `opened
 driver ROOT\HYPERDRIVEVMD ...`; LocalSystem DPAPI custody, service ACLs,
 driver IOCTL/SCSI runtime, Driver Verifier, uninstall/reinstall, and
 benchmarks.
+
+### 10.16 SCM service started as LocalSystem and driver bridge opened the real HyperDriveVmd (2026-12-21)
+
+After pulling `b9d8b84` and building the release binaries on the disposable VM
+(`cargo build --release -p hyperdrive-service -p hyperdrive-desktop`,
+13.24s), the operator ran in elevated PowerShell:
+
+```powershell
+.\installer\install-service.ps1 -DriverBridge
+```
+
+The installer prepared `C:\ProgramData\HyperDriveX`, set
+`driver_bridge = True` in `config.json`, copied
+`C:\HyperDriveX\target\release\hyperdrive-service.exe` to
+`C:\Program Files\HyperDriveX\hyperdrive-service.exe` (SHA-256
+`2CF01CAD6FB2C93E9F4D1F816D9AE624A4600C432D3EF73AFFE5481D9520D8C8`), and
+registered `HyperDriveXService` with
+`binPath: "C:\Program Files\HyperDriveX\hyperdrive-service.exe"` and
+`[SC] ChangeServiceConfig SUCCESS`. The installer then reported
+`HyperDriveXService is running.` The VM-built binary hash differs from the
+local release build hash in section 10.15
+(`41DE22D17B22E143791F106CB38B899CF210211AF2CD8AC478C758B4BCC71F0D`); both
+are recorded as built in their own environment, not claimed byte-identical.
+
+`Get-Service HyperDriveXService | Format-List Name,Status,StartType` reported:
+
+```text
+Name      : HyperDriveXService
+Status    : Running
+StartType : Automatic
+```
+
+`config.json` in `C:\ProgramData\HyperDriveX` contained:
+
+```json
+{
+    "bind_addr":  "127.0.0.1:47610",
+    "vault_name":  "HyperDrive Vault",
+    "client_device_name":  "XMidleg",
+    "client_name":  "HyperDrive Desktop",
+    "driver_bridge":  true
+}
+```
+
+`Get-Content "$env:ProgramData\HyperDriveX\service.log" -Tail 80` contained
+five lines:
+
+```text
+1797861888833 1 info service runtime starting (version 0.1.0, data dir C:\ProgramData\HyperDriveX)
+1797861888833 2 info generated and DPAPI-protected new service identity 9cbdca2a93a71cafa011079dd88db167
+1797861888842 3 info control API listening on 127.0.0.1:47610
+1797861888842 4 info driver bridge loop starting
+1797861888847 5 info opened driver ROOT\HYPERDRIVEVMD (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight, capabilities 0xF)
+```
+
+This is the first VM evidence that `HyperDriveXService` starts through the SCM
+as LocalSystem after the `argv[0]` fix, initializes its runtime and log under
+`C:\ProgramData\HyperDriveX`, binds the loopback control API, starts the driver
+bridge loop, opens `ROOT\HYPERDRIVEVMD`, and gets a valid `GET_VERSION` reply
+(ABI v1, driver 0.3.0, max 256 blocks, 64 in flight, capabilities `0xF`). No
+`service-error.log` output appeared in the transcript, and these five lines
+contain no bridge or runtime warnings; the new LocalSystem DPAPI identity is
+`9cbdca2a93a71cafa011079dd88db167`.
+
+Still unverified in this pass: the control API `status` response (including
+`driver_bridge_active` and `driver_bridge` counters), whether the bridge's
+ongoing `GET_PENDING_REQUEST` and `QUERY_DEVICE_STATE` polls succeed, DPAPI
+unprotect and identity persistence across a service restart as LocalSystem, the
+effective service/data-directory ACLs, phone pairing/connection, the
+`configured driver`/`CONFIGURE_DEVICE` exchange, SCSI INQUIRY/READ CAPACITY/disk
+appearance, Disk Management/NTFS/I/O/flush/UNMAP through the driver, Driver
+Verifier, uninstall/reinstall, and benchmarks. This remains disposable-VM
+test-signed, non-production driver evidence.
+
+Next: query the control API `status` over loopback with `control.token` and
+restart `HyperDriveXService` to confirm the runtime reopens the driver and keeps
+the same DPAPI identity without a new "generated and DPAPI-protected" line.

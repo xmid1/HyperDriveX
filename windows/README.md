@@ -22,6 +22,18 @@ disk. Raw Disk Management/NTFS output, TRIM (`unmaps=0`), real field reconnect, 
 install, Wi-Fi/tethering, and iSCSI benchmarks remain unverified and not
 reproduced here — see below.
 
+Later-pass note (2026-12-21): on the disposable Azure-hosted test VM with
+test-only signing, the WDK-built `HyperDriveVmd` was installed and started as
+`ROOT\HYPERDRIVEVMD\0000` (`Status: OK`, `Started`, `oem12.inf`;
+`../docs/TEST_RESULTS.md` section 10.14), then
+`installer\install-service.ps1 -DriverBridge` started `HyperDriveXService` as
+LocalSystem and `service.log` records the bridge opening the real adapter and
+completing `GET_VERSION` (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight,
+capabilities `0xF`; section 10.16). This is test-only, non-production signing;
+steady-state pending/state IOCTL polling, restart/DPAPI persistence, SCSI disk
+appearance/I/O, Driver Verifier, uninstall/reinstall, and production signing
+remain unverified.
+
 ## Crates and binaries
 
 - `translator/` (`hyperdrive-translator`): sans-I/O HDP client/translator.
@@ -119,7 +131,10 @@ Data directory contents:
   `iscsi_target_name` (default `"iqn.2026-01.local.hyperdrive:disk0"`), and
   `iscsi_read_only` (default `false`).
 - `identity.dpapi`: service device identity bundle protected with current-user
-  DPAPI.
+  DPAPI. When hosted as `HyperDriveXService` under LocalSystem, DPAPI is bound
+  to the service account/profile; a LocalSystem start created a new identity on
+  the test VM, while unprotect/identity persistence across restart remains
+  unverified (`../docs/TEST_RESULTS.md` section 10.16).
 - `control.token`: 64 hex characters; compared in constant time by the control
   server.
 - `paired_servers.json`: paired phone records (fingerprints, endpoints, names,
@@ -163,9 +178,15 @@ adapter `ROOT\HYPERDRIVEVMD` via `\\?\GLOBALROOT` + `SPDRP_PHYSICAL_DEVICE_OBJEC
 and sends `IOCTL_MINIPORT_PROCESS_SERVICE_IRP` (`0x0004D038`) envelopes from
 `shared/windows-abi`: `GET_VERSION`, `GET_PENDING_REQUEST`, `COMPLETE_REQUEST`,
 `QUERY_DEVICE_STATE`, `CONFIGURE_DEVICE`. Pure conversion/lifecycle logic is
-covered by tests; the real IOCTL loop has only been smoke-tested against a
-missing device (logs error 2 and retries). It has never spoken to an installed
-`HyperDriveVmd` driver.
+covered by tests; the real IOCTL loop was initially smoke-tested only against
+a missing device (logs error 2 and retries). Later-pass VM status
+(2026-12-21): `HyperDriveXService` running as LocalSystem opened
+`ROOT\HYPERDRIVEVMD` and logged `GET_VERSION` (ABI v1, driver 0.3.0, max 256
+blocks, 64 in flight, capabilities `0xF`), so the bridge has now talked to a
+real `HyperDriveVmd` device. Steady-state `GET_PENDING_REQUEST`/
+`QUERY_DEVICE_STATE` polling, `CONFIGURE_DEVICE`, completions, SCSI disk
+appearance, and I/O remain unverified (`../docs/TEST_RESULTS.md` section
+10.16).
 
 Loopback iSCSI target (`windows/iscsi` + `windows/service/src/iscsi.rs`): when
 `iscsi_enabled` is true the runtime starts the target at boot (best-effort: a
@@ -258,14 +279,25 @@ runtime/vault/control-server modules are unchanged).
   launched from the disk at "106+ FPS" (not a storage benchmark). The field
   run used console mode, no vault, no Gaming Mode, and no driver bridge.
 - Installing/starting the service through the Windows Service Control Manager
-  as `LocalSystem` (requires an elevated host).
+  as `LocalSystem` (requires an elevated host). (2026-12-21 later pass:
+  `installer\install-service.ps1 -DriverBridge` started it as LocalSystem on
+  the disposable VM and `service.log` shows the driver bridge open/GET_VERSION;
+  full `install.ps1` elevated end-to-end, restart/DPAPI persistence, actual
+  ACL capture, and steady-state SCSI/IOCTL runtime remain unverified;
+  `../docs/TEST_RESULTS.md` section 10.16.)
 - Installer scripts end-to-end (service install, ACLs, config patch, shortcuts,
-  uninstall).
+  uninstall). (2026-12-21 later pass: `driver\install-driver.ps1` and
+  `installer\install-service.ps1 -DriverBridge` ran elevated on the VM;
+  desktop deployment, full `install.ps1`, and uninstall remain unverified.)
 - Reproduction of a real control-API/phone session here (loopback tests exist;
   the field log shows control API + pairing + HDP connection working, with two
   control-token rejections before the desktop connected).
 - `HyperDriveVmd` driver compile/link (needs real WDK), signing, install, and
-  any SCSI/IOCTL traffic.
+  any SCSI/IOCTL traffic. (2026-12-21 later pass: WDK build, test-only signing,
+  install/start as `ROOT\HYPERDRIVEVMD\0000`, and the service bridge's
+  open/`GET_VERSION` succeeded on the disposable VM; SCSI traffic,
+  `CONFIGURE_DEVICE`, disk appearance, and I/O remain unverified;
+  `../docs/TEST_RESULTS.md` sections 10.14 and 10.16.)
 - Any NTFS format, mount, or real disk I/O through the `HyperDriveVmd` disk
   path (the iSCSI path is user-reported in the field run above).
 

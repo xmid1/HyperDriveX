@@ -543,3 +543,15 @@ because `Options::parse` rejected the SCM-supplied service-name `argv[0]`. The
 parser fix and startup diagnostics are local-only pending VM re-verification;
 service start, driver-open IOCTL bridge, SCSI runtime, Driver Verifier, and HLK
 remain unperformed (`TEST_RESULTS.md` section 10.15).
+
+Fourth later-pass note (2026-12-21): after pulling `b9d8b84` and rebuilding on
+the disposable VM, `installer\install-service.ps1 -DriverBridge` left
+`HyperDriveXService` `Running`/`Automatic` as LocalSystem; `service.log`
+records runtime init, control API `127.0.0.1:47610`, `driver bridge loop
+starting`, and `opened driver ROOT\HYPERDRIVEVMD (ABI v1, driver 0.3.0, max
+256 blocks, 64 in flight, capabilities 0xF)`. This is the first real driver
+open + `GET_VERSION` exchange through the service bridge, under disposable-VM
+test-only signing (`TEST_RESULTS.md` section 10.16). Steady-state
+`GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE`, `CONFIGURE_DEVICE`, SCSI/disk
+appearance, I/O/flush/UNMAP, Driver Verifier, HLK, and reinstall remain
+unperformed.
