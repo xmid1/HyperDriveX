@@ -39,6 +39,18 @@ ACEs (`vault.key.dpapi` absent, branch unverified; `TEST_RESULTS.md` sections
 `QUERY_DEVICE_STATE` polling, `CONFIGURE_DEVICE`, SCSI/disk appearance,
 I/O/flush/UNMAP, Driver Verifier, and uninstall/reinstall remain unexecuted.
 
+Next later-pass status (2026-12-21, desktop renderer): launching the deployed
+`glow` desktop app on the VM exited before showing a window with
+`Error: OpenGL(PainterError("egui_glow requires opengl 2.0+. "))` because the
+VM's `Microsoft Hyper-V Video`/`Microsoft Remote Display Adapter` expose only
+OpenGL 1.1. Locally `windows/desktop` was switched to `eframe`'s `wgpu`
+feature restricted to DirectX 12 (WARP fallback) on Windows and passes release
+build/11 desktop + 367 workspace tests/local normal window launch smoke; VM
+rebuild, redeploy (`installer\deploy-desktop.ps1`), and launch of the wgpu
+build remain pending (`TEST_RESULTS.md` section 10.19), after which the phone
+pairing/connect, driver-bridge polling, SCSI/I/O, Driver Verifier, and
+uninstall/reinstall steps still await execution.
+
 The Storport virtual miniport source, INF, build project, and install/uninstall
 scripts exist in this repository, but the package has **not** been compiled
 against real WDK headers, linked with `storport.lib`, cataloged by Inf2Cat,
@@ -211,6 +223,13 @@ Dev Center; that path is not covered here.
    the same command succeeded end-to-end on the VM: `HyperDriveXService` is
    `Running`/`Automatic` as LocalSystem and the installer printed
    `HyperDriveXService is running.` (`TEST_RESULTS.md` section 10.16).
+
+   Desktop renderer note (2026-12-21): the deployed `glow` desktop app exited
+   on the VM with `egui_glow requires opengl 2.0+.` (RDP/Hyper-V adapters
+   expose OpenGL 1.1); rebuild/redeploy the `wgpu`/DirectX 12 build (`cargo
+   build --release -p hyperdrive-desktop`, then elevated
+   `installer\deploy-desktop.ps1`) and confirm it opens before driving the UI
+   (`TEST_RESULTS.md` section 10.19).
 
 3. Verify the driver was opened by the service. In
    `%ProgramData%\HyperDriveX\service.log` expect:

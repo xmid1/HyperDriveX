@@ -578,7 +578,10 @@ Field-run notes (2026-12-19 user run, from the supplied log/diagnostics):
   it.
 - The desktop app's iSCSI tab and the rest of the desktop UI have no automated
   UI integration tests (helper logic is unit-tested; process launch/close smoke
-  only).
+  only). Later-pass note (2026-12-21): the original `glow` build failed to open
+  on the disposable RDP/Hyper-V VM (`egui_glow requires opengl 2.0+.`); the
+  desktop now uses `wgpu`/DirectX 12 locally and VM launch is pending
+  (`TEST_RESULTS.md` section 10.19).
 
 ## 9. Verified vs unverified
 
@@ -665,6 +668,17 @@ Verified on this Windows host (2026-12-19):
 > `.github/workflows/ci.yml` was added and locally validated with
 > actionlint/YAML/golden-vector checks but has not run on GitHub-hosted runners
 > yet. iSCSI-specific results below remain unchanged.
+>
+> Later 2026-12-21 desktop renderer note: the deployed `glow` desktop app
+> exited before opening a window on the disposable VM with
+> `egui_glow requires opengl 2.0+.` (RDP/Hyper-V adapters expose OpenGL 1.1).
+> Locally the desktop crate switched to `eframe`'s `wgpu` feature restricted to
+> DirectX 12 (WARP fallback) on Windows and passes release build/11 desktop +
+> 367 workspace tests/local normal window smoke (new desktop binary 14,295,552
+> bytes, SHA-256
+> `B48EB22B9B5670CA0EB7F582D22039045126301C6FBC0A8E8798BE228E4E9721`); VM
+> redeploy/launch remains pending (`TEST_RESULTS.md` section 10.19).
+> iSCSI-specific results below are unchanged.
 
 - `cargo fmt --all -- --check`: clean (rerun after the last code edit; docs-only
   changes after that do not affect Rust formatting).

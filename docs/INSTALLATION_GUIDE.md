@@ -69,6 +69,18 @@ Steady-state driver polling with a phone, `CONFIGURE_DEVICE`, SCSI/disk
 appearance/I/O/flush/UNMAP, Driver Verifier, and uninstall/reinstall remain
 unverified.
 
+Sixth later-pass note (2026-12-21): on the disposable VM the deployed `glow`
+desktop app exited before opening a window with `Error:
+OpenGL(PainterError("egui_glow requires opengl 2.0+. "))` because the
+Hyper-V/RDP display adapters expose only OpenGL 1.1. Locally the desktop crate
+was switched to `eframe`'s `wgpu` feature restricted to DirectX 12 (WARP
+fallback) on Windows; the local release build (14,295,552 bytes, SHA-256
+`B48EB22B9B5670CA0EB7F582D22039045126301C6FBC0A8E8798BE228E4E9721`) passes
+fmt/clippy/11 desktop + 367 workspace tests and a local normal window
+launch/close smoke. Rebuilding/redeploying/launching the wgpu build on the VM,
+then phone pairing/`CONFIGURE_DEVICE`, SCSI/I/O/flush/UNMAP, Driver Verifier,
+and uninstall/reinstall remain pending (`TEST_RESULTS.md` section 10.19).
+
 Date: 2026-12-20
 
 ## 1. What exists
@@ -148,6 +160,13 @@ data directory):
 ```powershell
 .\target\release\hyperdrive-desktop.exe
 ```
+
+Note (2026-12-21): the desktop app now uses `eframe`'s `wgpu` renderer with
+the Windows backend restricted to DirectX 12 (WARP fallback), replacing `glow`
+after the RDP/Hyper-V VM's OpenGL 1.1 adapters failed `egui_glow`'s OpenGL
+2.0+ requirement. If you have an older `glow` binary, rebuild with
+`cargo build --release -p hyperdrive-desktop` and run
+`installer\deploy-desktop.ps1` elevated.
 
 Service CLI flags: `--console`, `--data-dir <PATH>`, `--bind-addr <ADDR>`
 (loopback only), `--driver-bridge`, `--iscsi`, `--iscsi-bind <ADDR>` (loopback
@@ -262,7 +281,11 @@ Notes and cautions:
   `identity.dpapi` = Administrators/SYSTEM `(F)` only, both without inherited
   ACEs (`vault.key.dpapi` absent, branch unverified; section 10.18). Steady-state
   phone-driven SCSI/I/O, Driver Verifier, full `install.ps1`, and
-  uninstall/reinstall remain unverified.
+  uninstall/reinstall remain unverified. Later-pass update (2026-12-21): the
+  deployed `glow` desktop app failed to open on the VM
+  (`egui_glow requires opengl 2.0+.`, RDP/Hyper-V adapters expose OpenGL 1.1);
+  the local `wgpu`/DirectX 12 fix passes build/tests/window smoke, and VM
+  redeploy/launch is pending (`TEST_RESULTS.md` section 10.19).
 - Uninstall the service and desktop:
 
   ```powershell
@@ -511,4 +534,9 @@ Administrators/SYSTEM `(F)` only, no inherited ACEs (`vault.key.dpapi` absent,
 branch unverified; section 10.18). Still unverified: phone pair/connect and
 `CONFIGURE_DEVICE`, steady-state bridge polling with an active disk, SCSI/disk
 appearance/I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall, and
-benchmarks.
+benchmarks. Fifth later-pass note (2026-12-21): the deployed `glow` desktop app
+exited before opening a window on the VM (`egui_glow requires opengl 2.0+.`,
+OpenGL 1.1 RDP/Hyper-V adapters); the local `wgpu`/DirectX 12 build passes
+build/tests/window smoke, and VM redeploy/launch, then phone pairing/connect,
+SCSI/disk I/O, Driver Verifier, and uninstall/reinstall remain pending
+(`TEST_RESULTS.md` section 10.19).

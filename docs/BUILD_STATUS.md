@@ -68,6 +68,16 @@ ACEs (`vault.key.dpapi` absent; `TEST_RESULTS.md` section 10.18). Steady-state
 phone-driven IOCTL/SCSI runtime, `CONFIGURE_DEVICE`, disk appearance/I/O/flush/
 UNMAP, Driver Verifier, uninstall/reinstall, and benchmarks remain unverified.
 
+Fourth later-pass note (2026-12-21): the deployed `glow` desktop app exited
+before opening a window on the VM with `egui_glow requires opengl 2.0+.` (the
+Hyper-V/RDP display adapters expose OpenGL 1.1 only). Locally `windows/desktop`
+was switched to `eframe`'s `wgpu` feature restricted to DirectX 12 (WARP
+fallback) on Windows; the release build (14,295,552 bytes, SHA-256
+`B48EB22B9B5670CA0EB7F582D22039045126301C6FBC0A8E8798BE228E4E9721`) passes
+check/fmt/clippy/11 desktop + 367 workspace tests and a local normal
+launch/close smoke; VM rebuild/redeploy/launch remains pending
+(`TEST_RESULTS.md` section 10.19).
+
 - **User-reported field run (2026-12-19, not reproduced here):** console-mode
   service (`%LOCALAPPDATA%\HyperDriveX-Dev`), 1 GiB phone store
   (`262144 × 4096`-byte blocks) paired over ADB forwarding
@@ -153,14 +163,18 @@ UNMAP, Driver Verifier, uninstall/reinstall, and benchmarks remain unverified.
   Wi-Fi/tethering, SCM install, and iSCSI performance remain unverified; no
   iSCSI benchmark numbers exist. The path needs no kernel driver, test-signing,
   or Secure Boot change.
-- **Windows desktop app:** redesigned `eframe`/`egui` 0.38 UI with a
-  seven-section sidebar (Dashboard, Pair & Connect, Remote Disk, Encrypted
-  Vault, Gaming Mode, iSCSI Target, Logs), custom light/dark palette,
-  confirmation dialogs for destructive actions, negotiated-geometry validation,
-  block-size pattern builder capped at 16 MiB, UTC timestamps, zeroized secrets,
-  clipboard exports, live iSCSI status/metrics with copyable elevated attach
-  commands, and 11 unit tests. Launch smoke passed; no automated UI integration
-  tests.
+- **Windows desktop app:** redesigned `eframe`/`egui` 0.38 UI (`wgpu` renderer,
+  DirectX 12 on Windows) with a seven-section sidebar (Dashboard, Pair &
+  Connect, Remote Disk, Encrypted Vault, Gaming Mode, iSCSI Target, Logs),
+  custom light/dark palette, confirmation dialogs for destructive actions,
+  negotiated-geometry validation, block-size pattern builder capped at 16 MiB,
+  UTC timestamps, zeroized secrets, clipboard exports, live iSCSI
+  status/metrics with copyable elevated attach commands, and 11 unit tests.
+  Launch smoke passed locally (wgpu/DX12 build; 367 workspace tests); no
+  automated UI integration tests. Later-pass note (2026-12-21): the deployed
+  `glow` build failed on the disposable VM (`egui_glow requires opengl 2.0+.`,
+  RDP/Hyper-V adapters expose OpenGL 1.1 only); the wgpu/DX12 rebuild still
+  needs VM launch verification (`docs/TEST_RESULTS.md` section 10.19).
 - **IOCTL ABI + Storport driver:** ABI v1 header and Rust mirror with tests,
   driver **0.3.0** multi-queue C miniport source (`driver.c`, `scsi.c`,
   `service.c`; 64-slot FIFO queue, `MultipleRequestPerLu`, queue depth 64),
@@ -235,7 +249,7 @@ UNMAP, Driver Verifier, uninstall/reinstall, and benchmarks remain unverified.
 | Windows encryption core | TESTED | 20 tests (unit 4, encryption 12, migration 4); live `EncryptionEngine`/format-v2 helpers remain at crate root; legacy `KeyHierarchy`/`Vault`/HKDF helpers moved to `windows/encryption/src/legacy.rs` (`hyperdrive_encryption::legacy`, no top-level re-export), implement `ZeroizeOnDrop`, and derive epoch keys with RFC 5869 HKDF-SHA256 (`HDX-DATA-KEY-SALT-V1` / `HDX-DATA-KEY-V1 || epoch_le`; changed vs earlier SHA-256 builds; in-memory/legacy helpers with no persisted derivation compatibility); migration controller not used by live vault |
 | Windows DPAPI wrapper | TESTED | 2 tests on Windows; current-user DPAPI only |
 | Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 36 tests (19 unit incl. 4 iSCSI backend + 5 control-server tests, 5 `iscsi`, 11 runtime, 1 legacy exported as `hyperdrive_service::legacy::Service`); control server enforces loopback binds, a 16-connection default cap, and per-peer/global invalid-token limits; runtime includes transport-loss suspension and lazy `SESSION_RESET` reconnect through a cuttable loopback proxy, plus driver-bridge reconnect; `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run. Later-pass note (2026-12-21): 42 service tests pass locally after the SCM `argv[0]` fix (`b9d8b84`), and on the disposable VM `HyperDriveXService` started as LocalSystem and the bridge opened the test-signed driver/`GET_VERSION` (ABI v1, 0.3.0); steady-state IOCTL/SCSI runtime, restart/DPAPI persistence, ACL capture, Driver Verifier, uninstall/reinstall, and production signing remain unverified (`TEST_RESULTS.md` sections 10.15-10.16). Second later-pass note (2026-12-21): control API `status` and restart/DPAPI persistence are now VM-verified (`9cbdca2a93a71cafa011079dd88db167`, same fingerprint, bridge active and reopened; section 10.17); effective ACLs showed inherited `Users:(I)(RX)` on `control.token`/`identity.dpapi`, and after the installer's post-start ACL tightening was rerun, `icacls` confirmed explicit Administrators/SYSTEM `(F)` + Users `(R)` on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi`, no inherited ACEs (`vault.key.dpapi` absent; section 10.18); steady-state phone-driven IOCTL/SCSI runtime and production signing remain unverified |
-| Windows desktop app | TESTED (unit) + smoke | 11 unit tests; seven-section sidebar (incl. iSCSI Target with copied `iscsicli` commands); launches with window `HyperDrive X`, responsive, closes cleanly; no automated UI integration tests |
+| Windows desktop app | TESTED (unit) + smoke | 11 unit tests; seven-section sidebar (incl. iSCSI Target with copied `iscsicli` commands); `wgpu`/DirectX 12 renderer (replaced `glow` after the VM RDP/Hyper-V OpenGL 1.1 failure); local launch smoke passes with window `HyperDrive X`, responsive, closes cleanly (367 workspace tests); no automated UI integration tests; VM launch of the wgpu build pending (`TEST_RESULTS.md` section 10.19) |
 | IOCTL ABI header | TESTED (mirror) | C header layout matches Rust sizes asserted in `shared/windows-abi` tests; driver minor 3 / ABI v1 unchanged |
 | Storport miniport C source | IMPLEMENTED; UNVERIFIED | 0.3.0 64-slot FIFO multi-queue; syntax/warning-only compile with MSVC against stub WDK headers + 327-check host harness; no real WDK build/link/install/VM test. Later-pass note (2026-12-21): WDK build, test-only signing, install/start as `ROOT\HYPERDRIVEVMD\0000`, and service bridge open/`GET_VERSION` succeeded on the disposable VM; SCSI/IOCTL runtime and production signing remain unverified (`TEST_RESULTS.md` sections 10.14 and 10.16) |
 | Driver INF / vcxproj / scripts / VM plan | IMPLEMENTED; UNVERIFIED | 0.3.0.0 INF, PowerShell parses; non-admin guards exit 1; never executed elevated or with WDK. Later-pass note (2026-12-21): driver build/sign/install scripts and `install-service.ps1 -DriverBridge` ran elevated on the disposable VM; full VM test matrix, `install.ps1`, and uninstall remain unverified |

@@ -48,6 +48,19 @@ section 10.18). Steady-state phone-driven IOCTL/SCSI runtime, disk appearance/
 I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall, and production signing
 remain unverified.
 
+Further later-pass note (2026-12-21): the deployed `glow` desktop app exited
+before opening a window on the VM with
+`Error: OpenGL(PainterError("egui_glow requires opengl 2.0+. "))` because the
+VM's Hyper-V/RDP display adapters expose only OpenGL 1.1. Locally
+`windows/desktop` switched to `eframe`'s `wgpu` feature and restricts the
+Windows backend to DirectX 12 (WARP fallback) after an unrestricted build
+crashed in a local Intel Vulkan driver; the local release build (14,295,552
+bytes, SHA-256
+`B48EB22B9B5670CA0EB7F582D22039045126301C6FBC0A8E8798BE228E4E9721`) passes
+fmt/clippy/11 desktop + 367 workspace tests and a normal launch/close smoke,
+while VM rebuild/redeploy/launch remains pending (`../docs/TEST_RESULTS.md`
+section 10.19).
+
 ## Crates and binaries
 
 - `translator/` (`hyperdrive-translator`): sans-I/O HDP client/translator.
@@ -102,15 +115,18 @@ remain unverified.
   SYNCHRONIZE CACHE, UNMAP, WRITE SAME, VERIFY, unit attentions) plus metrics.
   61 tests (45 unit + 16 loopback); see `../docs/ISCSI_TARGET.md`.
 - `service/` (`hyperdrive-service`): see below.
-- `desktop/` (`hyperdrive-desktop`): `eframe`/`egui` 0.38 desktop UI with a
+- `desktop/` (`hyperdrive-desktop`): `eframe`/`egui` 0.38 desktop UI (`wgpu`
+  renderer, DirectX 12 on Windows; replaced `glow` after the VM's RDP/Hyper-V
+  OpenGL 1.1 adapters failed `egui_glow`'s OpenGL 2.0+ requirement) with a
   seven-section sidebar: Dashboard, Pair & Connect, Remote Disk, Encrypted
   Vault, Gaming Mode, **iSCSI Target**, and Logs. A worker thread owns the
   blocking `ControlClient`; the UI supports auto refresh, base64 block
   read/write, hex previews, masked secrets, confirmation dialogs, copyable
   diagnostics, and an iSCSI status/toggle/metrics tab with copyable elevated
-  `iscsicli` attach commands. 11 unit tests; launch smoke-tested on Windows
-  (window `HyperDrive X`, responsive, clean close); no automated UI integration
-  tests.
+  `iscsicli` attach commands. 11 unit tests; local launch smoke-tested with the
+  wgpu/DX12 build (window `HyperDrive X`, responsive, clean close; 367
+  workspace tests); VM launch of that build is still pending
+  (`../docs/TEST_RESULTS.md` section 10.19); no automated UI integration tests.
 
 ## `hyperdrive-service`
 

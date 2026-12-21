@@ -3389,14 +3389,27 @@ fn opt_u64<T: ToString>(value: Option<T>) -> String {
     value.map_or_else(|| "-".to_owned(), |value| value.to_string())
 }
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
+fn native_options() -> eframe::NativeOptions {
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    #[cfg(target_os = "windows")]
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) = wgpu_options.wgpu_setup {
+        // RDP/Hyper-V display adapters expose only OpenGL 1.1, and some Intel
+        // Vulkan drivers crash in software/remote sessions. Use DirectX 12,
+        // which can also fall back to the Windows software adapter (WARP).
+        create_new.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+    }
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1220.0, 820.0])
             .with_min_inner_size([1020.0, 660.0])
             .with_title("HyperDrive X"),
+        wgpu_options,
         ..Default::default()
-    };
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = native_options();
     eframe::run_native(
         "HyperDrive X",
         options,

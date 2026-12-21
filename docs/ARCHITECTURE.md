@@ -74,7 +74,17 @@ rerunning the installer with post-start ACL tightening, VM `icacls` showed
 section 10.18). Steady-state pending/state polling with a phone, SCSI/disk
 appearance, I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall, benchmarks,
 and production signing remain unverified (`TEST_RESULTS.md` sections
-10.14-10.18).
+10.14-10.18). Third later-pass note (2026-12-21): the deployed `glow` desktop
+app exited before opening a window on the VM with
+`Error: OpenGL(PainterError("egui_glow requires opengl 2.0+. "))` because the
+VM's Hyper-V/RDP display adapters expose only OpenGL 1.1. Locally the desktop
+crate switched to `eframe`'s `wgpu` feature and restricts wgpu to the DirectX
+12 backend (WARP fallback) on Windows after an unrestricted build crashed in a
+local Intel Vulkan driver; the local release build (14,295,552 bytes, SHA-256
+`B48EB22B9B5670CA0EB7F582D22039045126301C6FBC0A8E8798BE228E4E9721`) passes
+check/fmt/clippy/11 desktop tests/367 workspace tests and a normal local
+window launch/close smoke, but VM rebuild/redeploy/launch is pending
+(`TEST_RESULTS.md` section 10.19).
 
 Date: 2026-12-20
 
@@ -200,7 +210,7 @@ not implemented yet.
 | Loopback iSCSI target | Zero-dependency in-house RFC 7143 subset target (PDU/CRC32C, Login, FFP, Text/SendTargets, NOP, TMF, Logout, Reject, R2T/Data-Out writes, deferred commands, SCSI command set, unit attentions, metrics) + `ServiceIscsiBackend` | Locally implemented/tested against in-house loopback initiators (61 crate tests + 5 service integration tests); a 2026-12-19 user field run supplies `service.log` + diagnostics showing real Windows Initiator login/logout cycles, one active 1 GiB session, 41,326 SCSI commands, and zero protocol errors over ADB forwarding, and reports GPT/NTFS + CS 1.6; raw Disk Management/NTFS output, TRIM (`unmaps=0`), reconnect, Wi-Fi/tethering, SCM install, and performance unverified |
 | Windows IOCTL ABI | Envelope, request/completion headers, device config/state, version info, validation, IOCTL code `0x0004D038` | Rust mirror tested (8 tests); C header layout matches asserted sizes; driver 0.3.0 capabilities (`HDX_CAP_MULTI_QUEUE`, max in-flight 64) |
 | Windows service runtime | SCM host + `--console`, identity, pairing, paired registry, remote I/O with heartbeat maintenance/lazy reconnect, local encrypted vault, logs, driver bridge loop, Gaming Mode, loopback iSCSI target lifecycle + backend + `--iscsi`/`--iscsi-bind`, and hardened `ControlServer`; legacy synthetic `Service` isolated in `hyperdrive_service::legacy` | Implemented/tested (36 tests: 19 unit incl. 5 control-server, 5 `iscsi`, 11 runtime, 1 legacy) + console/bridge/iSCSI smokes; control server rejects non-loopback binds, caps connections/threads (default 16), and rate-limits invalid tokens per peer/global (5/32 per 60 s, 64 tracked peers); runtime test cuts a loopback proxy, verifies suspension, and reconnects with `SESSION_RESET` preserving session ID (including driver-packet path); user field run used console mode, 127.0.0.1:47610 control API, ADB-forwarded phone, iSCSI active; SCM/LocalSystem install and reproduction of real Initiator/NTFS/reconnect here unverified. Later-pass note (2026-12-21): 42 service tests pass locally (`b9d8b84`), and on the disposable VM `HyperDriveXService` started as LocalSystem and opened the test-signed driver (`GET_VERSION` ABI v1/driver 0.3.0); steady-state IOCTL/SCSI runtime, restart/DPAPI persistence, and production signing remain unverified (`TEST_RESULTS.md` sections 10.15-10.16). Second later-pass note (2026-12-21): on the disposable VM, control API `status` returned `driver_bridge_active: true` with driver 0.3.0/ABI 1/queue and in-flight limits 64, and a service restart kept the same DPAPI identity/fingerprint without a new identity line while reopening the real driver; ACL capture showed inherited `Users:(I)(RX)` on fresh `control.token`/`identity.dpapi`, and after the installer's post-start ACL tightening was rerun, VM `icacls` confirmed explicit Administrators/SYSTEM `(F)` + Users `(R)` on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi` with no inherited ACEs (`vault.key.dpapi` absent; `TEST_RESULTS.md` sections 10.17-10.18); steady-state phone-driven IOCTL/SCSI runtime, `CONFIGURE_DEVICE`, disk I/O, Driver Verifier, and production signing remain unverified |
-| Windows desktop app | `eframe`/`egui` 0.38 UI: sidebar with Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming Mode, iSCSI Target, Logs; light/dark palette, confirmation dialogs, zeroized secrets, copyable elevated iSCSI commands | Built + 11 unit tests + launch smoke; no automated UI integration tests |
+| Windows desktop app | `eframe`/`egui` 0.38 (`wgpu` renderer, DirectX 12 on Windows; replaced `glow` after the VM RDP/Hyper-V OpenGL 1.1 failure) UI: sidebar with Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming Mode, iSCSI Target, Logs; light/dark palette, confirmation dialogs, zeroized secrets, copyable elevated iSCSI commands | Built + 11 unit tests + local wgpu/DX12 launch smoke; no automated UI integration tests; VM launch of the wgpu build pending (`TEST_RESULTS.md` section 10.19) |
 | Storport virtual miniport | Expose a real block device to Windows | Source/INF/project/scripts written (0.3.0, 64-slot FIFO, queue depth 64); **UNVERIFIED** (stub-header compile + 327-check host state-machine harness only). Later-pass note (2026-12-21): WDK build, test-only catalog signing, and install/start as `ROOT\HYPERDRIVEVMD\0000` succeeded on the disposable VM, and the service bridge opened it/`GET_VERSION`; SCSI/runtime behavior remains unverified (`TEST_RESULTS.md` sections 10.14 and 10.16) |
 | Installer | Service, desktop, optional driver install/uninstall | Scripts written; parser + non-admin guard checked; elevated run unverified. Later-pass note (2026-12-21): `driver\install-driver.ps1` and `installer\install-service.ps1 -DriverBridge` ran elevated on the disposable VM; full `install.ps1`, desktop deployment, and uninstall remain unverified. Second later-pass note (2026-12-21): VM ACL capture showed service-created `control.token`/`identity.dpapi` inherited `Users:(I)(RX)`; `install-service.ps1` now re-applies explicit post-start ACLs (token `Users:R`; identity/vault key SYSTEM/Administrators only), and a rerun on the VM confirmed explicit Administrators/SYSTEM `(F)` + Users `(R)` on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi` with no inherited ACEs (`vault.key.dpapi` absent; `TEST_RESULTS.md` sections 10.17-10.18) |
 | Android Compose app | Foreground service, native host, counters, configuration, pairing/transport UI | Redesigned source (edge-to-edge/`safeDrawingPadding`, palette, read-only forces TRIM off, worker-thread polling/actions, sensitive clipboard, Gaming guidance, store-format/key-epoch rows, Keystore-wrapped volume key `VolumeKeyStore` for new encrypted v2 stores, erase clears wrapped key/rotates disk UUID, legacy v1 opens unencrypted without migration); latest Kotlin/Java edits uncompiled here; debug APK built earlier on Linux; user reports latest APK built in GitHub Codespaces and run on a physical phone (raw Gradle log/screenshots not supplied; field-run `service.log` shows pairing + ACTIVE session via ADB forwarding) |
@@ -345,7 +355,7 @@ error. Details in `ISCSI_TARGET.md`.
 ### 5.3 Desktop app
 
 `hyperdrive-desktop.exe` (`windows/desktop`) is an `eframe`/`egui` 0.38
-(`clipboard`, `default_fonts`, `glow`) app with a sidebar and seven sections:
+(`clipboard`, `default_fonts`, `wgpu`) app with a sidebar and seven sections:
 Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming Mode, **iSCSI
 Target**, and Logs, plus a top connection bar, summary cards, custom light/dark
 palette, and modal confirmation dialogs for Forget phone, Remote UNMAP, and
@@ -363,6 +373,16 @@ listen address and target IQN (`iscsi_setup_commands`), and an explicit warning
 that real Microsoft Initiator/NTFS use is unverified by the local build
 environment; the Dashboard adds an iSCSI summary card and diagnostics lines.
 The app has 11 unit tests plus launch smoke, no automated UI integration test.
+
+On Windows the wgpu instance is restricted to `Backends::DX12` (DirectX 12,
+which can fall back to the Windows WARP software adapter) rather than OpenGL
+or Vulkan. This replaced the original `glow` backend after the deployed app on
+the disposable RDP/Hyper-V VM exited with `egui_glow requires opengl 2.0+.`
+(the VM display adapters expose OpenGL 1.1 only); an unrestricted wgpu build
+crashed in a local Intel Vulkan driver (`igvk64.dll`), which is why the backend
+is DX12-only. The wgpu/DX12 build passes the 11 unit tests, full workspace
+tests (367), and a local normal window launch/close smoke; VM launch of the
+rebuilt binary is still pending (`TEST_RESULTS.md` section 10.19).
 
 ### 5.4 Control API
 

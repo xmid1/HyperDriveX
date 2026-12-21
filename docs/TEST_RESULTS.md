@@ -92,6 +92,23 @@ SCSI disk appearance/I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall,
 benchmarks, and production signing. This is still disposable-VM test-only
 evidence, not production signing.
 
+Sixth later-pass note (2026-12-21): launching the deployed desktop app on the
+disposable VM exited before showing a window with
+`Error: OpenGL(PainterError("egui_glow requires opengl 2.0+. "))` because the
+VM's `Microsoft Hyper-V Video`/`Microsoft Remote Display Adapter` expose only
+OpenGL 1.1 while the `glow` backend requires OpenGL 2.0+. The desktop crate was
+switched to `eframe`'s `wgpu` feature and, on Windows, restricted to the
+DirectX 12 backend (WARP fallback) to avoid OpenGL and a local Intel Vulkan
+driver crash. The local release build passes check/fmt/clippy/11 desktop
+tests/367 workspace tests and a normal local window launch/close smoke, but the
+new build has not yet been rebuilt, redeployed, or launched on the VM
+(section 10.19). Still unverified: VM desktop launch, post-rerun `status`
+identity/fingerprint capture, the `vault.key.dpapi` ACL branch, phone
+pairing/connection and `CONFIGURE_DEVICE`, steady-state phone-driven
+`GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE` polling, SCSI disk appearance/I/O/
+flush/UNMAP, Driver Verifier, uninstall/reinstall, benchmarks, and production
+signing.
+
 This file separates what was actually executed here, what a user reported
 from an external field run (with the supplied log/diagnostics), historical
 results from other environments, and what remains unverified. Local tests
@@ -2130,3 +2147,71 @@ IOCTL polling with an active phone/disk, phone pairing/connection and
 Management, NTFS/I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall,
 benchmarks, production signing, and independent review. This remains
 disposable-VM test-only, non-production evidence.
+
+### 10.19 VM desktop launch failure (OpenGL 1.1) and local wgpu/DirectX 12 fix (2026-12-21)
+
+On the same disposable Azure-hosted Windows 11 test VM (test-only signing),
+the deployed `C:\Program Files\HyperDriveX\hyperdrive-desktop.exe` was
+7,511,040 bytes, SHA-256
+`E5DEE391D2E2B850F0D02F6020DD18F15C7D7EBABBC76DA1D90D0A69EC11A8B9` (the old
+`glow` build). Launching it from an RDP PowerShell with stdout/stderr redirected
+showed the process had already exited with no window and empty stdout, and
+stderr contained:
+
+```text
+Error: OpenGL(PainterError("egui_glow requires opengl 2.0+. "))
+```
+
+The VM reported both display adapters:
+
+```text
+Name          : Microsoft Hyper-V Video
+DriverVersion : 10.0.22621.1
+Status        : OK
+
+Name          : Microsoft Remote Display Adapter
+DriverVersion : 10.0.22621.7649
+Status        : OK
+```
+
+Root cause: those RDP/Hyper-V display adapters expose only OpenGL 1.1, while
+`eframe`'s `egui_glow` backend requires OpenGL 2.0+.
+
+Local fix (not yet VM-verified):
+
+- `windows/desktop/Cargo.toml`: `eframe` features changed from
+  `["clipboard", "default_fonts", "glow"]` to
+  `["clipboard", "default_fonts", "wgpu"]`.
+- `windows/desktop/src/main.rs`: `native_options()` sets
+  `create_new.instance_descriptor.backends = eframe::wgpu::Backends::DX12`
+  under `#[cfg(target_os = "windows")]`, so Windows uses DirectX 12 (with the
+  Windows WARP software-adapter fallback) instead of OpenGL or Vulkan.
+- Rationale for restricting to DX12: an unrestricted local wgpu build first
+  crashed in the local host's Intel Vulkan driver `igvk64.dll` with exception
+  `0xC0000005` (process exit code `-1073741819`), while the DX12-only build
+  launched normally; a smoke that redirected stdout/stderr exited early with
+  no diagnostics, so the successful local smoke used a normal `Start-Process`.
+- `Cargo.lock` updated for the added `wgpu`/`egui-wgpu`/`windows` crates.
+
+Local validation of the fix on this host:
+
+- `cargo check -p hyperdrive-desktop`: PASS.
+- `cargo fmt --all -- --check`: PASS.
+- `cargo clippy -p hyperdrive-desktop --all-targets -- -D warnings`: PASS.
+- `cargo test -p hyperdrive-desktop`: PASS (11 passed).
+- `cargo test --workspace`: PASS (367 passed).
+- `cargo build --release -p hyperdrive-desktop`: PASS; new
+  `target/release/hyperdrive-desktop.exe` is 14,295,552 bytes, SHA-256
+  `B48EB22B9B5670CA0EB7F582D22039045126301C6FBC0A8E8798BE228E4E9721`.
+- Normal local launch smoke: the wgpu/DX12 process stayed alive after 5 s with
+  window title `HyperDrive X`, `Responding=True`, and closed cleanly.
+
+Not yet verified on the VM: rebuilding after `git pull` and `cargo build
+--release -p hyperdrive-desktop`, redeploying with
+`installer\deploy-desktop.ps1`, and launching the new binary over RDP. After
+the desktop opens on the VM, the remaining matrix is still pending: post-rerun
+control-API `status` identity/fingerprint confirmation, phone
+pairing/connection and `CONFIGURE_DEVICE`, steady-state driver-bridge polling,
+SCSI disk appearance/I/O/flush/UNMAP, the `vault.key.dpapi` ACL branch, Driver
+Verifier, uninstall/reinstall, benchmarks, production signing, and independent
+security review. This remains disposable-VM test-only, non-production evidence.

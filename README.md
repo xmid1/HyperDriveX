@@ -32,10 +32,12 @@ a Windows computer as the virtual disk host.
 >   claims), and an optional **loopback iSCSI target** (`windows/iscsi` +
 >   service backend) that exports the paired phone's disk to the in-box Windows
 >   iSCSI Initiator without installing a kernel driver or test-signing;
-> - a redesigned Windows desktop app (`windows/desktop`, `eframe`/`egui` 0.38)
->   with a seven-section sidebar (Dashboard, Pair & Connect, Remote Disk,
->   Encrypted Vault, Gaming Mode, iSCSI Target, Logs), light/dark palette,
->   confirmation dialogs for destructive actions, and zeroized secrets;
+> - a redesigned Windows desktop app (`windows/desktop`, `eframe`/`egui` 0.38
+>   with the `wgpu` renderer, DirectX 12 on Windows, replacing the original
+>   `glow` backend) with a seven-section sidebar (Dashboard, Pair & Connect,
+>   Remote Disk, Encrypted Vault, Gaming Mode, iSCSI Target, Logs), light/dark
+>   palette, confirmation dialogs for destructive actions, and zeroized
+>   secrets;
 > - the versioned Windows IOCTL ABI (`shared/windows-abi`,
 >   `driver/interfaces/hyperdrive_ioctl.h`), the **0.3.0 multi-queue** (64-slot
 >   FIFO) Storport virtual miniport C source (`driver/virtual_disk`), INF/project
@@ -87,6 +89,19 @@ a Windows computer as the virtual disk host.
 > pending/state polling, phone pairing/`CONFIGURE_DEVICE`, SCSI/disk appearance,
 > I/O/flush/UNMAP, Driver Verifier, uninstall/reinstall, and benchmarks remain
 > unverified (`docs/TEST_RESULTS.md` sections 10.14-10.18).
+>
+> A later VM run (2026-12-21) confirmed the deployed `glow` desktop binary
+> exited on the VM with `Error: OpenGL(PainterError("egui_glow requires opengl
+> 2.0+. "))` because the RDP/Hyper-V display adapters expose only OpenGL 1.1;
+> the desktop crate was switched to `eframe`'s `wgpu` feature restricted to
+> DirectX 12 (WARP fallback) on Windows and the local build (14,295,552 bytes,
+> SHA-256 `B48EB22B9B5670CA0EB7F582D22039045126301C6FBC0A8E8798BE228E4E9721`)
+> passes check/fmt/clippy/11 desktop + 367 workspace tests and a local normal
+> window launch/close smoke, but the rebuilt binary has not yet been
+> redeployed/launched on the VM (`docs/TEST_RESULTS.md` section 10.19). VM
+> desktop launch, post-rerun `status` identity capture, the `vault.key.dpapi`
+> ACL branch, phone pairing/`CONFIGURE_DEVICE`, SCSI/I/O/flush/UNMAP, Driver
+> Verifier, uninstall/reinstall, and benchmarks remain unverified.
 
 ## What exists
 

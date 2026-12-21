@@ -158,11 +158,19 @@ exists.
     the desktop UI always selects a mode explicitly.
   - `ready.total_blocks.max(1)` in runtime status handling can mask a zero
     capacity error.
-- Desktop app (`eframe`/`egui` 0.38, redesigned):
+- Desktop app (`eframe`/`egui` 0.38, redesigned, `wgpu`/DirectX 12 on Windows):
   - Has 11 unit tests plus launch/close smoke; there is no automated UI
     integration test against a live service/phone, and the rendered appearance
     of the new light/dark palette and layout in a real window is not verified
     beyond launching successfully.
+  - On Windows the wgpu instance is restricted to DirectX 12 (with WARP
+    software fallback) to avoid OpenGL and Vulkan driver issues; the earlier
+    `glow` build failed on the disposable RDP/Hyper-V VM with
+    `egui_glow requires opengl 2.0+.` (VM display adapters expose OpenGL 1.1
+    only), while an unrestricted wgpu build crashed in a local Intel Vulkan
+    driver (`igvk64.dll`). The wgpu/DX12 build passed local build/tests and a
+    launch/close smoke; launching it on the VM is still pending
+    (`TEST_RESULTS.md` section 10.19).
   - The iSCSI Target tab and the generated `iscsicli` attach commands are
     unit-tested as text/state helpers only; they have not been executed in an
     elevated prompt here, and the tab warns that real Windows Initiator/NTFS
@@ -681,4 +689,10 @@ exists.
   unexecuted, and the workflow has no WDK/driver, device/emulator, signing,
   dependency/secret-scan, fuzzing, or benchmark jobs.
 - No code signing for service/desktop binaries; the driver package is unsigned.
+- Later-pass note (2026-12-21): the desktop release binary rebuilt with
+  `wgpu`/DirectX 12 is 14,295,552 bytes (SHA-256
+  `B48EB22B9B5670CA0EB7F582D22039045126301C6FBC0A8E8798BE228E4E9721`) and
+  passes 11 desktop + 367 workspace tests and a local launch smoke; VM launch
+  is pending (`TEST_RESULTS.md` section 10.19). The driver package is
+  test-only signed on the disposable VM, not production signed.
 - No benchmark or fault-injection data exists.
