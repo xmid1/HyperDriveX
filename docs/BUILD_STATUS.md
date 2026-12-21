@@ -659,6 +659,16 @@ Unverified (must not be claimed as verified on this host):
   the fixed installer has not yet been rerun on the VM. Driver installation,
   Driver Verifier, and runtime tests remain unverified (`TEST_RESULTS.md`
   sections 10.10 and 10.11).
+- **Misnamed root node fix (2026-12-21 later pass):** the rerun created a root
+  node with class name `SCSIAdapter` as its device ID instead of
+  `HYPERDRIVEVMD`, so `UpdateDriverForPlugAndPlayDevicesW` succeeded on the
+  hardware-ID match but no `ROOT\HYPERDRIVEVMD\0000` instance appeared.
+  `install-driver.ps1` now passes `HYPERDRIVEVMD` as `DeviceName` and removes
+  any present instance whose hardware ID matches `ROOT\HYPERDRIVEVMD` but
+  whose instance ID is outside `ROOT\HYPERDRIVEVMD\*` before binding. Local
+  parse/compile/enumeration passed; VM rerun is pending (`TEST_RESULTS.md`
+  section 10.12). Driver installation, Driver Verifier, and runtime tests
+  remain unverified.
 
 ## 5. Remaining high-priority work
 

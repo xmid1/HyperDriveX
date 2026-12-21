@@ -279,7 +279,10 @@ does not enable test signing or reboot. `install-driver.ps1` accepts
 `ROOT\HYPERDRIVEVMD` devnode with `SetupDiCreateDeviceInfo` +
 `DIF_REGISTERDEVICE` when no matching device exists (the 2026-12-21 VM attempt
 staged `oem12.inf` but failed with `0xE000020B` because the old script did not
-create the node; fixed, VM rerun pending). `uninstall-driver.ps1` removes
+create the node; the next rerun then used class name `SCSIAdapter` as the root
+device ID instead of `HYPERDRIVEVMD`, leaving no `ROOT\HYPERDRIVEVMD\0000`
+instance; the script now derives `HYPERDRIVEVMD` and cleans up misnamed
+instances, VM rerun pending). `uninstall-driver.ps1` removes
 devices (`pnputil /remove-device`, fallback `Remove-PnpDevice`) and the staged
 driver package.
 

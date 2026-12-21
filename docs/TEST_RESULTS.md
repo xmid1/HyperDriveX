@@ -1508,3 +1508,64 @@ the script and compiled the C# helper with no errors; the fixed installer has
 `driver\install-driver.ps1 -InfPath ...`, and capture the full output plus
 `Get-PnpDevice` / `pnputil /enum-devices` and the final device status. If it
 still fails, capture `C:\Windows\INF\setupapi.dev.log` tail.
+
+### 10.12 Fixed installer created a misnamed root node; expected ROOT\HYPERDRIVEVMD instance absent (2026-12-21)
+
+After pulling `831c20d`, the operator re-ran:
+
+```powershell
+.\driver\install-driver.ps1 -InfPath .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.inf
+```
+
+`pnputil /add-driver` reported the package already existed as `oem12.inf`.
+The script printed `No existing device matches ROOT\HYPERDRIVEVMD
+(0xE000020B); creating a root-enumerated device node.`, then
+`Root-enumerated device node created; binding the driver package.` The binding
+call returned success and execution reached `Verifying the PnP device`, then
+stopped with:
+
+```text
+DRIVER INSTALL FAILED:
+The install call returned success but no ROOT\HYPERDRIVEVMD device is present.
+```
+
+`Get-PnpDevice | Where-Object InstanceId -like 'ROOT\HYPERDRIVEVMD*'` produced
+no output. `pnputil /enum-drivers` still showed the staged test-signed package:
+
+```text
+Published Name:     oem12.inf
+Original Name:      hyperdrivevmd.inf
+Provider Name:      HyperDrive X Project
+Class Name:         SCSIAdapter
+Class GUID:         {4d36e97b-e325-11ce-bfc1-08002be10318}
+Driver Version:     12/18/2026 0.3.0.0
+Signer Name:        HyperDrive X Test Driver (DISPOSABLE VM)
+```
+
+Root cause: `SetupDiCreateDeviceInfoW` with `DICD_GENERATE_ID` requires
+`DeviceName` to be the root-enumerated device ID without the `ROOT\` prefix
+and instance suffix (for this driver, `HYPERDRIVEVMD`), from which Windows
+generates `ROOT\HYPERDRIVEVMD\0000`. The revised script instead passed the
+INF class name `SCSIAdapter` as `DeviceName`, so the created instance was
+root-enumerated under a name based on `SCSIAdapter`, not
+`ROOT\HYPERDRIVEVMD\0000`. Because the `SPDRP_HARDWAREID` property was still
+set to `ROOT\HYPERDRIVEVMD`, `UpdateDriverForPlugAndPlayDevicesW` found and
+bound that node and returned success, while the script's expected-instance
+filter found nothing. This was not a signature/trust failure. The actual
+generated instance ID, device status, and `setupapi.dev.log` were not pasted
+in this pass; they remain to be captured on the next run.
+
+Installer fix in this pass: `driver\install-driver.ps1` now derives the root
+device ID `HYPERDRIVEVMD` by stripping `ROOT\` from the hardware ID before
+calling `SetupDiCreateDeviceInfoW`, and adds
+`FindPresentInstancesByHardwareId` to enumerate present devices whose
+`SPDRP_HARDWAREID` matches `ROOT\HYPERDRIVEVMD`. Any matching instance outside
+`ROOT\HYPERDRIVEVMD\*` is removed (`pnputil /remove-device <id> /force`, with
+`Remove-PnpDevice` fallback) before binding so the leftover misnamed node is
+cleaned up automatically. Local checks parsed the script, compiled the C#
+helper, and successfully ran the read-only hardware-ID enumeration on the
+host (0 matches as expected). The fixed installer has **not yet been rerun on
+the VM**. Next: pull this commit, rerun `install-driver.ps1`, and capture the
+full installer output plus the `Get-PnpDevice` and `pnputil` verification
+commands. If status is not `OK`, also capture
+`Get-Content C:\Windows\INF\setupapi.dev.log -Tail 250`.

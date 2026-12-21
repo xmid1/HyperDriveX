@@ -284,6 +284,13 @@ exists.
   `SetupDiCreateDeviceInfo` + `DIF_REGISTERDEVICE` when the update API reports
   no such device, then retry. Local parse and C# compilation succeeded; rerun
   on the disposable VM is still pending (`TEST_RESULTS.md` section 10.11).
+- **Misnamed root node (2026-12-21 later pass):** the first fixed rerun
+  created a node under a `SCSIAdapter`-based root ID because the class name was
+  passed as `DeviceName` instead of root device ID `HYPERDRIVEVMD`; binding
+  succeeded on the hardware-ID match, but no `ROOT\HYPERDRIVEVMD\0000`
+  instance was present. The installer now uses `HYPERDRIVEVMD`, removes
+  mis-enumerated instances matching the hardware ID, then binds. VM rerun is
+  pending (`TEST_RESULTS.md` section 10.12).
 - **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage

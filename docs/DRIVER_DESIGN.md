@@ -505,3 +505,12 @@ The installer was fixed to create the devnode and retry binding, but the fix
 has not yet been exercised on the VM (`TEST_RESULTS.md` section 10.11). Install,
 root-device, SCSI/IOCTL, runtime, Driver Verifier, and HLK items remain
 unperformed.
+
+Another later-pass note (2026-12-21): the first rerun of that fix created a
+root-enumerated instance using the class name `SCSIAdapter` as `DeviceName`
+rather than root device ID `HYPERDRIVEVMD`, so binding matched the hardware ID
+but no `ROOT\HYPERDRIVEVMD\0000` instance was present during verification
+(`TEST_RESULTS.md` section 10.12). The installer now passes `HYPERDRIVEVMD` and
+removes mis-enumerated instances matching `ROOT\HYPERDRIVEVMD` before binding;
+the VM rerun is pending. Install, root-device, SCSI/IOCTL, runtime, Driver
+Verifier, and HLK items remain unperformed.

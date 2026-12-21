@@ -128,8 +128,13 @@ if ($stageExit -ne 0) {
 }
 
 Write-Step "Creating/binding the root-enumerated adapter ($hardwareId)"
+# SetupDiCreateDeviceInfoW with DICD_GENERATE_ID takes a root-enumerated
+# device ID without the ROOT\ prefix (HYPERDRIVEVMD), generating
+# ROOT\HYPERDRIVEVMD\0000. Passing the class name (SCSIAdapter) instead
+# generates a misnamed ROOT\SCSIAdapter instance.
 $nativeSource = @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -137,6 +142,9 @@ public static class HyperDriveDeviceApi {
     private const uint DICD_GENERATE_ID = 0x00000001;
     private const uint DIF_REGISTERDEVICE = 0x00000019;
     private const uint SPDRP_HARDWAREID = 0x00000001;
+    private const uint DIGCF_PRESENT = 0x00000002;
+    private const uint DIGCF_ALLCLASSES = 0x00000004;
+    private const int ERROR_INSUFFICIENT_BUFFER = 122;
     private static readonly IntPtr InvalidHandleValue = new IntPtr(-1);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -163,6 +171,40 @@ public static class HyperDriveDeviceApi {
         out Guid ClassGuid,
         StringBuilder ClassName,
         uint ClassNameSize,
+        out uint RequiredSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern IntPtr SetupDiGetClassDevsW(
+        IntPtr ClassGuid,
+        IntPtr Enumerator,
+        IntPtr hwndParent,
+        uint Flags);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiEnumDeviceInfo(
+        IntPtr DeviceInfoSet,
+        uint MemberIndex,
+        ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiGetDeviceRegistryPropertyW(
+        IntPtr DeviceInfoSet,
+        ref SP_DEVINFO_DATA DeviceInfoData,
+        uint Property,
+        out uint PropertyRegDataType,
+        byte[] PropertyBuffer,
+        uint PropertyBufferSize,
+        out uint RequiredSize);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiGetDeviceInstanceIdW(
+        IntPtr DeviceInfoSet,
+        ref SP_DEVINFO_DATA DeviceInfoData,
+        StringBuilder DeviceInstanceId,
+        uint DeviceInstanceIdSize,
         out uint RequiredSize);
 
     [DllImport("setupapi.dll", SetLastError = true)]
@@ -201,6 +243,71 @@ public static class HyperDriveDeviceApi {
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
 
+    private static bool HasHardwareId(IntPtr devInfoSet, ref SP_DEVINFO_DATA devInfoData, string hardwareId) {
+        byte[] buffer = new byte[2048];
+        while (true) {
+            uint dataType;
+            uint requiredSize;
+            bool ok = SetupDiGetDeviceRegistryPropertyW(
+                devInfoSet,
+                ref devInfoData,
+                SPDRP_HARDWAREID,
+                out dataType,
+                buffer,
+                (uint)buffer.Length,
+                out requiredSize);
+            if (!ok) {
+                int error = Marshal.GetLastWin32Error();
+                if (error == ERROR_INSUFFICIENT_BUFFER && requiredSize > (uint)buffer.Length && requiredSize <= 65536) {
+                    buffer = new byte[requiredSize];
+                    continue;
+                }
+                return false;
+            }
+            int count = (int)Math.Min((uint)buffer.Length, requiredSize);
+            string text = Encoding.Unicode.GetString(buffer, 0, count);
+            string[] entries = text.Split(new char[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < entries.Length; i++) {
+                if (string.Equals(entries[i], hardwareId, StringComparison.OrdinalIgnoreCase)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public static string[] FindPresentInstancesByHardwareId(string hardwareId) {
+        List<string> instances = new List<string>();
+        IntPtr devInfoSet = SetupDiGetClassDevsW(
+            IntPtr.Zero,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            DIGCF_PRESENT | DIGCF_ALLCLASSES);
+        if (devInfoSet == InvalidHandleValue) {
+            return instances.ToArray();
+        }
+        try {
+            for (uint index = 0; ; index++) {
+                SP_DEVINFO_DATA devInfoData = new SP_DEVINFO_DATA();
+                devInfoData.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
+                if (!SetupDiEnumDeviceInfo(devInfoSet, index, ref devInfoData)) {
+                    break;
+                }
+                if (!HasHardwareId(devInfoSet, ref devInfoData, hardwareId)) {
+                    continue;
+                }
+                StringBuilder instanceId = new StringBuilder(1024);
+                uint requiredSize;
+                if (SetupDiGetDeviceInstanceIdW(devInfoSet, ref devInfoData, instanceId, (uint)instanceId.Capacity, out requiredSize)) {
+                    instances.Add(instanceId.ToString());
+                }
+            }
+        } finally {
+            SetupDiDestroyDeviceInfoList(devInfoSet);
+        }
+        return instances.ToArray();
+    }
+
     public static bool CreateRootEnumeratedDevice(string infPath, string hardwareId, out int errorCode) {
         errorCode = 0;
         Guid classGuid;
@@ -208,6 +315,15 @@ public static class HyperDriveDeviceApi {
         uint requiredSize;
         if (!SetupDiGetINFClassW(infPath, out classGuid, className, (uint)className.Capacity, out requiredSize)) {
             errorCode = Marshal.GetLastWin32Error();
+            return false;
+        }
+        string rootDeviceId = hardwareId;
+        const string rootPrefix = "ROOT\\";
+        if (rootDeviceId.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) {
+            rootDeviceId = rootDeviceId.Substring(rootPrefix.Length);
+        }
+        if (rootDeviceId.Length == 0) {
+            errorCode = 87;  // ERROR_INVALID_PARAMETER
             return false;
         }
         IntPtr devInfoSet = SetupDiCreateDeviceInfoList(ref classGuid, IntPtr.Zero);
@@ -218,7 +334,7 @@ public static class HyperDriveDeviceApi {
         try {
             SP_DEVINFO_DATA devInfoData = new SP_DEVINFO_DATA();
             devInfoData.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
-            if (!SetupDiCreateDeviceInfoW(devInfoSet, className.ToString(), ref classGuid, null, IntPtr.Zero, DICD_GENERATE_ID, ref devInfoData)) {
+            if (!SetupDiCreateDeviceInfoW(devInfoSet, rootDeviceId, ref classGuid, null, IntPtr.Zero, DICD_GENERATE_ID, ref devInfoData)) {
                 errorCode = Marshal.GetLastWin32Error();
                 return false;
             }
@@ -267,6 +383,25 @@ function Invoke-DriverBinding {
 
 $installFlags = 0x00000001 -bor 0x00000004  # INSTALLFLAG_FORCE | INSTALLFLAG_NONINTERACTIVE
 $errorNoSuchDevInst = [int]-536870389  # 0xE000020B = ERROR_NO_SUCH_DEVINST
+
+$existingInstances = @([HyperDriveDeviceApi]::FindPresentInstancesByHardwareId($hardwareId))
+$misnamedInstances = @($existingInstances | Where-Object { $_ -notlike "$hardwareId\*" })
+foreach ($instanceId in $misnamedInstances) {
+    Write-Host "Removing mis-enumerated device node $instanceId (hardware ID $hardwareId, expected instance ID under $hardwareId\)."
+    & pnputil.exe /remove-device $instanceId /force
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "pnputil /remove-device returned $LASTEXITCODE for $instanceId; trying Remove-PnpDevice."
+        try {
+            Remove-PnpDevice -InstanceId $instanceId -Confirm:$false -ErrorAction Stop
+        } catch {
+            Stop-Install "Could not remove mis-enumerated device node ${instanceId}: $($_.Exception.Message)"
+        }
+    }
+}
+if ($misnamedInstances.Count -gt 0) {
+    Start-Sleep -Seconds 1
+}
+
 $binding = Invoke-DriverBinding
 if (-not $binding.Ok -and $binding.ErrorCode -eq $errorNoSuchDevInst) {
     Write-Host "No existing device matches $hardwareId (0xE000020B); creating a root-enumerated device node."

@@ -138,9 +138,12 @@ Dev Center; that path is not covered here.
    Expected: `pnputil /add-driver ... /install` stages the package. If no
    existing device matches `ROOT\HYPERDRIVEVMD`, `UpdateDriverForPlugAndPlayDevicesW`
    returns `0xE000020B` (`ERROR_NO_SUCH_DEVINST`) and the script creates the
-   root-enumerated device node with `SetupDiCreateDeviceInfo` +
-   `DIF_REGISTERDEVICE`, then retries binding. On success,
-   `Get-PnpDevice` reports `Status = OK` for `ROOT\HYPERDRIVEVMD\0000`.
+   root-enumerated device node with root device ID `HYPERDRIVEVMD` (generating
+   `ROOT\HYPERDRIVEVMD\0000`) via `SetupDiCreateDeviceInfo` +
+   `DIF_REGISTERDEVICE`, then retries binding. Any existing node whose hardware
+   ID matches `ROOT\HYPERDRIVEVMD` but whose instance ID is outside
+   `ROOT\HYPERDRIVEVMD\*` is removed first. On success, `Get-PnpDevice` reports
+   `Status = OK` for `ROOT\HYPERDRIVEVMD\0000`.
 
 2. Install and start the service (from an elevated PowerShell):
 
