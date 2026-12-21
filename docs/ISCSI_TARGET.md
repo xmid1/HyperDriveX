@@ -372,6 +372,11 @@ shared `Arc<Mutex<Option<ActiveConnection>>>` and transaction counter.
 
 ### 5.4 Control API (`shared/control-api`)
 
+- Request envelope: `ControlRequest { id, command }` serializes as
+  `{"id":<n>,"command":{...}}` with the internally tagged command nested;
+  e.g. `{"id":1,"command":{"command":"status"}}` or
+  `{"id":2,"command":{"command":"set_iscsi","enabled":true}}`. The command
+  payload shown below is the inner object.
 - Command: `ControlCommand::SetIscsi { enabled }` →
   `{"command":"set_iscsi","enabled":true}`; result `IscsiToggleResult { enabled }`.
 - `StatusReport.iscsi: IscsiStatus` (`#[serde(default)]` for compatibility):

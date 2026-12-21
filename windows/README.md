@@ -148,7 +148,11 @@ Data directory contents:
   source `HyperDriveXService`.
 
 Control API (`shared/control-api`): newline-delimited JSON over loopback TCP
-after an `AuthRequest` token handshake. Commands: `ping`, `status`, `logs`,
+after an `AuthRequest` token handshake. Requests use the envelope
+`{"id":<n>,"command":{...}}` where the inner object is the internally tagged
+`ControlCommand`; for example `{"id":1,"command":{"command":"status"}}` and
+`{"id":2,"command":{"command":"set_iscsi","enabled":true}}`. Command snippets
+below are the inner payload. Commands: `ping`, `status`, `logs`,
 `pair`, `list_paired`, `forget_paired`, `connect`, `disconnect`, `remote_read`,
 `remote_write`, `remote_flush`, `remote_unmap`, `vault_create`, `vault_unlock`,
 `vault_lock`, `vault_status`, `vault_read`, `vault_write`, `vault_flush`,

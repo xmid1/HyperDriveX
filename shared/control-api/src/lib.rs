@@ -996,6 +996,34 @@ mod tests {
 
     #[test]
     fn iscsi_command_and_status_wire_format() {
+        let status_request = ControlRequest {
+            id: 1,
+            command: ControlCommand::Status,
+        };
+        let request_line = serde_json::to_string(&status_request).unwrap();
+        assert_eq!(request_line, r#"{"id":1,"command":{"command":"status"}}"#);
+        assert_eq!(
+            serde_json::from_str::<ControlRequest>(&request_line).unwrap(),
+            status_request
+        );
+        // The command tag is nested inside the envelope; a flat "command"
+        // string does not decode as a ControlRequest.
+        assert!(serde_json::from_str::<ControlRequest>(r#"{"id":1,"command":"status"}"#).is_err());
+
+        let iscsi_request = ControlRequest {
+            id: 2,
+            command: ControlCommand::SetIscsi { enabled: true },
+        };
+        let request_line = serde_json::to_string(&iscsi_request).unwrap();
+        assert_eq!(
+            request_line,
+            r#"{"id":2,"command":{"command":"set_iscsi","enabled":true}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ControlRequest>(&request_line).unwrap(),
+            iscsi_request
+        );
+
         let command = ControlCommand::SetIscsi { enabled: true };
         let line = serde_json::to_string(&command).unwrap();
         assert_eq!(line, r#"{"command":"set_iscsi","enabled":true}"#);

@@ -150,8 +150,11 @@ service-error.log     service startup/runtime failure diagnostics (when created)
 ```
 
 The control API is newline-delimited JSON over loopback TCP after a bearer-token
-handshake (`control.token`); commands cover ping/status/logs, pairing, remote
-disk I/O, vault management, `set_gaming_mode`, and `set_iscsi`. The desktop app
+handshake (`control.token`); each request is `{"id":<n>,"command":{...}}` with
+the internally tagged command nested inside (for example
+`{"id":1,"command":{"command":"status"}}`). Commands cover
+ping/status/logs, pairing, remote disk I/O, vault management, `set_gaming_mode`,
+and `set_iscsi`. The desktop app
 (seven sections, including **iSCSI Target**) is the intended client.
 The server itself rejects non-loopback bind addresses before binding, caps
 concurrent connections/threads (default 16; saturated clients receive a busy
