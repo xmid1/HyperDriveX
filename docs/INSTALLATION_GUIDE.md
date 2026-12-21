@@ -20,6 +20,16 @@ and launching Counter-Strike 1.6 from the disk. Raw Disk Management/NTFS
 output, TRIM (`unmaps=0`), reconnect, read-only, SCM install, Wi-Fi/tethering,
 and benchmarks remain unverified (see [ISCSI_TARGET.md](ISCSI_TARGET.md)).
 
+Later-pass note (2026-12-21): on the disposable Azure-hosted Windows 11 test
+VM with test signing enabled and Secure Boot disabled, the WDK driver build,
+test-only catalog signing, and test-signed install succeeded: the driver is
+installed and started as `ROOT\HYPERDRIVEVMD\0000` (`Status: OK`,
+`Problem: CM_PROB_NONE`; `pnputil` `Status: Started`, `Driver Name: oem12.inf`).
+This remains test-only, non-production signing; SCM `HyperDriveXService`
+installation, driver-bridge/SCSI runtime, Driver Verifier, uninstall/reinstall,
+Android build/device tests, and benchmarks remain unverified
+(`TEST_RESULTS.md` section 10.14).
+
 Date: 2026-12-20
 
 ## 1. What exists
@@ -284,7 +294,9 @@ device ID instead of `HYPERDRIVEVMD`, leaving no `ROOT\HYPERDRIVEVMD\0000`
 instance; the script now derives `HYPERDRIVEVMD` and cleans up misnamed
 instances; a following rerun confirmed the misnamed `ROOT\SCSIADAPTER\0000`
 node was `Started` under `oem12.inf` but failed on a stale in-session helper
-type, now renamed `HyperDriveDeviceApiV2`; VM rerun pending).
+type, now renamed `HyperDriveDeviceApiV2`; the following rerun removed the
+misnamed node, created `ROOT\HYPERDRIVEVMD\0000`, and reported `Status = OK`
+/ `Started` with `oem12.inf`, `TEST_RESULTS.md` section 10.14).
 `uninstall-driver.ps1` removes
 devices (`pnputil /remove-device`, fallback `Remove-PnpDevice`) and the staged
 driver package.

@@ -525,3 +525,13 @@ Started`, `Driver Name: oem12.inf`) and no `ROOT\HYPERDRIVEVMD*` device existed
 `HyperDriveDeviceApiV2` so a newly pulled script compiles fresh even in an old
 session; the VM rerun is pending. Install, root-device, SCSI/IOCTL, runtime,
 Driver Verifier, and HLK items remain unperformed.
+
+Another later-pass note (2026-12-21): after pulling `3cbff38`, the installer
+removed misnamed `ROOT\SCSIADAPTER\0000`, created `ROOT\HYPERDRIVEVMD\0000`,
+bound the test-signed `oem12.inf` package, and verification reported
+`status=OK class=SCSIAdapter name=HyperDrive X Virtual Disk Adapter`;
+`Get-PnpDevice` showed `Status: OK`, `Problem: CM_PROB_NONE`, and `pnputil
+/enum-devices /class SCSIAdapter` showed `Status: Started`, `Driver Name:
+oem12.inf` (`TEST_RESULTS.md` section 10.14). This is disposable-VM test-only
+signing, not production signing. Service install/bridge, SCSI/IOCTL runtime,
+Driver Verifier, and HLK items remain unperformed.

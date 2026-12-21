@@ -300,7 +300,15 @@ exists.
   while no `ROOT\HYPERDRIVEVMD*` device existed. The helper class was renamed
   `HyperDriveDeviceApiV2` so a newly pulled script compiles fresh in an old
   session. VM rerun is pending (`TEST_RESULTS.md` section 10.13).
-- **Unverified runtime:** never installed, bound, or exercised. SCSI behaviour,
+- **Test-signed driver installed and started (2026-12-21 later pass):** the
+  following rerun removed misnamed `ROOT\SCSIADAPTER\0000`, created
+  `ROOT\HYPERDRIVEVMD\0000`, bound the test-signed `oem12.inf` package, and
+  reported `status=OK` / `Status: Started` with `Driver Name: oem12.inf`.
+  `Get-PnpDevice` showed `Problem: CM_PROB_NONE` (`TEST_RESULTS.md` section
+  10.14). Disposable-VM test signing only; service install/bridge, SCSI/IOCTL
+  runtime, Driver Verifier, and uninstall/reinstall remain unverified.
+- **Runtime still unverified (driver is installed/bound/started per the
+  bullet above, but SCSI/IOCTL behavior is untested):** SCSI behaviour,
   IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
   and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage
   required by Windows 10/11 is unconfirmed.
@@ -320,7 +328,10 @@ exists.
   build, test signing, and `pnputil` staging have now run elevated; binding
   failed with `0xE000020B` because the root-enumerated devnode was not created,
   and the installer fix awaits VM rerun. Runtime verification and uninstall
-  remain unverified (`TEST_RESULTS.md` section 10.11).
+  remain unverified (`TEST_RESULTS.md` section 10.11). Later-pass update
+  (2026-12-21): the test-signed package did install and start as
+  `ROOT\HYPERDRIVEVMD\0000` (`TEST_RESULTS.md` section 10.14); SCSI/IOCTL
+  runtime, Driver Verifier, and uninstall/reinstall remain unverified.
 
 ## 5. Android
 

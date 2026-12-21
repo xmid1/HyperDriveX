@@ -1,6 +1,14 @@
 # HyperDriveVmd VM Test Plan
 
-Status: **UNVERIFIED — NOT YET EXECUTED.**
+Status: **UNVERIFIED — NOT YET EXECUTED (initial status).**
+
+Later-pass status (2026-12-21): on the disposable Azure-hosted Windows 11 VM,
+a clean unsigned WDK build/package, test-only certificate signing, test-signed
+install, and driver start succeeded (`ROOT\HYPERDRIVEVMD\0000`, `Status: OK`,
+`Problem: CM_PROB_NONE`, `Started` under `oem12.inf`; `TEST_RESULTS.md`
+sections 10.4-10.14). The VM test matrix in this plan (service bridge,
+SCSI/IOCTL, I/O, Driver Verifier, uninstall/reinstall, etc.) has **not** been
+executed yet.
 
 The Storport virtual miniport source, INF, build project, and install/uninstall
 scripts exist in this repository, but the package has **not** been compiled
@@ -146,6 +154,13 @@ Dev Center; that path is not covered here.
    `Status = OK` for `ROOT\HYPERDRIVEVMD\0000`. The inline C# helper is
    versioned (`HyperDriveDeviceApiV2`) so pulling an updated installer works
    even in a PowerShell session that cached an older helper type.
+
+   VM evidence (2026-12-21): after pulling `3cbff38`, the installer removed
+   misnamed `ROOT\SCSIADAPTER\0000`, created `ROOT\HYPERDRIVEVMD\0000`, bound
+   the test-signed package, and verification reported `status=OK
+   class=SCSIAdapter name=HyperDrive X Virtual Disk Adapter` (`Get-PnpDevice`
+   `Status: OK`, `Problem: CM_PROB_NONE`; `pnputil` `Status: Started`,
+   `Driver Name: oem12.inf`; `TEST_RESULTS.md` section 10.14).
 
 2. Install and start the service (from an elevated PowerShell):
 

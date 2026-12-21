@@ -680,6 +680,18 @@ Unverified (must not be claimed as verified on this host):
   fresh type even in an old session. Local parse/compile/enumeration passed;
   VM rerun is pending (`TEST_RESULTS.md` section 10.13). Driver installation,
   Driver Verifier, and runtime tests remain unverified.
+- **Test-signed driver installed and started (2026-12-21 later pass):** after
+  pulling `3cbff38`, `install-driver.ps1` removed misnamed
+  `ROOT\SCSIADAPTER\0000`, created `ROOT\HYPERDRIVEVMD\0000` with root device
+  ID `HYPERDRIVEVMD`, bound the staged test-signed `oem12.inf` package, and
+  verified `status=OK class=SCSIAdapter name=HyperDrive X Virtual Disk
+  Adapter`. `Get-PnpDevice` reported `Status: OK`, `Problem: CM_PROB_NONE`;
+  `pnputil /enum-devices /class SCSIAdapter` reported `Status: Started`,
+  `Driver Name: oem12.inf`, and no misnamed node. This is disposable-VM
+  test-signed install evidence only, not production signing. Service install
+  with `-DriverBridge`, driver-open verification, SCSI/IOCTL/runtime tests,
+  Driver Verifier, and uninstall/reinstall remain pending (`TEST_RESULTS.md`
+  section 10.14).
 
 ## 5. Remaining high-priority work
 

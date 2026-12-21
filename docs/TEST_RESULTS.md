@@ -33,6 +33,14 @@ service install, elevated installer execution, field-run reproduction here,
 TRIM/unmaps, reconnect, Wi-Fi/USB tethering, Android app build logs here, and
 storage benchmarks remain unverified.**
 
+Later-pass note (2026-12-21): on the disposable Azure-hosted Windows 11 test
+VM, the WDK driver built, was signed with a disposable test-only certificate,
+installed, and started as `ROOT\HYPERDRIVEVMD\0000` (`Status: OK`/`Started`,
+`oem12.inf`; section 10.14). This is test-only signing, not production. SCM
+service install, driver-bridge/SCSI runtime tests, Driver Verifier,
+uninstall/reinstall, Android build/device tests, and benchmarks remain
+unverified.
+
 This file separates what was actually executed here, what a user reported
 from an external field run (with the supplied log/diagnostics), historical
 results from other environments, and what remains unverified. Local tests
@@ -1625,3 +1633,66 @@ elevated PowerShell session; the script should remove `ROOT\SCSIADAPTER\0000`,
 create `ROOT\HYPERDRIVEVMD\0000`, bind, and report `Status=OK`. Capture the full
 script output plus `Get-PnpDevice` for `ROOT\HYPERDRIVEVMD*` and
 `pnputil /enum-devices /class SCSIAdapter`.
+
+### 10.14 Test-signed driver installed and started as ROOT\HYPERDRIVEVMD\0000 (2026-12-21)
+
+After pulling `3cbff38`, the operator reran the installer in elevated
+PowerShell on the disposable VM:
+
+```powershell
+.\driver\install-driver.ps1 -InfPath .\artifacts\driver\Release\x64\HyperDriveVmd\HyperDriveVmd.inf
+```
+
+`pnputil /add-driver` still reported the package already existed as `oem12.inf`
+and was up-to-date on `ROOT\SCSIADAPTER\0000`, returning exit code 259
+(warning only). The fixed installer then removed the misnamed node:
+
+```text
+==> Creating/binding the root-enumerated adapter (ROOT\HYPERDRIVEVMD)
+Removing mis-enumerated device node ROOT\SCSIADAPTER\0000 (hardware ID ROOT\HYPERDRIVEVMD, expected instance ID under ROOT\HYPERDRIVEVMD\).
+Microsoft PnP Utility
+
+Removing device:          ROOT\SCSIADAPTER\0000
+Device removed successfully.
+
+No existing device matches ROOT\HYPERDRIVEVMD (0xE000020B); creating a root-enumerated device node.
+Root-enumerated device node created; binding the driver package.
+
+==> Verifying the PnP device
+  ROOT\HYPERDRIVEVMD\0000  status=OK  class=SCSIAdapter  name=HyperDrive X Virtual Disk Adapter
+
+HyperDriveVmd adapter installed and started.
+```
+
+`Get-PnpDevice` confirmed the expected instance:
+
+```text
+InstanceId   : ROOT\HYPERDRIVEVMD\0000
+FriendlyName : HyperDrive X Virtual Disk Adapter
+Class        : SCSIAdapter
+Status       : OK
+Problem      : CM_PROB_NONE
+```
+
+`pnputil /enum-devices /class SCSIAdapter` listed only the four Microsoft SCSI
+adapters plus the new device (the misnamed `ROOT\SCSIADAPTER\0000` entry was
+gone):
+
+```text
+Instance ID:                ROOT\HYPERDRIVEVMD\0000
+Device Description:         HyperDrive X Virtual Disk Adapter
+Class Name:                 SCSIAdapter
+Class GUID:                 {4d36e97b-e325-11ce-bfc1-08002be10318}
+Manufacturer Name:          HyperDrive X Project
+Status:                     Started
+Driver Name:                oem12.inf
+```
+
+This is the first VM evidence that the test-signed `HyperDriveVmd` package
+installs, binds, and starts under the expected root-enumerated instance ID. It
+uses disposable-VM test signing only, not production signing. Still unverified:
+SCSI INQUIRY/READ CAPACITY/disk appearance, SCM service install with
+`-DriverBridge`, driver-open/IOCTL exchange, I/O, flush/unmap, Driver Verifier,
+surprise removal, and uninstall/reinstall. Next: run
+`installer\install-service.ps1 -DriverBridge` and capture the service log
+showing `opened driver ROOT\HYPERDRIVEVMD`.
