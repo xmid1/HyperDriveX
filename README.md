@@ -121,6 +121,19 @@ a Windows computer as the virtual disk host.
 > flush/UNMAP, Driver Verifier, real Android device/Keystore tests, benchmarks,
 > production signing, and independent review remain pending
 > (`docs/TEST_RESULTS.md` section 10.21).
+>
+> **VM later-pass (2026-12-22):** on the disposable Windows 11 test VM, the
+> test-only simulator (`.\scripts\virtual-phone.ps1 -VerifyIo -RunSeconds 15`)
+> auto-paired/connected to the already installed `HyperDriveXService` listening
+> on `127.0.0.1:47610` (`ACTIVE`, session `4077812123131524211`, remote disk
+> `2621440` × `4096`-byte blocks, max request `256`, read-write + TRIM, saved
+> paired-client fingerprint `6ebf82bb...`). FUA write + flush + readback at LBA
+> `2621439` and UNMAP-to-zero readback passed. This is same-VM loopback
+> control-API/simulator evidence only, not desktop-UI/cross-machine pairing,
+> real phone/APK/Keystore, or `CONFIGURE_DEVICE`/driver/SCSI/disk/I/O/Driver
+> Verifier evidence; the installed service binary was not confirmed rebuilt
+> from `82caf31` in this run, and the pending items remain pending
+> (`docs/TEST_RESULTS.md` section 10.22).
 
 ## What exists
 
@@ -296,6 +309,20 @@ code propagation. Only loopback on this host was exercised; no VM, real phone,
 APK/Keystore, SCSI/disk/NTFS, or benchmark evidence was added
 (`docs/TEST_RESULTS.md` section 10.21).
 
+Later-pass note (2026-12-22, VM): `HyperDriveXService` was already
+`Running`/`Automatic` and listening on `127.0.0.1:47610` (PID `3412`) on the
+disposable Windows 11 test VM, so the simulator used that installed service
+rather than starting a second console service. `.\scripts\virtual-phone.ps1
+-VerifyIo -RunSeconds 15` built the release simulator on the VM, auto-paired/
+connected (`ACTIVE`, session `4077812123131524211`, paired client fingerprint
+`6ebf82bb...`), and passed FUA write + flush + readback (committed sequence
+`1`) plus UNMAP-to-zero at LBA `2621439`. This is same-VM loopback control-API/
+simulator evidence only; it does not cover desktop-UI/cross-machine pairing,
+real phone/APK/Keystore/JNI, `CONFIGURE_DEVICE`, driver/SCSI/Disk Management/
+NTFS/I/O/Driver Verifier, persistence recovery on the VM, or benchmarks, and
+the installed service binary was not confirmed rebuilt from `82caf31` in this
+run (`docs/TEST_RESULTS.md` section 10.22).
+
 - `cargo build --workspace --release`: PASS; release binaries
   `target/release/hyperdrive-service.exe` (2,899,968 bytes, SHA-256
   `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`) and
@@ -407,8 +434,12 @@ directory (default `%LOCALAPPDATA%\HyperDriveX-VirtualPhone`), not under
 Android Keystore or Windows DPAPI; use it only for disposable local tests and
 not with real user data. `--verify-io` writes/flushes/reads/UNMAPs the last LBA
 through the service control API and requires a read-write store with TRIM
-enabled. Details and local smoke evidence are in
-[docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) section 10.21.
+enabled. If the installed `HyperDriveXService` is already listening on
+`127.0.0.1:47610`, use it (do not start a second service on the same port) or
+run a console service on another control port with a fresh data directory.
+Details, local loopback smoke evidence, and the same-VM run against the
+installed service are in [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) sections
+10.21-10.22.
 
 To try the iSCSI path (elevated, after the service is installed and a phone is
 connected), enable **iSCSI Target** in the desktop app and follow

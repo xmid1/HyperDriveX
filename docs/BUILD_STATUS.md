@@ -94,6 +94,21 @@ pairing/`CONFIGURE_DEVICE`/SCSI/I/O/flush/UNMAP, Driver Verifier, real Android
 device/Keystore tests, benchmarks, production signing, and independent review
 remain pending (`TEST_RESULTS.md` section 10.21).
 
+Sixth later-pass note (2026-12-22): on the disposable Azure-hosted Windows 11
+test VM, `HyperDriveXService` was `Running`/`Automatic` and listening on
+`127.0.0.1:47610` (PID `3412`). `.\scripts\virtual-phone.ps1 -VerifyIo
+-RunSeconds 15` built the test-only simulator release binary on the VM
+(`1m 09s`) and auto-paired/connected through the loopback control API (`ACTIVE`,
+session `4077812123131524211`, remote disk `2621440` × `4096`-byte blocks, max
+request `256`, read-write + TRIM; paired client fingerprint `6ebf82bb...`
+saved). `--verify-io` passed FUA write + flush + readback at LBA `2621439`
+(committed sequence `1`) and UNMAP-to-zero readback (`TEST_RESULTS.md` section
+10.22). This is same-VM control-API/simulator evidence only, not desktop-UI/
+cross-machine pairing, real phone/APK/Keystore/JNI, `CONFIGURE_DEVICE`,
+driver-bridge/SCSI/Disk Management/NTFS/IOCTL/I/O/Driver Verifier, VM restart
+recovery, or benchmarks; the installed service binary was not confirmed rebuilt
+from `82caf31` in this run, and the remaining pending items stay pending.
+
 - **User-reported field run (2026-12-19, not reproduced here):** console-mode
   service (`%LOCALAPPDATA%\HyperDriveX-Dev`), 1 GiB phone store
   (`262144 × 4096`-byte blocks) paired over ADB forwarding
@@ -269,7 +284,7 @@ remain pending (`TEST_RESULTS.md` section 10.21).
 | Windows DPAPI wrapper | TESTED | 2 tests on Windows; current-user DPAPI only |
 | Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 36 tests (19 unit incl. 4 iSCSI backend + 5 control-server tests, 5 `iscsi`, 11 runtime, 1 legacy exported as `hyperdrive_service::legacy::Service`); control server enforces loopback binds, a 16-connection default cap, and per-peer/global invalid-token limits; runtime includes transport-loss suspension and lazy `SESSION_RESET` reconnect through a cuttable loopback proxy, plus driver-bridge reconnect; `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run. Later-pass note (2026-12-21): 42 service tests pass locally after the SCM `argv[0]` fix (`b9d8b84`), and on the disposable VM `HyperDriveXService` started as LocalSystem and the bridge opened the test-signed driver/`GET_VERSION` (ABI v1, 0.3.0); steady-state IOCTL/SCSI runtime, restart/DPAPI persistence, ACL capture, Driver Verifier, uninstall/reinstall, and production signing remain unverified (`TEST_RESULTS.md` sections 10.15-10.16). Second later-pass note (2026-12-21): control API `status` and restart/DPAPI persistence are now VM-verified (`9cbdca2a93a71cafa011079dd88db167`, same fingerprint, bridge active and reopened; section 10.17); effective ACLs showed inherited `Users:(I)(RX)` on `control.token`/`identity.dpapi`, and after the installer's post-start ACL tightening was rerun, `icacls` confirmed explicit Administrators/SYSTEM `(F)` + Users `(R)` on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi`, no inherited ACEs (`vault.key.dpapi` absent; section 10.18); steady-state phone-driven IOCTL/SCSI runtime and production signing remain unverified |
 | Windows desktop app | TESTED (unit) + smoke | 11 unit tests; seven-section sidebar (incl. iSCSI Target with copied `iscsicli` commands); `wgpu`/DirectX 12 renderer (replaced `glow` after the VM RDP/Hyper-V OpenGL 1.1 failure); local launch smoke passes with window `HyperDrive X`, responsive, closes cleanly (367 workspace tests); no automated UI integration tests; VM launch of the wgpu build pending (`TEST_RESULTS.md` section 10.19) |
-| Test-only virtual phone simulator (`tools/virtual-phone`) | TESTED (local loopback host) | 8 integration tests; host-side file-backed phone reusing `hyperdrive-android-transport`, `hyperdrive-server`, `hyperdrive-storage`, `hyperdrive-secure-transport`, and `hyperdrive-control-api`; auto-pair/connect via control API plus manual `HDX1:` offer, FUA write/flush/readback/UNMAP `--verify-io`, persistent v1/v2 store and paired fingerprints, PowerShell wrapper. Local loopback service smokes pass (`TEST_RESULTS.md` section 10.21). **Test-only custody:** plain-file identity/volume key, not Keystore/DPAPI; does not replace real-phone/APK/VM/SCSI verification |
+| Test-only virtual phone simulator (`tools/virtual-phone`) | TESTED (host loopback + same-VM installed service) | 8 integration tests; host-side file-backed phone reusing `hyperdrive-android-transport`, `hyperdrive-server`, `hyperdrive-storage`, `hyperdrive-secure-transport`, and `hyperdrive-control-api`; auto-pair/connect via control API plus manual `HDX1:` offer, FUA write/flush/readback/UNMAP `--verify-io`, persistent v1/v2 store and paired fingerprints, PowerShell wrapper. Local loopback service smokes pass (`TEST_RESULTS.md` section 10.21). Later-pass note: on the disposable Windows 11 test VM, the simulator auto-paired/connected to the installed `HyperDriveXService` on `127.0.0.1:47610` (`ACTIVE`, session `4077812123131524211`) and `--verify-io` passed at LBA `2621439` (FUA write + flush, UNMAP readback all zeros; section 10.22). That is same-VM loopback control-API/simulator evidence only; installed service build revision was not confirmed. **Test-only custody:** plain-file identity/volume key, not Keystore/DPAPI; does not replace real-phone/APK/desktop-UI/SCSI verification |
 | IOCTL ABI header | TESTED (mirror) | C header layout matches Rust sizes asserted in `shared/windows-abi` tests; driver minor 3 / ABI v1 unchanged |
 | Storport miniport C source | IMPLEMENTED; UNVERIFIED | 0.3.0 64-slot FIFO multi-queue; syntax/warning-only compile with MSVC against stub WDK headers + 327-check host harness; no real WDK build/link/install/VM test. Later-pass note (2026-12-21): WDK build, test-only signing, install/start as `ROOT\HYPERDRIVEVMD\0000`, and service bridge open/`GET_VERSION` succeeded on the disposable VM; SCSI/IOCTL runtime and production signing remain unverified (`TEST_RESULTS.md` sections 10.14 and 10.16) |
 | Driver INF / vcxproj / scripts / VM plan | IMPLEMENTED; UNVERIFIED | 0.3.0.0 INF, PowerShell parses; non-admin guards exit 1; never executed elevated or with WDK. Later-pass note (2026-12-21): driver build/sign/install scripts and `install-service.ps1 -DriverBridge` ran elevated on the disposable VM; full VM test matrix, `install.ps1`, and uninstall remain unverified |
@@ -326,6 +341,19 @@ write/flush/readback/UNMAP verification, restart persistence/recovery, and the
 wrapper's relative-path/manual/exit-code handling (`TEST_RESULTS.md` section
 10.21). This adds host-side local evidence only; VM/phone/APK/SCSI/benchmark
 items remain pending.
+
+Later-pass note (2026-12-22, VM): on the disposable Windows 11 test VM, the
+simulator's wrapper built the release binary (`1m 09s`) and auto-paired/
+connected to the already-running installed `HyperDriveXService`
+(`127.0.0.1:47610`, PID `3412`): state `ACTIVE`, session
+`4077812123131524211`, remote disk `2621440` blocks of `4096` bytes, max request
+`256`, read-write + TRIM, paired client fingerprint `6ebf82bb...` saved.
+`--verify-io` passed at LBA `2621439` (FUA write + flush, committed sequence
+`1`; UNMAP readback all zeros; `TEST_RESULTS.md` section 10.22). Same-VM
+loopback control-API/simulator evidence only: no desktop UI/cross-machine
+pairing, real phone/APK/Keystore/JNI, driver/SCSI/disk/NTFS/I/O/Driver Verifier,
+VM restart recovery, or benchmarks, and the service binary was not confirmed
+rebuilt from `82caf31` in this run.
 
 Additional 2026-12-20 CI/JVM validation:
 
@@ -556,7 +584,15 @@ Verified on this host:
   Local loopback release smokes verified console service auto-pair/connect,
   FUA write/flush/readback/UNMAP verification, restart persistence, and wrapper
   manual/relative-path/exit-code behavior; test-only plain-file identity/key
-  custody, not Keystore/DPAPI, and no VM/phone/APK/SCSI evidence.
+  custody, not Keystore/DPAPI, and no VM/phone/APK/SCSI evidence. Later-pass
+  note (2026-12-22, VM): on the disposable VM, the same simulator auto-paired/
+  connected to the installed `HyperDriveXService` on `127.0.0.1:47610`
+  (`ACTIVE`, session `4077812123131524211`) and passed FUA write + flush +
+  readback and UNMAP-to-zero at LBA `2621439` (`TEST_RESULTS.md` section
+  10.22). This is same-VM control-API/simulator evidence only, not desktop-UI/
+  cross-machine pairing, real phone/APK/Keystore/JNI, driver/SCSI/Disk
+  Management/NTFS/IOCTL/I/O/Driver Verifier, or benchmark evidence; the
+  installed service binary revision was not confirmed.
 - `cargo build --workspace --release` succeeds (service 2,899,968 bytes,
   SHA-256 `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
   desktop 7,499,776 bytes, SHA-256
@@ -908,7 +944,14 @@ loopback smokes in `TEST_RESULTS.md` section 10.21), but it does not close the
 real Android app/Keystore/APK, VM pairing/`CONFIGURE_DEVICE`/SCSI/NTFS, Driver
 Verifier, real iSCSI Initiator, benchmark, production signing, HLK/update, or
 independent security-review items above. Its file-backed identity and volume
-key are explicitly test-only custody.
+key are explicitly test-only custody. Later-pass note (2026-12-22, VM): a
+same-VM simulator run against the installed `HyperDriveXService` on
+`127.0.0.1:47610` established `ACTIVE` control-API pair/connect and passed
+FUA write + flush + readback plus UNMAP-to-zero remote verification
+(`TEST_RESULTS.md` section 10.22); it is control-API/simulator evidence only
+and does not close any real-phone/APK/Keystore/JNI, desktop-UI/cross-machine,
+driver-bridge/SCSI/NTFS/I/O/Driver Verifier, benchmark, production signing,
+HLK/update, or independent-review item above.
 
 See `TEST_RESULTS.md` for command evidence, `KNOWN_LIMITATIONS.md` for limits,
 `AUDIT_AND_ROADMAP.md` for the full Arabic audit, and `DRIVER_DESIGN.md` +

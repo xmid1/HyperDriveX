@@ -81,6 +81,19 @@ read/UNMAP through the service control API) are host-side evidence only
 (`TEST_RESULTS.md` section 10.21). VM pairing/SCSI evidence, real device
 Keystore tests, production signing, and independent review remain pending.
 
+Fourth later-pass note (2026-12-22, VM): on the disposable Windows 11 test VM,
+the test-only simulator auto-paired/connected through the loopback control API
+to the already-installed `HyperDriveXService` on `127.0.0.1:47610` (`ACTIVE`,
+session `4077812123131524211`, paired client fingerprint `6ebf82bb...`) and
+passed FUA write + flush + readback plus UNMAP-to-zero verification at LBA
+`2621439` (`TEST_RESULTS.md` section 10.22). This confirms the simulator and
+installed service's control-API pairing/remote-I/O path in a same-VM loopback
+setup only; it does not change the plain-file custody warning, and desktop-UI/
+cross-machine pairing, real phone/APK/Keystore/JNI, `CONFIGURE_DEVICE`,
+driver-bridge/SCSI/disk/NTFS/IOCTL/I/O/Driver Verifier, production signing,
+and independent review remain pending. The installed service binary was not
+confirmed rebuilt from `82caf31` during that run.
+
 Date: 2026-12-20
 
 ## 1. Security goals
@@ -598,6 +611,16 @@ Implemented in `windows/encryption` and `android/storage-engine`
   cross-machine pairing (`--no-auto-pair`) avoids giving the simulator the
   service token and uses only the one-time `HDX1:` offer pasted into the
   desktop app; the advertised host/port must still be reachable by the desktop.
+- **VM evidence (2026-12-22 later pass).** On the disposable Windows 11 test
+  VM, the simulator ran in the same loopback control-API flow against the
+  already-installed `HyperDriveXService` on `127.0.0.1:47610` (`--verify-io`,
+  session `4077812123131524211`, `ACTIVE`, paired client fingerprint
+  `6ebf82bb...`); it passed FUA write + flush + readback and UNMAP-to-zero
+  verification at LBA `2621439` (`TEST_RESULTS.md` section 10.22). This is
+  same-VM loopback control-API/simulator evidence only: the plain-file custody
+  risk above is unchanged, and it is not desktop-UI/cross-machine pairing,
+  real Android/Keystore/APK/JNI, or driver/SCSI/disk/NTFS/I/O/Driver Verifier
+  evidence.
 
 ## 8. Kernel interface security (design and current state)
 
@@ -745,9 +768,15 @@ Diagnostic bundles and scrubbing do not exist yet.
   Local loopback release smokes additionally verified the console service with
   the simulator (auto-pair/connect, FUA write/flush/readback/UNMAP, restart
   persistence/recovery, and PowerShell wrapper behavior; `TEST_RESULTS.md`
-  section 10.21). These are host-side tests only; plain-file key custody is
-  explicitly test-only, and real Android/Keystore and VM/SCSI verification
-  remain pending.
+  section 10.21). Later-pass note (2026-12-22, VM): a same-VM loopback
+  control-API run against the installed `HyperDriveXService` also verified
+  auto-pair/connect (`ACTIVE`, session `4077812123131524211`) and FUA write +
+  flush + readback plus UNMAP-to-zero at LBA `2621439` (`TEST_RESULTS.md`
+  section 10.22). These remain simulator tests only; plain-file key custody is
+  explicitly test-only, and real Android/Keystore/APK/JNI, desktop-UI/
+  cross-machine pairing, and driver/SCSI/IO/Driver Verifier verification remain
+  pending (the installed service binary was not confirmed rebuilt in that VM
+  run).
 - Dependency/secret scans in CI; not configured yet (the 2026-12-20 workflow
   has no audit/secret-scan job); no secrets in repository.
 - CI workflow coverage limits: the workflow runs fmt/clippy/tests/release on
@@ -826,6 +855,7 @@ Diagnostic bundles and scrubbing do not exist yet.
     files without Keystore/DPAPI/ACL hardening and can read the service
     `control.token` for same-machine auto-pair. This is local development/
     test-only tooling; using it with real data, sharing its directory, or
-    treating its loopback smoke evidence as Android/VM/SCSI verification would
-    be a misuse. Real-device Keystore, APK/JNI, VM pairing/SCSI, and production
-    signing evidence remain pending.
+    treating its loopback or same-VM control-API/simulator evidence as Android
+    or driver/SCSI verification would be a misuse. Real-device
+    Keystore/APK/JNI, desktop-UI/cross-machine pairing, driver/SCSI/IO/Driver
+    Verifier, and production signing evidence remain pending.

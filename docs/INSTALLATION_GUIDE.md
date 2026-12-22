@@ -122,6 +122,20 @@ verification. VM pairing/connect/`CONFIGURE_DEVICE`/SCSI evidence, Driver
 Verifier, real Android device/Keystore tests, benchmarks, and production
 signing remain pending.
 
+Ninth later-pass note (2026-12-22): on the disposable Windows 11 test VM,
+`HyperDriveXService` was already `Running`/`Automatic` and listening on
+`127.0.0.1:47610` (PID `3412`). `.\scripts\virtual-phone.ps1 -VerifyIo
+-RunSeconds 15` built the test-only simulator release binary and auto-paired/
+connected to the installed service (`ACTIVE`, session `4077812123131524211`,
+remote disk `2621440` blocks of `4096` bytes, max request `256`, read-write +
+TRIM), saving the service's paired-client fingerprint `6ebf82bb...`; FUA
+write + flush + readback at LBA `2621439` and UNMAP-to-zero readback passed
+(`TEST_RESULTS.md` section 10.22). This is same-VM loopback control-API/
+simulator evidence only, not desktop-UI/cross-machine pairing, a real
+phone/APK/Keystore, or driver-bridge/SCSI/disk/NTFS/I/O/Driver Verifier
+evidence; the installed service binary was not confirmed rebuilt from
+`82caf31` in this run, and the remaining pending items stay pending.
+
 Date: 2026-12-20
 
 ## 1. What exists
@@ -269,6 +283,12 @@ $dir = Join-Path $env:TEMP ("hdx-dev-" + [guid]::NewGuid().ToString("N").Substri
 .\scripts\virtual-phone.ps1 -ServiceDataDir $dir -ControlAddr 127.0.0.1:47610 -VerifyIo -RunSeconds 15
 ```
 
+If the installed `HyperDriveXService` is already running on `127.0.0.1:47610`,
+do not start a second service on that port: use the running service (its
+`control.token` is in `%ProgramData%\HyperDriveX`) or start a console service on
+another free control port with a fresh data directory and matching
+`-ControlAddr`.
+
 Manual/cross-machine pairing (for example from the desktop app on the
 disposable test VM to a simulator on another host): pass `-ManualPair` and an
 address reachable by the desktop, paste the printed `HDX1:...` code into the
@@ -288,7 +308,9 @@ wrapper flags mirror `hyperdrive-virtual-phone.exe --help` (`-CapacityMiB`,
 `-JournalBytes`, `-CheckpointBytes`, `-Plaintext`, `-ReadOnly`, `-NoTrim`,
 `-DeviceName`, `-PairName`, `-BindAddr`, `-Port`, `-ControlTokenFile`,
 `-AutoPairWaitSecs`). Local loopback smoke evidence is in `TEST_RESULTS.md`
-section 10.21; it does not replace real-phone/APK/Keystore or VM/SCSI testing.
+section 10.21, and same-VM auto-pair/connect plus `--verify-io` against the
+installed service is in section 10.22; neither replaces real-phone/APK/Keystore
+or driver/SCSI testing.
 
 ## 3. Windows installation (elevated; scripts unverified end-to-end)
 
@@ -539,7 +561,7 @@ the app.
   `hyperdrive-virtual-phone` with a data directory, auto-pair (when a readable
   service `control.token` is supplied), or manual `HDX1:` pairing; relative
   paths resolve from the caller's working directory and cargo's exit code is
-  propagated. See section 2.1 and `TEST_RESULTS.md` section 10.21.
+  propagated. See section 2.1 and `TEST_RESULTS.md` sections 10.21-10.22.
 - Root `install.sh` — safe local POSIX developer helper: runs fmt, clippy, tests,
   and `cargo build --release -p hyperdrive-service`, then prints Windows
   installation instructions. It downloads nothing and changes no system files.
@@ -642,4 +664,13 @@ persistence, and wrapper relative-path/manual/exit-code behavior
 custody is test-only (not Keystore/DPAPI) and these are local loopback results
 only; VM pairing/connect/`CONFIGURE_DEVICE`/SCSI/I/O/flush/UNMAP, Driver
 Verifier, real Android device/Keystore tests, benchmarks, production signing,
-and independent review remain pending.
+and independent review remain pending. Ninth later-pass note (2026-12-22): on
+the disposable VM, the test-only simulator auto-paired/connected to the already
+installed `HyperDriveXService` on `127.0.0.1:47610` (`ACTIVE`, session
+`4077812123131524211`, paired client fingerprint `6ebf82bb...`) and
+`--verify-io` passed FUA write + flush + readback and UNMAP-to-zero at LBA
+`2621439` (`TEST_RESULTS.md` section 10.22). This is same-VM loopback
+control-API/simulator evidence only; desktop UI/cross-machine pairing,
+real-phone/APK/Keystore, `CONFIGURE_DEVICE`/driver-bridge/SCSI/I/O/Driver
+Verifier, benchmarks, production signing, and independent review remain
+pending.

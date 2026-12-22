@@ -471,7 +471,14 @@ Later-pass note (2026-12-22): workspace total is now **383 passed, 0 failed,
 tests; the simulator reuses `android/transport`, `android/server`, and
 `android/storage-engine` from the host for local loopback service tests, but it
 does not exercise the Android app/Keystore/JNI/JVM/NDK path and does not change
-device verification status (`TEST_RESULTS.md` section 10.21).
+device verification status (`TEST_RESULTS.md` section 10.21). Later-pass note
+(2026-12-22, VM): the same test-only simulator auto-paired/connected through
+the loopback control API to the installed `HyperDriveXService` on the
+disposable Windows 11 test VM (`ACTIVE`, session `4077812123131524211`) and
+passed one-LBA FUA write + flush + readback plus UNMAP-to-zero verification
+(`TEST_RESULTS.md` section 10.22). This is same-VM simulator/control-API
+evidence only; it does not exercise Android Keystore/JNI/JVM/NDK, the Android
+app, or device power-cut behavior, and device verification status is unchanged.
 Earlier on Linux (2026-12-18, before the additional v2/Windows/iSCSI tests were
 added) 157 Rust tests passed, 7 Android JVM
 unit tests passed (5 capacity + 2 pairing fingerprint formatting), native

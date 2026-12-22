@@ -94,7 +94,17 @@ tests), and local loopback release smokes verified console service
 auto-pair/connect, FUA write/flush/readback/UNMAP verification, restart
 persistence, and wrapper behavior. Its plain-file identity/volume-key custody is
 test-only (not Android Keystore/DPAPI), and VM/phone/APK/SCSI/benchmark
-verification remains pending (`TEST_RESULTS.md` section 10.21).
+verification remains pending (`TEST_RESULTS.md` section 10.21). Fifth
+later-pass note (2026-12-22, VM): on the disposable Windows 11 test VM, the
+simulator auto-paired/connected through the loopback control API to the
+already-installed `HyperDriveXService` on `127.0.0.1:47610` (`ACTIVE`, session
+`4077812123131524211`, paired client fingerprint `6ebf82bb...`) and passed FUA
+write + flush + readback plus UNMAP-to-zero at LBA `2621439`
+(`TEST_RESULTS.md` section 10.22). This is same-VM control-API/simulator
+evidence only; desktop-UI/cross-machine pairing, real phone/APK/Keystore/JNI,
+`CONFIGURE_DEVICE`/driver-bridge/SCSI/I/O/Driver Verifier, and benchmarks
+remain pending, and the installed service binary was not confirmed rebuilt
+from `82caf31` in that run.
 
 Date: 2026-12-20
 
@@ -686,7 +696,12 @@ host-side service pairing/connect/remote-I/O tests without an Android device
 (8 tests; local loopback smokes in `TEST_RESULTS.md` section 10.21). It is
 development/test tooling only, uses plain-file identity/volume-key custody (not
 Keystore/DPAPI), and does not replace real-phone/APK, VM/SCSI, or benchmark
-verification.
+verification. Later-pass note (2026-12-22, VM): a same-VM loopback control-API
+run against the installed `HyperDriveXService` established `ACTIVE`
+pair/connect and FUA write + flush + readback plus UNMAP-to-zero remote
+verification (`TEST_RESULTS.md` section 10.22); it is simulator/control-API
+evidence only and does not replace real-phone/APK, desktop-UI/cross-machine
+pairing, driver/SCSI/I/O, or benchmark verification.
 
 ## 14. Principal risks
 

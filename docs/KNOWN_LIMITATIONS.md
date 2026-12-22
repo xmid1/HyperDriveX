@@ -523,8 +523,15 @@ exists.
   round-trip through the service control API (read-write + TRIM required), not
   NTFS, SCSI, driver, VM, reconnect, or performance behavior. The simulator and
   wrapper have only local loopback smoke evidence on this host
-  (`TEST_RESULTS.md` section 10.21); running them on the VM or using them as
-  Android CI/device evidence remains pending.
+  (`TEST_RESULTS.md` section 10.21); on the disposable VM, a later same-VM
+  loopback control-API run against the installed service established
+  auto-pair/connect (`ACTIVE`) and one-LBA FUA write/flush/readback/UNMAP
+  verification (section 10.22), but did not exercise the desktop UI or
+  cross-machine pairing, real phone/APK/Keystore/JNI, `CONFIGURE_DEVICE`,
+  driver/SCSI/disk/NTFS/I/O/Driver Verifier, VM restart recovery, or
+  benchmarks, and the installed service binary was not confirmed rebuilt in
+  that run. Using the simulator as Android CI/device or driver/SCSI evidence
+  remains invalid.
 
 ## 6. Storage, encryption, and data safety
 
@@ -738,3 +745,18 @@ exists.
   benchmarks, production signing, HLK/update work, and independent review
   remain unverified. No full workspace release build or Linux/cross-platform CI
   run was performed for this pass.
+- Later-pass note (2026-12-22, VM): on the disposable Windows 11 test VM, the
+  test-only simulator's wrapper built the release binary (`1m 09s`) and
+  auto-paired/connected to the already-running installed `HyperDriveXService`
+  on `127.0.0.1:47610` (PID `3412`, `Running`/`Automatic`): `ACTIVE` session
+  `4077812123131524211`, remote disk `2621440` blocks of `4096` bytes (`0`
+  allocated, max request `256`), read-write + TRIM, paired client fingerprint
+  `6ebf82bb...`; `--verify-io` passed at LBA `2621439` after FUA write + flush
+  (`committed sequence 1`) and UNMAP readback was all zeros
+  (`TEST_RESULTS.md` section 10.22). This is same-VM loopback control-API/
+  simulator evidence only, not desktop-UI/cross-machine pairing, real
+  Android/Keystore/APK/JNI, `CONFIGURE_DEVICE`/driver/SCSI/Disk Management/
+  NTFS/I/O/Driver Verifier, VM restart recovery, or benchmark evidence; the
+  installed service binary was not confirmed rebuilt from `82caf31` in that
+  run. No full workspace release build or Linux/cross-platform CI run was
+  performed on the VM for this pass.

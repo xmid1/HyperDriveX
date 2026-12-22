@@ -144,6 +144,28 @@ real-phone/APK verification. VM pairing/`CONFIGURE_DEVICE`/SCSI/I/O/flush/UNMAP,
 Driver Verifier, real Android device/Keystore tests, benchmarks, production
 signing, and independent review remain pending (section 10.21).
 
+Ninth later-pass note (2026-12-22): on the disposable Azure-hosted Windows 11
+test VM (`C:\HyperDriveX`, user `xmidleg`), after pulling `82caf31`,
+`Get-NetTCPConnection -LocalPort 47610 -State Listen` showed the installed
+`hyperdrive-service` (PID `3412`) listening on `127.0.0.1:47610`, and
+`HyperDriveXService` was `Running`/`Automatic`. Because that port is owned by
+the installed service, this run used it directly rather than starting a second
+console service. `.\scripts\virtual-phone.ps1 -VerifyIo -RunSeconds 15` built
+the test-only simulator release binary on the VM (`1m 09s`) and auto-paired/
+connected through the loopback control API: session `4077812123131524211`,
+state `ACTIVE`, remote disk `2621440 blocks of 4096 bytes (0 allocated), max
+request 256 blocks`, read-write/TRIM enabled, with the service's paired-client
+fingerprint `6ebf82bbffee9dd3a30d25ba0687a1c7ca5a4629fb396ac72eb0c0e9bcb8f9d5`
+saved by the simulator. `--verify-io` passed at LBA `2621439` (FUA write +
+flush, committed sequence `1`) and the UNMAP readback was all zeros
+(section 10.22). This is same-VM loopback control-API/simulator evidence
+against the installed service, not desktop-UI/cross-machine pairing, real
+phone/APK/Keystore/JNI, `CONFIGURE_DEVICE`, driver-bridge/SCSI/Disk
+Management/NTFS/IOCTL/I/O/Driver Verifier, persistence recovery on the VM, or
+performance evidence; the installed service binary was not confirmed rebuilt
+from `82caf31` during this run, and the remaining pending items below are
+unchanged.
+
 This file separates what was actually executed here, what a user reported
 from an external field run (with the supplied log/diagnostics), historical
 results from other environments, and what remains unverified. Local tests
@@ -2501,3 +2523,71 @@ durability. Running the simulator on the disposable VM (for example to test the
 desktop-to-service pairing/connect UI without the physical phone) also remains
 pending. File-backed identity/volume key custody is test-only and does not
 change the production security model.
+
+### 10.22 VM simulator auto-pair/connect and remote verification against installed service (2026-12-22; same-VM control-API/simulator evidence only)
+
+On the disposable Azure-hosted Windows 11 test VM (`C:\HyperDriveX`, user
+`xmidleg`), after pulling `82caf31`, the pre-check confirmed the installed
+service was already listening on the loopback control port:
+
+```text
+Address    Port  PID Process
+-------    ----  --- -------
+127.0.0.1 47610 3412 hyperdrive-service
+
+Name                Status StartType
+----                ------ ---------
+HyperDriveXService Running Automatic
+```
+
+Because the installed `HyperDriveXService` owns `127.0.0.1:47610`, a second
+console service must not be started on that port; this run used the running
+installed service directly. Command:
+
+```powershell
+.\scripts\virtual-phone.ps1 -VerifyIo -RunSeconds 15
+```
+
+- The wrapper built the test-only simulator in release mode on the VM
+  (`Finished 'release' profile [optimized] target(s) in 1m 09s`) and ran
+  `target\release\hyperdrive-virtual-phone.exe --data-dir
+  C:\Users\xmidleg\AppData\Local\HyperDriveX-VirtualPhone --verify-io
+  --run-seconds 15`.
+- Simulator startup printed the test-only custody warning, opened/created its
+  default data directory as encrypted `format v2 (encrypted, key epoch 1)`,
+  `2621440` blocks (`10240 MiB` of `4096`-byte blocks), journal/checkpoint
+  `4194304` bytes, max request `256` blocks, device `HyperDrive Mobile` (serial
+  `959005e8300939f05d81bce76799a901`), identity device id
+  `2d2e264aa42064d671ca2ee1b62832a1` / fingerprint
+  `a248446ec0a5a2a25ce7005fb3bbe3903b7e0091e2cccf38953431e5ad1ce029`, listener
+  `0.0.0.0:0` advertised as `127.0.0.1:51205`, policy `read-write, TRIM
+  enabled`, `Paired clients : 0 loaded (0 persisted)`, and recovery
+  `generation 1, recovered transactions 0, replayed 0 bytes, tail discarded
+  false`.
+- It created a one-time `HDX1:` pairing offer (saved to `pairing_offer.txt`,
+  endpoint `127.0.0.1:51205`) and auto-paired with the Windows service at
+  `127.0.0.1:47610` through the loopback control API. Output reported
+  `Pairing and connection established.`, paired server `HyperDrive Virtual
+  Phone (a248446e...)`, connection `session 4077812123131524211, state ACTIVE,
+  endpoint 127.0.0.1:51205`, remote disk `2621440 blocks of 4096 bytes (0
+  allocated), max request 256 blocks`, and policy `read-write, TRIM enabled`.
+- The simulator saved paired client fingerprint
+  `6ebf82bbffee9dd3a30d25ba0687a1c7ca5a4629fb396ac72eb0c0e9bcb8f9d5` (the
+  installed service's identity fingerprint observed in section 10.17).
+- `--verify-io` passed at LBA `2621439` with `4096`-byte blocks: write/readback
+  matched after FUA write + flush (`committed sequence 1`), then 1 block was
+  UNMAPped and the readback returned all zeros. The run ended with `Virtual
+  phone stopped.`
+
+Scope and limits: this is same-VM loopback control-API/simulator evidence
+against the installed `HyperDriveXService`, not desktop-UI pairing,
+cross-machine/Tailscale networking, a real Android phone/APK/JNI/Keystore, or
+`CONFIGURE_DEVICE`/driver-bridge/SCSI/Disk Management/NTFS/IOCTL/I/O/Driver
+Verifier behavior. The installed service binary was already running (PID
+`3412`) and was not confirmed rebuilt from `82caf31` during this run; the VM
+simulator store was not restarted/reopened for a persistence-recovery check in
+this run; and no VM desktop rebuild/launch, full workspace release build,
+Linux/cross-platform CI run, uninstall/reinstall, benchmark, or power-loss test
+was performed. The simulator's plain-file identity/volume-key custody remains
+test-only and does not change the production security model; section 10.21 and
+the remaining pending items are unchanged.
