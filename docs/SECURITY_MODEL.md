@@ -66,6 +66,21 @@ ACEs (`vault.key.dpapi` absent, branch unverified; `TEST_RESULTS.md` section
 10.18). Steady-state phone-driven SCSI/IOCTL runtime, the driver device ACL,
 production attestation/HLK, and independent review remain unverified.
 
+Third later-pass note (2026-12-22): added a **test-only** host-side virtual
+phone simulator (`tools/virtual-phone`, `scripts/virtual-phone.ps1`) for local
+service/desktop development and loopback tests. It deliberately stores device
+identity (`identity.bundle`), encrypted-store `volume.key`, paired-client
+fingerprints, and the active pairing offer as plain files in its data directory
+(no Android Keystore, Windows DPAPI, or dedicated ACL hardening). Anyone who
+can read that directory can steal the simulator identity/volume key or active
+one-time `HDX1:` code; use disposable local test directories only, never real
+data, and never commit/share them. This tool does not alter the production
+Android/Windows custody model and does not replace real phone/APK/Keystore
+verification; local loopback smokes (auto-pair/connect and FUA write/flush/
+read/UNMAP through the service control API) are host-side evidence only
+(`TEST_RESULTS.md` section 10.21). VM pairing/SCSI evidence, real device
+Keystore tests, production signing, and independent review remain pending.
+
 Date: 2026-12-20
 
 ## 1. Security goals
@@ -107,6 +122,7 @@ Date: 2026-12-20
 | Block data and journal at rest | Format v2 AES-256-GCM for data slots, journal payloads, and checkpoints; HMAC-SHA256-authenticated superblocks with a persisted monotonic nonce allocator; optional external rollback-anchor APIs (`RollbackAnchor`/reference `AnchorFile`) and whole-store `rekey_with_key`/`rekey_with_password` in the storage core. Windows vault uses format v2; the Android JNI boundary now exposes encrypted v2 create/open plus status getters, and the app creates/opens new stores as encrypted v2 with a Keystore-wrapped volume key while existing legacy plaintext-v1 stores still open unencrypted (Kotlin/Java uncompiled and device-untested here) | Whole-file rollback to an older coherent snapshot is not detectable without trusted external state; `AnchorFile` is a reference checksummed file, not a hardware root of trust; anchors/rekey are not wired into the vault, JNI, or Android app; rekey is a host-tested whole-file temp+rename rewrite; no Android v1→v2 migration or encrypted/plaintext fallback |
 | Android device identity bundle | AES-256-GCM wrapped by Android Keystore key in app-private preferences; `to_bundle()` returns `Zeroizing<Vec<u8>>` and `from_der` verifies the private key matches the certificate | Key is not a non-exportable Keystore TLS key; untested on device; Keystore not always hardware-backed |
 | Android volume key | Random 256-bit volume key wrapped by an Android Keystore AES-256-GCM key (`hyperdrive_volume_wrapping_key`; Base64 blob in `hyperdrive_secrets`/`wrapped_volume_key`, 62 bytes, version 1, 12-byte IV, 32-byte ciphertext + 16-byte tag, AAD `HDX-VOLUME-KEY-V1`); used for new format-v2 stores; cleared on erase; app passes it only to `nativeOpenServerEncrypted` and zeroes the Java array in `finally`, while JNI holds its copy in `Zeroizing<Vec<u8>>` | Kotlin/Java code uncompiled and device-untested here; Keystore may be software-backed on some devices; raw unwrapped key lives in app/native process memory while the store is open and raw `[u8; 32]` copies inside `storage-engine` are not yet explicitly zeroized; legacy plaintext-v1 stores have no wrapped key and are not migrated; no anchors/rekey UI |
+| Test-only virtual phone state (`tools/virtual-phone`) | Simulator-only data directory for local tests: `identity.bundle`, `volume.key` (encrypted mode), `paired_clients.txt`, and active `pairing_offer.txt` are plain files with normal filesystem permissions; optional service `control.token` is read only for same-machine control-API auto-pair | **Not production custody:** no Android Keystore, DPAPI, or dedicated ACL protection; anyone reading the data directory can copy the identity/volume key or active one-time pairing code. Use disposable directories only, never real user data, never commit/share; does not replace real Android device/APK/Keystore verification |
 | Windows service identity | `identity.dpapi` protected with current-user DPAPI (no `CRYPTPROTECT_LOCAL_MACHINE`); identity bundle zeroized in memory and key-match validated on import | Under LocalSystem, DPAPI is machine/service-account bound; not portable between accounts. Later-pass note (2026-12-21): `HyperDriveXService` ran as LocalSystem on the disposable VM, generated DPAPI identity `9cbdca2a93a71cafa011079dd88db167`, and after a service restart unprotected it with the same identity/fingerprint without generating a new one (`TEST_RESULTS.md` section 10.17); observed `Users:(I)(RX)` inheritance on the blob was fixed by installer post-start ACL tightening, verified on the VM (`identity.dpapi` = Administrators/SYSTEM `(F)` only, no inherited ACEs; section 10.18) |
 | Windows control token | `control.token` (64 hex), compared in constant time; server rejects non-loopback binds inside `start_with_config`; caps concurrent connections (default 16) and rate-limits invalid tokens per peer/global (defaults 5 per 60 s and 32 global, up to 64 tracked peer buckets); client rejects non-loopback addresses before dialing | Installer grants local `Users` read on the token so the desktop app can connect; any local user who reads it can command the service. A valid token always bypasses the invalid-token limiter, loopback peers share `127.0.0.1` (so the per-peer budget is effectively host-wide), and there is no per-user authorization or protection for a leaked valid token. Later-pass note (2026-12-21): on the disposable VM fresh `control.token` inherited `Users:(I)(RX)` (not explicit `R`) because the service creates it after the installer's pre-start grant; the installer now re-applies `/inheritance:r` with explicit `Users:R` after startup, verified on the VM (`control.token` = Administrators/SYSTEM `(F)` + Users `(R)`, no inherited ACEs; `TEST_RESULTS.md` sections 10.17-10.18) |
 | Windows vault key | Argon2id password-derived 32-byte key, or random 32-byte key stored as DPAPI blob (`vault.key.dpapi`); `KeyHierarchy`/`Vault` helpers are isolated in `hyperdrive_encryption::legacy`, use RFC 5869 HKDF-SHA256 epoch derivation, and implement `ZeroizeOnDrop` | Wrong-key/corrupt data returns error; losing key/password is unrecoverable; helper epoch keys changed vs older SHA-256 builds and helpers are in-memory/legacy with no persisted derivation compatibility to preserve; vault does not expose rekey/anchor wiring |
@@ -552,6 +568,37 @@ Implemented in `windows/encryption` and `android/storage-engine`
   unverified; the target still has no CHAP and remains loopback-only, so the
   local trust boundary above is unchanged.
 
+### 7.5 Test-only virtual phone simulator (`tools/virtual-phone`)
+
+- **Purpose and non-production status.** The host-side simulator exists to
+  exercise the real Android transport/server/storage crates and the Windows
+  service control API locally without an Android phone or emulator. It is
+  test-only tooling, not a third user-facing app and not an Android runtime;
+  local loopback smokes do not replace real-phone/APK/Keystore or VM/SCSI
+  verification.
+- **Plain-file custody risk.** `identity.bundle` (private key + certificate)
+  and, for encrypted stores, the raw 32-byte `volume.key` are stored unencrypted
+  as ordinary files in the simulator data directory (default
+  `%LOCALAPPDATA%\HyperDriveX-VirtualPhone`); `paired_clients.txt` and the
+  active one-time `HDX1:` code in `pairing_offer.txt` are also plain files.
+  There is no Android Keystore/Windows DPAPI wrapping and no dedicated ACL
+  tightening. Because format-v2 at-rest encryption uses a separately generated
+  Windows service vault key, a copied simulator directory does not expose the
+  service vault, but it does expose the fake phone's TLS identity, volume key,
+  paired-client list, and any live pairing code. Treat simulator directories as
+  disposable local test state: do not place real data there, do not commit or
+  sync them, delete them when finished, and do not reuse simulator identities
+  as production credentials.
+- **Control-token access.** Same-machine auto-pair reads the service's
+  `control.token` (from `--service-data-dir`, `--control-token-file`, or the
+  default data directory) and uses its existing local-user trust exposure to
+  issue `Pair`/`Connect`/remote-I/O verification commands. `--verify-io`
+  performs a write/FUA/flush/read/UNMAP round-trip through the service control
+  API, so point it only at a disposable service/phone store. Manual
+  cross-machine pairing (`--no-auto-pair`) avoids giving the simulator the
+  service token and uses only the one-time `HDX1:` offer pasted into the
+  desktop app; the advertised host/port must still be reachable by the desktop.
+
 ## 8. Kernel interface security (design and current state)
 
 The Windows peer and Android device are untrusted from the kernel's point of
@@ -691,6 +738,16 @@ Diagnostic bundles and scrubbing do not exist yet.
   output, TRIM verification (`unmaps=0`), reconnect/read-only tests, iSCSI PDU
   fuzzing, and any authentication design if non-loopback or multi-user use is
   ever considered.
+- Test-only virtual phone simulator (`tools/virtual-phone`): 8 host/loopback
+  integration tests cover encrypted/plaintext persistence, paired-client
+  fingerprint persistence and strict parsing, offer refresh/clear, control-API
+  auto-pair/connect, remote I/O verification, and control-token validation.
+  Local loopback release smokes additionally verified the console service with
+  the simulator (auto-pair/connect, FUA write/flush/readback/UNMAP, restart
+  persistence/recovery, and PowerShell wrapper behavior; `TEST_RESULTS.md`
+  section 10.21). These are host-side tests only; plain-file key custody is
+  explicitly test-only, and real Android/Keystore and VM/SCSI verification
+  remain pending.
 - Dependency/secret scans in CI; not configured yet (the 2026-12-20 workflow
   has no audit/secret-scan job); no secrets in repository.
 - CI workflow coverage limits: the workflow runs fmt/clippy/tests/release on
@@ -764,3 +821,11 @@ Diagnostic bundles and scrubbing do not exist yet.
     containment catches Rust unwinds only.
     `session_gate` serves one active HDP session at a time (extra paired clients
     wait and occupy connection slots), and loopback peers share `127.0.0.1`.
+13. The test-only virtual phone simulator (`tools/virtual-phone`) stores its
+    fake identity, volume key, paired-client list, and active offer in plain
+    files without Keystore/DPAPI/ACL hardening and can read the service
+    `control.token` for same-machine auto-pair. This is local development/
+    test-only tooling; using it with real data, sharing its directory, or
+    treating its loopback smoke evidence as Android/VM/SCSI verification would
+    be a misuse. Real-device Keystore, APK/JNI, VM pairing/SCSI, and production
+    signing evidence remain pending.

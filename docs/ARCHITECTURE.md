@@ -84,7 +84,17 @@ local Intel Vulkan driver; the local release build (14,295,552 bytes, SHA-256
 `B48EB22B9B5670CA0EB7F582D22039045126301C6FBC0A8E8798BE228E4E9721`) passes
 check/fmt/clippy/11 desktop tests/367 workspace tests and a normal local
 window launch/close smoke, but VM rebuild/redeploy/launch is pending
-(`TEST_RESULTS.md` section 10.19).
+(`TEST_RESULTS.md` section 10.19). Fourth later-pass note (2026-12-22): added a
+test-only host-side virtual phone simulator (`tools/virtual-phone`, workspace
+crate `hyperdrive-virtual-phone`, plus `scripts/virtual-phone.ps1`). It reuses
+the real Android transport/server/storage crates and the Windows control API
+client for local pairing/connect/remote-I/O testing over a persistent data
+directory; local fmt/clippy/workspace tests pass (**383 tests**, 8 simulator
+tests), and local loopback release smokes verified console service
+auto-pair/connect, FUA write/flush/readback/UNMAP verification, restart
+persistence, and wrapper behavior. Its plain-file identity/volume-key custody is
+test-only (not Android Keystore/DPAPI), and VM/phone/APK/SCSI/benchmark
+verification remains pending (`TEST_RESULTS.md` section 10.21).
 
 Date: 2026-12-20
 
@@ -101,7 +111,9 @@ HyperDrive X consists of exactly two user-facing applications:
   virtual-disk driver (source only, unverified) and the optional loopback
   **iSCSI target** in the service (user mode, tested only with in-house
   initiators, attachable in principle via Windows' in-box iSCSI Initiator).
-  Neither is a separate third product.
+  Neither is a separate third product. A test-only host-side virtual phone
+  simulator (`tools/virtual-phone`) exists for local development/tests and is
+  not a user-facing product or an Android replacement.
 
 The Android application is authoritative. A Windows client cannot enlarge the
 disk, bypass read-only mode, bypass authorization, or change server-side
@@ -648,7 +660,8 @@ shared/hdp-io/             Bounded blocking frame reader/writer
 shared/control-api/        Loopback control protocol and client
 shared/windows-abi/        Versioned IOCTL/driver ABI types and validation
 docs/             Architecture, security, driver design, format, status, tests, audit
-scripts/          Environment check, test helper, vector generation, fuzz helper
+scripts/          Environment check, test helper, vector generation, fuzz helper, virtual-phone wrapper
+tools/virtual-phone/  Test-only host-side file-backed virtual phone simulator
 tests/            Reserved for integration/fault-injection/benchmarks (none yet)
 ```
 
@@ -666,6 +679,14 @@ tests/            Reserved for integration/fault-injection/benchmarks (none yet)
 | 8 | Cache, encryption, integrity, recovery | Cache core (7 tests), live encryption/migration core (20 tests: unit 4, encryption 12, migration 4; `KeyHierarchy`/`Vault`/HKDF isolated in `windows/encryption::legacy`), format-v2 storage with monotonic nonce/authenticated checkpoints/HMAC superblocks, optional external rollback-anchor APIs with `AnchorFile` reference, whole-store rekey, RAII creation/rekey cleanup and ordered write/sync fault injection (tested in storage core), DPAPI (2 tests), Windows vault integrated; vault/JNI/app wiring of anchors/rekey, hardware-rooted anchor, whole-file rollback without external state, and format migration remain open |
 | 9 | Full applications and UX | Desktop redesigned (7 sections incl. iSCSI Target, palette, confirmations, zeroize, Gaming tab, 11 tests + launch smoke); Android UI/service source updated (uncompiled here) incl. read-only TRIM fix, worker-thread actions, sensitive clipboard, Gaming guidance, store-format/key-epoch rows, encrypted-v2 new-store flow with Keystore-wrapped volume key, legacy-plaintext/no-migration guidance; user reports Codespaces APK build + phone use in field run; device tests pending |
 | 10 | Compatibility, performance, fault injection | Not started for benchmarks (Gaming Mode idle-CPU tradeoff, driver queue, and iSCSI path unmeasured; a 2026-12-19 user field run reports CS 1.6 on the iSCSI disk but supplies no storage benchmark) |
+
+Later-pass note (2026-12-22): a test-only host-side virtual phone simulator
+(`tools/virtual-phone` + `scripts/virtual-phone.ps1`) now supports local
+host-side service pairing/connect/remote-I/O tests without an Android device
+(8 tests; local loopback smokes in `TEST_RESULTS.md` section 10.21). It is
+development/test tooling only, uses plain-file identity/volume-key custody (not
+Keystore/DPAPI), and does not replace real-phone/APK, VM/SCSI, or benchmark
+verification.
 
 ## 14. Principal risks
 

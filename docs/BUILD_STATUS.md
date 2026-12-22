@@ -78,6 +78,22 @@ check/fmt/clippy/11 desktop + 367 workspace tests and a local normal
 launch/close smoke; VM rebuild/redeploy/launch remains pending
 (`TEST_RESULTS.md` section 10.19).
 
+Fifth later-pass note (2026-12-22): added the test-only `tools/virtual-phone`
+workspace member (`hyperdrive-virtual-phone`, making 20 Rust crates) and
+`scripts/virtual-phone.ps1` wrapper for local pairing/connect/remote-I/O tests
+without an Android phone or emulator. Local `cargo fmt --all -- --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` pass, and
+`cargo test --workspace` reports **383 passed, 0 failed, 0 ignored** (8 new
+simulator tests); local loopback release smokes verified console-service
+auto-pair/connect, `ACTIVE` session, FUA write/flush/readback/UNMAP
+verification, encrypted format-v2 store + identity/volume-key/paired-client
+persistence across restart, and wrapper relative-path/manual/exit-code
+behavior. Its `identity.bundle`/`volume.key` are plain test-only files, not
+Android Keystore/DPAPI custody, and these are local loopback results only; VM
+pairing/`CONFIGURE_DEVICE`/SCSI/I/O/flush/UNMAP, Driver Verifier, real Android
+device/Keystore tests, benchmarks, production signing, and independent review
+remain pending (`TEST_RESULTS.md` section 10.21).
+
 - **User-reported field run (2026-12-19, not reproduced here):** console-mode
   service (`%LOCALAPPDATA%\HyperDriveX-Dev`), 1 GiB phone store
   (`262144 × 4096`-byte blocks) paired over ADB forwarding
@@ -253,6 +269,7 @@ launch/close smoke; VM rebuild/redeploy/launch remains pending
 | Windows DPAPI wrapper | TESTED | 2 tests on Windows; current-user DPAPI only |
 | Windows service runtime + binaries | TESTED (host smoke) + user-reported field run | 36 tests (19 unit incl. 4 iSCSI backend + 5 control-server tests, 5 `iscsi`, 11 runtime, 1 legacy exported as `hyperdrive_service::legacy::Service`); control server enforces loopback binds, a 16-connection default cap, and per-peer/global invalid-token limits; runtime includes transport-loss suspension and lazy `SESSION_RESET` reconnect through a cuttable loopback proxy, plus driver-bridge reconnect; `--console`, iSCSI listener, and driver-bridge missing-device smokes pass. User field run used console mode (`127.0.0.1:47610` control API, ADB-forwarded phone, iSCSI active); SCM install/start, LocalSystem DPAPI/ACLs, real IOCTL exchange, and reproduction of real Initiator/NTFS use here not run. Later-pass note (2026-12-21): 42 service tests pass locally after the SCM `argv[0]` fix (`b9d8b84`), and on the disposable VM `HyperDriveXService` started as LocalSystem and the bridge opened the test-signed driver/`GET_VERSION` (ABI v1, 0.3.0); steady-state IOCTL/SCSI runtime, restart/DPAPI persistence, ACL capture, Driver Verifier, uninstall/reinstall, and production signing remain unverified (`TEST_RESULTS.md` sections 10.15-10.16). Second later-pass note (2026-12-21): control API `status` and restart/DPAPI persistence are now VM-verified (`9cbdca2a93a71cafa011079dd88db167`, same fingerprint, bridge active and reopened; section 10.17); effective ACLs showed inherited `Users:(I)(RX)` on `control.token`/`identity.dpapi`, and after the installer's post-start ACL tightening was rerun, `icacls` confirmed explicit Administrators/SYSTEM `(F)` + Users `(R)` on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi`, no inherited ACEs (`vault.key.dpapi` absent; section 10.18); steady-state phone-driven IOCTL/SCSI runtime and production signing remain unverified |
 | Windows desktop app | TESTED (unit) + smoke | 11 unit tests; seven-section sidebar (incl. iSCSI Target with copied `iscsicli` commands); `wgpu`/DirectX 12 renderer (replaced `glow` after the VM RDP/Hyper-V OpenGL 1.1 failure); local launch smoke passes with window `HyperDrive X`, responsive, closes cleanly (367 workspace tests); no automated UI integration tests; VM launch of the wgpu build pending (`TEST_RESULTS.md` section 10.19) |
+| Test-only virtual phone simulator (`tools/virtual-phone`) | TESTED (local loopback host) | 8 integration tests; host-side file-backed phone reusing `hyperdrive-android-transport`, `hyperdrive-server`, `hyperdrive-storage`, `hyperdrive-secure-transport`, and `hyperdrive-control-api`; auto-pair/connect via control API plus manual `HDX1:` offer, FUA write/flush/readback/UNMAP `--verify-io`, persistent v1/v2 store and paired fingerprints, PowerShell wrapper. Local loopback service smokes pass (`TEST_RESULTS.md` section 10.21). **Test-only custody:** plain-file identity/volume key, not Keystore/DPAPI; does not replace real-phone/APK/VM/SCSI verification |
 | IOCTL ABI header | TESTED (mirror) | C header layout matches Rust sizes asserted in `shared/windows-abi` tests; driver minor 3 / ABI v1 unchanged |
 | Storport miniport C source | IMPLEMENTED; UNVERIFIED | 0.3.0 64-slot FIFO multi-queue; syntax/warning-only compile with MSVC against stub WDK headers + 327-check host harness; no real WDK build/link/install/VM test. Later-pass note (2026-12-21): WDK build, test-only signing, install/start as `ROOT\HYPERDRIVEVMD\0000`, and service bridge open/`GET_VERSION` succeeded on the disposable VM; SCSI/IOCTL runtime and production signing remain unverified (`TEST_RESULTS.md` sections 10.14 and 10.16) |
 | Driver INF / vcxproj / scripts / VM plan | IMPLEMENTED; UNVERIFIED | 0.3.0.0 INF, PowerShell parses; non-admin guards exit 1; never executed elevated or with WDK. Later-pass note (2026-12-21): driver build/sign/install scripts and `install-service.ps1 -DriverBridge` ran elevated on the disposable VM; full VM test matrix, `install.ps1`, and uninstall remain unverified |
@@ -298,6 +315,17 @@ Targeted clippy for `hyperdrive-secure-transport` and
 `hyperdrive-android-transport`, `cargo fmt --all -- --check`, and the full
 workspace run passed; see `TEST_RESULTS.md` section 10.20. No release rebuild,
 Android APK/device test, or VM rerun was done for this routing fix.
+
+Later-pass note (2026-12-22): adding `tools/virtual-phone` (8 integration
+tests, workspace now 20 crates) brings `cargo test --workspace` to **383
+passed, 0 failed, 0 ignored**. `cargo fmt --all -- --check`, full workspace
+clippy with `-D warnings`, and `cargo build --release -p hyperdrive-service -p
+hyperdrive-virtual-phone` pass. Local loopback release smokes with the console
+service and simulator verified auto-pair/connect `ACTIVE`, FUA
+write/flush/readback/UNMAP verification, restart persistence/recovery, and the
+wrapper's relative-path/manual/exit-code handling (`TEST_RESULTS.md` section
+10.21). This adds host-side local evidence only; VM/phone/APK/SCSI/benchmark
+items remain pending.
 
 Additional 2026-12-20 CI/JVM validation:
 
@@ -522,7 +550,13 @@ Verified on this host:
 - `cargo test --workspace`: 367 passed, 0 failed (2026-12-20); later-pass
   note (2026-12-21): 375 passed, 0 failed after the paired-client routing fix
   (includes 6 pre-existing `windows/service/src/main.rs` tests omitted from the
-  earlier summary; `TEST_RESULTS.md` section 10.20).
+  earlier summary; `TEST_RESULTS.md` section 10.20). Later-pass note
+  (2026-12-22): **383 passed, 0 failed, 0 ignored** after adding the 8
+  `tools/virtual-phone` integration tests (`TEST_RESULTS.md` section 10.21).
+  Local loopback release smokes verified console service auto-pair/connect,
+  FUA write/flush/readback/UNMAP verification, restart persistence, and wrapper
+  manual/relative-path/exit-code behavior; test-only plain-file identity/key
+  custody, not Keystore/DPAPI, and no VM/phone/APK/SCSI evidence.
 - `cargo build --workspace --release` succeeds (service 2,899,968 bytes,
   SHA-256 `9E880B82930BE22358E6A4E04BEA1A1FC91B05817964DF0556774B02593D5666`;
   desktop 7,499,776 bytes, SHA-256
@@ -866,6 +900,15 @@ Unverified (must not be claimed as verified on this host):
    environment-specific failures (SDK/NDK/Gradle/Linux test exclusion). Only
    then add dependency/secret scanning and signing jobs. Do not present the
    debug APK or unsigned workflow binaries as production releases.
+
+Later-pass note (2026-12-22): the new **test-only** virtual phone simulator
+(`tools/virtual-phone` + `scripts/virtual-phone.ps1`) provides local host-side
+service pairing/connect/remote-I/O coverage (383 workspace tests; local
+loopback smokes in `TEST_RESULTS.md` section 10.21), but it does not close the
+real Android app/Keystore/APK, VM pairing/`CONFIGURE_DEVICE`/SCSI/NTFS, Driver
+Verifier, real iSCSI Initiator, benchmark, production signing, HLK/update, or
+independent security-review items above. Its file-backed identity and volume
+key are explicitly test-only custody.
 
 See `TEST_RESULTS.md` for command evidence, `KNOWN_LIMITATIONS.md` for limits,
 `AUDIT_AND_ROADMAP.md` for the full Arabic audit, and `DRIVER_DESIGN.md` +

@@ -103,6 +103,25 @@ the desktop still claims the phone while offering a new code, use the desktop
 `Forget paired computers...` -> `Forget all` before trying a fresh code. VM
 pairing/connect/`CONFIGURE_DEVICE`/SCSI evidence remains pending.
 
+Eighth later-pass note (2026-12-22): added a **test-only** host-side virtual
+phone simulator (`tools/virtual-phone`, `hyperdrive-virtual-phone`) plus
+`scripts/virtual-phone.ps1` for local pairing/connect/remote-I/O tests without
+an Android phone or emulator. It reuses the real Android transport/server/
+storage crates over a persistent data directory and supports same-machine
+control-API auto-pair (`--service-data-dir`/`--control-token-file`) or manual
+`HDX1:` pairing via the desktop `Pair & Connect` page (`-ManualPair`, with
+`-AdvertiseHost` for a reachable address), plus `--verify-io` (FUA write,
+flush, readback, UNMAP) and `-RunSeconds`/stdin stop. Local fmt/clippy/workspace
+tests pass (**383 passed**; 8 simulator tests) and local loopback release
+smokes verified auto-pair/connect, verification, restart persistence, and the
+wrapper's relative-path/manual/exit-code handling
+(`TEST_RESULTS.md` section 10.21). The simulator's `identity.bundle` and
+`volume.key` are plain files, not Android Keystore/DPAPI custody, so it is for
+disposable local tests only and does not replace real-phone/APK/Keystore
+verification. VM pairing/connect/`CONFIGURE_DEVICE`/SCSI evidence, Driver
+Verifier, real Android device/Keystore tests, benchmarks, and production
+signing remain pending.
+
 Date: 2026-12-20
 
 ## 1. What exists
@@ -119,6 +138,8 @@ protocol/hdp/                 Rust HDP crate, session engines, vectors, fuzz cra
 android/                      storage engine (v1/v2), server host, TLS transport, JNI, Compose app
 shared/                       secure-transport, hdp-io, control-api, windows-abi
 windows/                      translator, connection, transport, bridge, cache, encryption, dpapi, iscsi, service, desktop
+tools/virtual-phone/          test-only file-backed virtual phone simulator (hyperdrive-virtual-phone)
+scripts/virtual-phone.ps1     wrapper that builds/runs the test-only virtual phone
 docs/                         architecture, protocol, format, security, status, tests, audit, iSCSI
 ```
 
@@ -227,6 +248,47 @@ and last error. The iSCSI config fields default to `iscsi_enabled=false`,
 `iscsi_bind_addr="127.0.0.1:3260"`,
 `iscsi_target_name="iqn.2026-01.local.hyperdrive:disk0"`, and
 `iscsi_read_only=false`; older `config.json` files without them load unchanged.
+
+### 2.1 Test-only virtual phone simulator (local development/tests only)
+
+To test pairing/connection/remote I/O without an Android phone, start the
+service and run the host-side simulator in another PowerShell. It stores a real
+journaled v1/v2 block store, TLS identity, volume key, paired-client
+fingerprints, and active pairing offer as files in its data directory (default
+`%LOCALAPPDATA%\HyperDriveX-VirtualPhone`). **Those identity/key files are plain
+files, not Android Keystore or Windows DPAPI protected; use disposable test
+directories only and never put real data there.**
+
+Same-machine auto-pair through the loopback control API (requires a readable
+`control.token` in `-ServiceDataDir` or `-ControlTokenFile`):
+
+```powershell
+$dir = Join-Path $env:TEMP ("hdx-dev-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+.\target\release\hyperdrive-service.exe --console --data-dir $dir --bind-addr 127.0.0.1:47610
+# In a second PowerShell:
+.\scripts\virtual-phone.ps1 -ServiceDataDir $dir -ControlAddr 127.0.0.1:47610 -VerifyIo -RunSeconds 15
+```
+
+Manual/cross-machine pairing (for example from the desktop app on the
+disposable test VM to a simulator on another host): pass `-ManualPair` and an
+address reachable by the desktop, paste the printed `HDX1:...` code into the
+desktop app's `Pair & Connect` -> `Pair a phone` -> `Pair phone`, then click
+`Connect`. The code is one-time and refreshes automatically before expiry; the
+active code is also saved in `pairing_offer.txt`.
+
+```powershell
+.\scripts\virtual-phone.ps1 -ManualPair -AdvertiseHost 100.64.1.20 -VerifyIo
+```
+
+`-VerifyIo` (CLI `--verify-io`) writes a deterministic pattern to the last LBA
+with FUA, flushes, reads it back, UNMAPs it, and checks the readback is zero; it
+requires read-write policy with TRIM enabled (rejects `-ReadOnly`/`-NoTrim` with
+exit 2). Type `stop`/`quit`/`exit` on stdin or use `-RunSeconds` to stop. Other
+wrapper flags mirror `hyperdrive-virtual-phone.exe --help` (`-CapacityMiB`,
+`-JournalBytes`, `-CheckpointBytes`, `-Plaintext`, `-ReadOnly`, `-NoTrim`,
+`-DeviceName`, `-PairName`, `-BindAddr`, `-Port`, `-ControlTokenFile`,
+`-AutoPairWaitSecs`). Local loopback smoke evidence is in `TEST_RESULTS.md`
+section 10.21; it does not replace real-phone/APK/Keystore or VM/SCSI testing.
 
 ## 3. Windows installation (elevated; scripts unverified end-to-end)
 
@@ -473,6 +535,11 @@ the app.
 - `scripts/gen-vectors.sh` — regenerate HDP golden vectors (only for intentional
   protocol changes).
 - `scripts/fuzz.sh` — short fuzz smoke runs (requires nightly + `cargo-fuzz`).
+- `scripts/virtual-phone.ps1` — **test-only** wrapper that builds and runs
+  `hyperdrive-virtual-phone` with a data directory, auto-pair (when a readable
+  service `control.token` is supplied), or manual `HDX1:` pairing; relative
+  paths resolve from the caller's working directory and cargo's exit code is
+  propagated. See section 2.1 and `TEST_RESULTS.md` section 10.21.
 - Root `install.sh` — safe local POSIX developer helper: runs fmt, clippy, tests,
   and `cargo build --release -p hyperdrive-service`, then prints Windows
   installation instructions. It downloads nothing and changes no system files.
@@ -564,4 +631,15 @@ exited before opening a window on the VM (`egui_glow requires opengl 2.0+.`,
 OpenGL 1.1 RDP/Hyper-V adapters); the local `wgpu`/DirectX 12 build passes
 build/tests/window smoke, and VM redeploy/launch, then phone pairing/connect,
 SCSI/disk I/O, Driver Verifier, and uninstall/reinstall remain pending
-(`TEST_RESULTS.md` section 10.19).
+(`TEST_RESULTS.md` section 10.19). Eighth later-pass note (2026-12-22): local
+`cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D
+warnings` pass, and `cargo test --workspace` passes **383 tests** after adding
+the test-only `tools/virtual-phone` crate (8 integration tests) and
+`scripts/virtual-phone.ps1`; local loopback release smokes verified console
+service auto-pair/connect, FUA write/flush/readback/UNMAP verification, restart
+persistence, and wrapper relative-path/manual/exit-code behavior
+(`TEST_RESULTS.md` section 10.21). The simulator's plain-file identity/key
+custody is test-only (not Keystore/DPAPI) and these are local loopback results
+only; VM pairing/connect/`CONFIGURE_DEVICE`/SCSI/I/O/flush/UNMAP, Driver
+Verifier, real Android device/Keystore tests, benchmarks, production signing,
+and independent review remain pending.

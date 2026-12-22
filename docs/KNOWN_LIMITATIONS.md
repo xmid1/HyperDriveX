@@ -507,6 +507,24 @@ exists.
   stores, the random volume key with AES-256-GCM; neither is a non-exportable
   Keystore TLS key, and Keystore may be software-backed on some devices. Legacy
   plaintext-v1 stores have no wrapped volume key.
+- **Test-only virtual phone simulator (`tools/virtual-phone` /
+  `hyperdrive-virtual-phone` and `scripts/virtual-phone.ps1`) is not Android.**
+  It reuses the host-side Rust crates for local pairing/connect/remote-I/O
+  testing and stores `identity.bundle` and `volume.key` as plain files in its
+  data directory with no Android Keystore or Windows DPAPI protection and no
+  special ACL hardening. Use disposable test directories only, never real user
+  data, and do not treat it as a replacement for the Android app/APK, device
+  Keystore, foreground-service, JNI/JVM/NDK, power-cut, or real-network tests.
+  Auto-pair goes through the loopback control API and therefore requires a
+  same-machine readable `control.token` (default `%ProgramData%\HyperDriveX`,
+  `HYPERDRIVEX_DATA_DIR`, or explicit flags); cross-machine pairing is the
+  manual `HDX1:` flow and must advertise a reachable `--advertise-host`/port.
+  `--verify-io` checks one last-LBA FUA write, flush, readback, and UNMAP
+  round-trip through the service control API (read-write + TRIM required), not
+  NTFS, SCSI, driver, VM, reconnect, or performance behavior. The simulator and
+  wrapper have only local loopback smoke evidence on this host
+  (`TEST_RESULTS.md` section 10.21); running them on the VM or using them as
+  Android CI/device evidence remains pending.
 
 ## 6. Storage, encryption, and data safety
 
@@ -706,3 +724,17 @@ exists.
   `windows/service/src/main.rs` tests omitted from the earlier 367 summary).
   This is loopback evidence only; phone APK rebuild/device and VM pairing
   remain unverified (`TEST_RESULTS.md` section 10.20). No benchmark or fault-injection data exists.
+- Later-pass note (2026-12-22): adding the test-only `tools/virtual-phone`
+  member (workspace now 20 crates) and its 8 integration tests brings the
+  local workspace total to **383 passed, 0 failed, 0 ignored**; fmt and full
+  workspace clippy pass, and local loopback release smokes verified the console
+  service with the simulator (auto-pair/connect `ACTIVE`, FUA write/flush/
+  readback/UNMAP verification, encrypted format-v2 persistence and recovery on
+  restart, and PowerShell wrapper relative-path/manual/exit-code behavior;
+  `TEST_RESULTS.md` section 10.21). This is local host-loopback tooling
+  evidence only: the simulator's file-backed identity/volume key are test-only
+  custody (not Keystore/DPAPI), and VM pairing/`CONFIGURE_DEVICE`/SCSI/I/O/
+  flush/UNMAP, Driver Verifier, real Android APK/device/Keystore tests,
+  benchmarks, production signing, HLK/update work, and independent review
+  remain unverified. No full workspace release build or Linux/cross-platform CI
+  run was performed for this pass.

@@ -1,0 +1,25 @@
+[package]
+name = "hyperdrive-virtual-phone"
+description = "Test-only host-side virtual HyperDrive phone backed by a local data directory"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.3"
+hex = "0.4"
+hdp = { path = "../../protocol/hdp" }
+hyperdrive-android-transport = { path = "../../android/transport" }
+hyperdrive-control-api = { path = "../../shared/control-api" }
+hyperdrive-secure-transport = { path = "../../shared/secure-transport" }
+hyperdrive-server = { path = "../../android/server" }
+hyperdrive-storage = { path = "../../android/storage-engine" }
+zeroize = "1.9"
+
+[dev-dependencies]
+serde_json = "1.0"

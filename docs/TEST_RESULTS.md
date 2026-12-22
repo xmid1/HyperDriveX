@@ -127,6 +127,23 @@ root-cause confirmation (`Paired computers` count, `service.log`,
 `paired_servers.json`), phone APK rebuild/reinstall, and VM pairing remain
 pending (section 10.20).
 
+Eighth later-pass note (2026-12-22): added a **test-only** host-side virtual
+phone simulator (`tools/virtual-phone`, binary `hyperdrive-virtual-phone`) and
+`scripts/virtual-phone.ps1` wrapper. It runs the real
+`hyperdrive-android-transport`/`hyperdrive-server`/`hyperdrive-storage`/
+`hyperdrive-secure-transport` crates over a persistent data directory (pinned
+TLS 1.3, one-time `HDX1:` pairing offers, HDP server host, format-v1/v2 block
+store) and pairs/connects through the Windows service control API. Local
+format/clippy/workspace tests pass (**383 passed, 0 failed, 0 ignored**; 8 new
+simulator tests), and local loopback release smokes proved console service
+auto-pair/connect, FUA write + flush + readback + UNMAP verification, restart
+persistence, and wrapper relative-path/manual/exit-code behavior. Its
+`identity.bundle` and `volume.key` are plain files (not Android Keystore/DPAPI
+custody), so it is for local development/tests only and does not replace
+real-phone/APK verification. VM pairing/`CONFIGURE_DEVICE`/SCSI/I/O/flush/UNMAP,
+Driver Verifier, real Android device/Keystore tests, benchmarks, production
+signing, and independent review remain pending (section 10.21).
+
 This file separates what was actually executed here, what a user reported
 from an external field run (with the supplied log/diagnostics), historical
 results from other environments, and what remains unverified. Local tests
@@ -245,6 +262,16 @@ re-pairing routing tests, and `windows/service` is 42 (unit 19 +
 `src/main.rs` 6 + `iscsi` 5 + `runtime` 11 + `service` 1); the 6 SCM-argument
 tests in `src/main.rs` pre-dated this table but were omitted from its 367
 total. Current workspace total is **375 passed, 0 failed** (section 10.20).
+
+Later-pass note (2026-12-22): adding the `tools/virtual-phone` workspace member
+(`hyperdrive-virtual-phone`) brings the workspace to 20 crates and adds 8
+integration tests (`tools/virtual-phone/tests/simulator.rs`); the full
+`cargo test --workspace` run now reports **383 passed, 0 failed, 0 ignored**.
+All earlier 367/375 rows and per-crate counts above remain historical and are
+unchanged; the virtual-phone tests cover encrypted/plaintext store persistence,
+fingerprint persistence, offer refresh/clear, malformed paired-client
+rejection, control-API auto-pair/connect, remote I/O verification, and control
+token validation (section 10.21).
 
 ### 3.1 Coverage added in the 2026-12-19 loopback iSCSI pass
 
@@ -2308,3 +2335,169 @@ manually because the app only lists site-local IPv4 addresses) and
 disposable-VM test-only, non-production evidence; Driver Verifier,
 uninstall/reinstall, benchmarks, production signing, and independent review
 remain pending.
+
+### 10.21 Test-only file-backed virtual phone simulator and local service E2E smoke (2026-12-22; local loopback only, VM/phone verification pending)
+
+To test the Windows service pairing/connection/remote-I/O path without an
+Android phone or emulator, this pass added a host-side Rust workspace member
+`tools/virtual-phone` (package/binary `hyperdrive-virtual-phone`) and the
+PowerShell wrapper `scripts/virtual-phone.ps1`. It is a **test-only tool**, not
+a third user-facing product and not an Android runtime. It uses the same
+`hyperdrive-android-transport`, `hyperdrive-server`, `hyperdrive-storage`,
+`hyperdrive-secure-transport`, and `hyperdrive-control-api` crates as the
+product: a pinned TLS 1.3 listener with one-time `HDX1:` pairing offers and exact
+certificate pinning, the HDP server host, the journaled v1/v2 block store, and
+the real control-API client.
+
+**Test-only custody warning:** the simulator stores its device identity
+`identity.bundle` and, in encrypted mode, its random 32-byte `volume.key` as
+plain files in its data directory (default
+`%LOCALAPPDATA%\HyperDriveX-VirtualPhone`, otherwise a temp directory). They
+are not protected by Android Keystore or Windows DPAPI, are not platform
+keystores, and do not replace real-phone/APK/Keystore verification. Do not put
+real user data in a simulator directory, do not commit or share one, and treat
+it as disposable test state. `paired_clients.txt` and the active
+`pairing_offer.txt` are also plain files without special ACL hardening.
+
+Data-directory layout:
+
+```text
+<DataDir>/
+  storage/hyperdrive.hdx    journaled block store (encrypted format v2 by default)
+  identity.bundle           test-only TLS identity/certificate bundle
+  disk.uuid                 32 lowercase hex chars + newline, nonzero
+  volume.key                32 raw random bytes (encrypted mode only)
+  paired_clients.txt        one 64-char lowercase hex fingerprint per line
+  pairing_offer.txt         active single-line HDX1:... offer (when offering)
+```
+
+- Defaults mirror the Android phone: encrypted **format v2** store (key epoch
+  1), 10 GiB (`2621440` blocks of 4096 bytes), 4 MiB journal, 4 MiB checkpoint,
+  `MAX_REQUEST_BLOCKS = 256`, device name `HyperDrive Mobile`, read-write,
+  TRIM/UNMAP enabled. `--plaintext` uses format v1 with no `volume.key`;
+  `--capacity-mib`, `--journal-bytes`, `--checkpoint-bytes`, `--read-only`,
+  `--no-trim`, `--device-name`, `--pair-name`, `--bind-addr`, `--port`, and
+  `--advertise-host` override defaults for newly created stores or advertising.
+- Existing store files are never silently regenerated: a missing
+  `identity.bundle`, `disk.uuid`, or `volume.key` beside an existing
+  `storage/hyperdrive.hdx` is refused with a `--plaintext` hint, and
+  encrypted/plaintext mode mismatches map to errors that mention `--plaintext`.
+  `paired_clients.txt` is parsed (strict 64-char lowercase hex, nonzero,
+  duplicates deduped, blank lines skipped) **before** any directory/file is
+  created; malformed content is rejected without touching the data directory.
+- Startup removes a stale `pairing_offer.txt` only after the store/listener is
+  ready, writes each active offer atomically, refreshes it before the
+  ~120-second expiry, and removes it after pairing is accepted, on cancel, or
+  on shutdown.
+- **Same-machine auto-pair:** when a readable `control.token` is available via
+  `--service-data-dir <DIR>` (default `%ProgramData%\HyperDriveX` or
+  `HYPERDRIVEX_DATA_DIR`) or `--control-token-file <PATH>`, the simulator talks
+  to `--control-addr` (default `127.0.0.1:47610`), submits the pairing offer
+  once via `ControlCommand::Pair`, then retries `ControlCommand::Connect` until
+  `--auto-pair-wait-secs` (default 5). Successful output includes the paired
+  server, `ACTIVE` connection, remote disk geometry, and policy. Missing token
+  or failed auto-pair falls back to the manual instructions; if pairing was
+  accepted but connect did not finish, it prints `Click "Connect"` instead of
+  reusing the consumed offer. (The control client rejects non-loopback
+  endpoints, so auto-pair is a same-machine flow.)
+- **Cross-machine/manual pairing:** `--no-auto-pair` (wrapper `-ManualPair`) or
+  an unavailable token prints a manual `HDX1:` offer saved in
+  `pairing_offer.txt` and the exact desktop labels `Pair & Connect` ->
+  `Pair a phone` -> `Pair phone` -> `Connect`. For a Windows desktop on another
+  host, advertise a reachable address with `--advertise-host <HOST>` (for
+  example a Tailscale `100.x.y.z` address entered manually) and ensure the
+  listener/port is reachable (default bind is `0.0.0.0:0`; `--port` fixes the
+  port).
+- **`--verify-io`:** after a connection is observed, reads control `status`
+  and requires an active connection with read-write policy and TRIM enabled,
+  writes a deterministic nonzero pattern to the last LBA with `fua: true`,
+  flushes (`Some(1)`), reads and compares it, sends `RemoteUnmap`, and requires
+  the readback to be all zeros. `--verify-io` with `--read-only` or `--no-trim`
+  is rejected at CLI validation with `error: --verify-io requires TRIM; remove
+  --read-only and/or --no-trim` (exit 2). In manual mode the CLI polls status
+  when a token is readable and exits 1 if verification was requested but no
+  active connection was ever observed.
+- Interactive stdin commands `stop`, `quit`, or `exit` (and `--run-seconds`)
+  stop the listener cleanly, persist paired-client changes, and remove the
+  active offer; `--run-seconds N` exits after N seconds.
+
+Wrapper usage from the repository root (or any working directory; relative
+paths resolve against the caller's location, and the wrapper forwards to
+`cargo run --release -p hyperdrive-virtual-phone -- ...`, returning cargo's exit
+code):
+
+```powershell
+.\scripts\virtual-phone.ps1 -ServiceDataDir .\dev-data\service -ControlAddr 127.0.0.1:47610 -VerifyIo -RunSeconds 15
+.\scripts\virtual-phone.ps1 -ManualPair -AdvertiseHost 100.64.1.20 -VerifyIo
+```
+
+The direct binary `target\release\hyperdrive-virtual-phone.exe` accepts the same
+long flags shown by `--help`.
+
+Local validation on this Windows host (2026-12-22):
+
+- `cargo fmt --all -- --check`: PASS.
+- `cargo clippy --workspace --all-targets -- -D warnings`: PASS.
+- `cargo test --workspace`: PASS (**383 passed, 0 failed, 0 ignored**; 8 new
+  tests in `tools/virtual-phone/tests/simulator.rs`: encrypted persistence and
+  refusal to regenerate missing identity/key/UUID, plaintext v1 without
+  `volume.key`, paired-client fingerprint persistence, offer refresh/clear,
+  malformed/zero paired-client rejection before file creation, control-API
+  auto-pair/connect, `verify_remote_io` roundtrip, and control-token
+  validation/resolution).
+- `cargo build --release -p hyperdrive-service -p hyperdrive-virtual-phone`:
+  PASS. (Only these two packages were rebuilt in release for this pass; a full
+  `cargo build --workspace --release` and Linux/cross-platform CI run were not
+  performed.)
+- PowerShell 5.1 parser check on `scripts\virtual-phone.ps1`: PASS.
+- CLI smokes: `--help` exit 0; `"stop" | hyperdrive-virtual-phone.exe
+  --no-auto-pair ...` exit 0 with the manual pairing steps;
+  `--verify-io --read-only` exits 2 with the TRIM error above.
+
+Direct local loopback release smoke (console service `--console --data-dir
+<temp>\service --bind-addr 127.0.0.1:62624`, simulator `--data-dir
+<temp>\phone --service-data-dir <temp>\service --control-addr
+127.0.0.1:62624 --verify-io --run-seconds 3`):
+
+- Run 1: created `format v2 (encrypted, key epoch 1)`, `2621440` blocks
+  (`10240 MiB`), `4096`-byte blocks. Auto-pair connected with state `ACTIVE`;
+  service paired client fingerprint
+  `bc13015dcf7b4be7a82c70e7d6a2fdcfc918af9250d15063060206ac65219cce` was
+  saved. Remote verification passed at LBA `2621439` (committed sequence `1`)
+  and the post-UNMAP readback was all zeros.
+- Run 2 (same phone and service directories): reloaded `Paired clients : 1
+  loaded (1 persisted)`, same device identity/fingerprint
+  (`0483405d98fb0d56baef860fe06d9364476a3f8e5b3377944b576edbbd07cb35`), recovery
+  reported `generation 2, recovered transactions 1, replayed 248 bytes, tail
+  discarded true`, auto-pair connected `ACTIVE`, and verification passed with
+  committed sequence `3`.
+- Persistence check: identity hash equal, volume key equal, paired-client file
+  equal with 1 line, `pairing_offer.txt` absent, files present
+  `disk.uuid`, `identity.bundle`, `paired_clients.txt`,
+  `storage\hyperdrive.hdx`, `volume.key`; store head magic `HDB1` with format
+  version 2 and file size `10812923904` bytes; service stopped gracefully with
+  exit 0.
+
+Wrapper end-to-end smoke from a different working directory with relative
+`-DataDir .\phone -ServiceDataDir .\service` against a console service on port
+`62662`:
+
+- Auto-pair with `-CapacityMiB 2 -JournalBytes 65536 -CheckpointBytes 4096
+  -VerifyIo -RunSeconds 2 -AutoPairWaitSecs 2`: exit 0, connected `ACTIVE`,
+  verification passed at LBA `511`, committed sequence `1`.
+- `-ManualPair -RunSeconds 1`: exit 0 and printed `Auto-pair disabled
+  (--no-auto-pair).` plus the exact desktop manual-step labels.
+- `-ReadOnly -VerifyIo -RunSeconds 1`: propagated exit code `2` and `error:
+  --verify-io requires TRIM; remove --read-only and/or --no-trim`; service
+  stopped with exit 0.
+
+What this does **not** verify: this is local loopback evidence only. It does
+not exercise a real phone, Android app/APK, Android Keystore, JVM/NDK build,
+Windows iSCSI Initiator, Disk Management/NTFS, SCSI/disk I/O or driver path,
+VM service pairing/`CONFIGURE_DEVICE`, Driver Verifier, mid-mount reconnect, or
+performance; `--verify-io` covers one LBA's FUA write/flush/read/UNMAP semantics
+through the service control API, not filesystem behavior or power-loss
+durability. Running the simulator on the disposable VM (for example to test the
+desktop-to-service pairing/connect UI without the physical phone) also remains
+pending. File-backed identity/volume key custody is test-only and does not
+change the production security model.

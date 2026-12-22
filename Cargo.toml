@@ -20,6 +20,7 @@ members = [
     "shared/secure-transport",
     "shared/hdp-io",
     "shared/windows-abi",
+    "tools/virtual-phone",
 ]
 
 [workspace.package]

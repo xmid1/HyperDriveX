@@ -1318,6 +1318,23 @@ name = "hyperdrive-transport"
 version = "0.1.0"
 
 [[package]]
+name = "hyperdrive-virtual-phone"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "hdp",
+ "hex",
+ "hyperdrive-android-transport",
+ "hyperdrive-control-api",
+ "hyperdrive-secure-transport",
+ "hyperdrive-server",
+ "hyperdrive-storage",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "hyperdrive-windows-abi"
 version = "0.1.0"
 

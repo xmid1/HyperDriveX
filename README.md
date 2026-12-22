@@ -102,6 +102,25 @@ a Windows computer as the virtual disk host.
 > desktop launch, post-rerun `status` identity capture, the `vault.key.dpapi`
 > ACL branch, phone pairing/`CONFIGURE_DEVICE`, SCSI/I/O/flush/UNMAP, Driver
 > Verifier, uninstall/reinstall, and benchmarks remain unverified.
+>
+> **Later-pass status (2026-12-22):** a **test-only** host-side virtual phone
+> simulator (`tools/virtual-phone`, `hyperdrive-virtual-phone`) and
+> `scripts/virtual-phone.ps1` wrapper now allow local pairing/connect and
+> remote-I/O tests against the Windows service without an Android phone or
+> emulator. It reuses `hyperdrive-android-transport`, `hyperdrive-server`,
+> `hyperdrive-storage`, `hyperdrive-secure-transport`, and
+> `hyperdrive-control-api` over a data directory with persistent identity,
+> volume key, store, and paired fingerprints. Local fmt/clippy/workspace tests
+> pass (**383 passed, 0 failed, 0 ignored**; 8 simulator tests), and local
+> loopback release smokes proved console-service auto-pair/connect, FUA
+> write/flush/readback/UNMAP verification, restart persistence, and wrapper
+> relative-path/manual/exit-code behavior. **Test-only custody:** its
+> `identity.bundle` and `volume.key` are plain files, not Android
+> Keystore/DPAPI protected; do not use real data or treat it as a substitute
+> for real-phone/APK verification. VM pairing/`CONFIGURE_DEVICE`/SCSI/I/O/
+> flush/UNMAP, Driver Verifier, real Android device/Keystore tests, benchmarks,
+> production signing, and independent review remain pending
+> (`docs/TEST_RESULTS.md` section 10.21).
 
 ## What exists
 
@@ -198,6 +217,11 @@ a Windows computer as the virtual disk host.
   sections (Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming
   Mode, iSCSI Target, Logs), live iSCSI status/metrics, toggle, and copyable
   elevated Windows attach commands.
+- `tools/virtual-phone`: **test-only** file-backed virtual phone
+  (`hyperdrive-virtual-phone`) for local pairing/connect/remote-I/O tests with
+  the Windows service, plus `scripts/virtual-phone.ps1`. Plain-file
+  identity/volume-key custody is not Android Keystore/DPAPI and does not
+  replace real-phone verification.
 - `driver/`: `HyperDriveVmd` Storport virtual miniport source, INF, WDK project
   files, scripts, and VM test plan. See [driver/README.md](driver/README.md).
 - `installer/` and root `install.ps1`: elevated Windows installation scripts.
@@ -257,6 +281,20 @@ now 15: unit 3 + loopback 12; `windows/service` is 42 including 6 pre-existing
 fmt/clippy/tests passed; no release rebuild or Android APK build was performed
 for this fix, and VM pairing/`CONFIGURE_DEVICE`/SCSI evidence remains pending
 (`docs/TEST_RESULTS.md` section 10.20).
+
+Later-pass note (2026-12-22): adding the `tools/virtual-phone` member (20
+workspace crates) and its 8 integration tests brings `cargo test --workspace`
+to **383 passed, 0 failed, 0 ignored**; `cargo fmt --all -- --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` pass, and
+`cargo build --release -p hyperdrive-service -p hyperdrive-virtual-phone`
+succeeds. Local loopback release smokes verified the console service with the
+simulator end-to-end: auto-pair -> `ACTIVE`, FUA write/flush/readback/UNMAP
+verification, encrypted format-v2 store + plain-file identity/volume-key/paired
+fingerprint persistence across restart (recovery replayed 1 transaction on run
+2), and the PowerShell wrapper with relative paths, manual fallback, and exit
+code propagation. Only loopback on this host was exercised; no VM, real phone,
+APK/Keystore, SCSI/disk/NTFS, or benchmark evidence was added
+(`docs/TEST_RESULTS.md` section 10.21).
 
 - `cargo build --workspace --release`: PASS; release binaries
   `target/release/hyperdrive-service.exe` (2,899,968 bytes, SHA-256
@@ -351,6 +389,27 @@ I/O, encrypted vault, and the optional loopback iSCSI export). Uninstall with
 `.\installer\uninstall-service.ps1` (service) and `driver\uninstall-driver.ps1`
 (driver, elevated).
 
+To test pairing/connect and remote I/O locally without an Android phone, run the
+**test-only** virtual phone simulator. Start the service first (console or
+installed), then in another PowerShell:
+
+```powershell
+# Same-machine auto-pair through the service control API (readable control.token)
+.\scripts\virtual-phone.ps1 -ServiceDataDir .\dev-data\service -ControlAddr 127.0.0.1:47610 -VerifyIo -RunSeconds 15
+
+# Cross-machine/manual pairing: paste the printed HDX1:... code in desktop
+# "Pair & Connect" -> "Pair a phone" -> "Pair phone", then click "Connect"
+.\scripts\virtual-phone.ps1 -ManualPair -AdvertiseHost 100.64.1.20 -VerifyIo
+```
+
+The simulator stores its identity and volume key as plain files in its data
+directory (default `%LOCALAPPDATA%\HyperDriveX-VirtualPhone`), not under
+Android Keystore or Windows DPAPI; use it only for disposable local tests and
+not with real user data. `--verify-io` writes/flushes/reads/UNMAPs the last LBA
+through the service control API and requires a read-write store with TRIM
+enabled. Details and local smoke evidence are in
+[docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) section 10.21.
+
 To try the iSCSI path (elevated, after the service is installed and a phone is
 connected), enable **iSCSI Target** in the desktop app and follow
 [docs/ISCSI_TARGET.md](docs/ISCSI_TARGET.md). The intended elevated commands
@@ -408,8 +467,9 @@ shared/control-api/      Loopback control protocol and client
 shared/windows-abi/      Versioned IOCTL/driver ABI types and validation
 driver/                  HyperDriveVmd Storport miniport source, INF, scripts
 installer/               Windows install/uninstall scripts and quarantine
+tools/virtual-phone/     Test-only file-backed virtual phone simulator
 docs/                    Architecture, protocol, format, security, status, tests
-scripts/                 Environment check, test, vector helpers
+scripts/                 Environment check, test, vector helpers, virtual-phone wrapper
 ```
 
 ## Documentation

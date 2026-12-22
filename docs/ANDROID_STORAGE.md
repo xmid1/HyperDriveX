@@ -466,6 +466,12 @@ tests omitted from the earlier 367 summary; no phone/VM rerun yet, see
 session-hardening and secret-hygiene passes), shared crates, and Windows
 crates (including the loopback iSCSI target, connection reconnect tests,
 control-server limit/rate-limit tests, and service/desktop integration).
+Later-pass note (2026-12-22): workspace total is now **383 passed, 0 failed,
+0 ignored** with the test-only `tools/virtual-phone` simulator's 8 integration
+tests; the simulator reuses `android/transport`, `android/server`, and
+`android/storage-engine` from the host for local loopback service tests, but it
+does not exercise the Android app/Keystore/JNI/JVM/NDK path and does not change
+device verification status (`TEST_RESULTS.md` section 10.21).
 Earlier on Linux (2026-12-18, before the additional v2/Windows/iSCSI tests were
 added) 157 Rust tests passed, 7 Android JVM
 unit tests passed (5 capacity + 2 pairing fingerprint formatting), native
