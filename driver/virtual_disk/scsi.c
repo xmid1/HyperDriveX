@@ -13,6 +13,11 @@
 #define HDX_MODE_SENSE_PAGE_LENGTH 0x14u
 #define HDX_UNMAP_DESCRIPTOR_SIZE 16u
 #define HDX_VPD_BLOCK_LIMITS_LENGTH 64u
+#define HDX_VPD_LOGICAL_BLOCK_PROVISIONING 0xB2u
+#define HDX_VPD_LBP_LENGTH 8u
+#define HDX_VPD_LBP_LBPU 0x80u
+#define HDX_VPD_LBP_LBPRZ 0x04u
+#define HDX_VPD_LBP_PROVISIONING_THIN 0x02u
 #define HDX_READ_CAPACITY10_LENGTH 8u
 #define HDX_READ_CAPACITY16_LENGTH 32u
 #define HDX_REPORT_LUNS_LENGTH 16u
@@ -484,11 +489,12 @@ static VOID HdxScsiInquiry(
         case VPD_SUPPORTED_PAGES:
             response[0] = 0x00;
             response[1] = (UCHAR)VPD_SUPPORTED_PAGES;
-            HdxWriteBe16(response + 2, 3);
+            HdxWriteBe16(response + 2, 4);
             response[4] = (UCHAR)VPD_SUPPORTED_PAGES;
             response[5] = (UCHAR)VPD_SERIAL_NUMBER;
             response[6] = (UCHAR)VPD_BLOCK_LIMITS;
-            length = 7;
+            response[7] = (UCHAR)HDX_VPD_LOGICAL_BLOCK_PROVISIONING;
+            length = 8;
             break;
 
         case VPD_SERIAL_NUMBER:
@@ -519,6 +525,18 @@ static VOID HdxScsiInquiry(
             /* Maximum unmap block descriptor count. */
             HdxWriteBe32(response + 24, 1u);
             length = HDX_VPD_BLOCK_LIMITS_LENGTH;
+            break;
+
+        case HDX_VPD_LOGICAL_BLOCK_PROVISIONING:
+            /* SBC logical block provisioning: UNMAP plus zero-read trim. */
+            response[0] = 0x00;
+            response[1] = (UCHAR)HDX_VPD_LOGICAL_BLOCK_PROVISIONING;
+            HdxWriteBe16(response + 2, 0x0004u);
+            response[4] = 0x00; /* threshold exponent */
+            response[5] = (UCHAR)(HDX_VPD_LBP_LBPU | HDX_VPD_LBP_LBPRZ);
+            response[6] = (UCHAR)HDX_VPD_LBP_PROVISIONING_THIN;
+            response[7] = 0x00;
+            length = HDX_VPD_LBP_LENGTH;
             break;
 
         default:
@@ -590,6 +608,10 @@ static VOID HdxScsiReadCapacity16(
     HdxZero(response, (ULONG)sizeof(response));
     HdxWriteBe64(response, last_lba);
     HdxWriteBe32(response + 8, Device->BlockSize);
+    /* LBPME (bit 7) and LBPRZ (bit 6): sparse thin store, trimmed blocks read
+     * back as zero. Windows uses these together with VPD page 0xB2 to decide
+     * whether the LUN supports SCSI UNMAP / volume retrim. */
+    response[14] = 0xC0u;
     HdxCompleteDataIn(Ext, Srb, response, (ULONG)sizeof(response), allocation);
 }
 

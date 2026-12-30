@@ -759,7 +759,7 @@ fn gaming_mode_persists_and_driver_bridge_status_is_reported() {
     assert!(status.driver_bridge.active);
     assert_eq!(
         status.driver_bridge.driver_version.as_deref(),
-        Some("0.3.0")
+        Some("0.3.1")
     );
     assert_eq!(status.driver_bridge.abi_version, Some(1));
     assert_eq!(status.driver_bridge.max_inflight, 64);

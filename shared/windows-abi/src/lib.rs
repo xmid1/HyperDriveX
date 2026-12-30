@@ -33,7 +33,7 @@ pub const HDX_DRIVER_VERSION_MAJOR: u16 = 0;
 /// Driver minor version reported through `HDX_CMD_GET_VERSION`.
 pub const HDX_DRIVER_VERSION_MINOR: u16 = 3;
 /// Driver patch version reported through `HDX_CMD_GET_VERSION`.
-pub const HDX_DRIVER_VERSION_PATCH: u16 = 0;
+pub const HDX_DRIVER_VERSION_PATCH: u16 = 1;
 
 /// `FILE_DEVICE_CONTROLLER` used by `IOCTL_MINIPORT_PROCESS_SERVICE_IRP`.
 pub const HDX_FILE_DEVICE_CONTROLLER: u32 = 4;
@@ -1348,7 +1348,7 @@ mod tests {
         let info = HdxVersionInfo::v1();
         assert_eq!(info.driver_version_major, 0);
         assert_eq!(info.driver_version_minor, 3);
-        assert_eq!(info.driver_version_patch, 0);
+        assert_eq!(info.driver_version_patch, 1);
         assert_eq!(info.max_inflight, HDX_DRIVER_QUEUE_DEPTH);
         assert_eq!(info.max_inflight, 64);
         assert_ne!(info.capabilities & HDX_CAP_MULTI_QUEUE, 0);
