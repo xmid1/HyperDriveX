@@ -16,6 +16,13 @@ a real device or field disconnect. Discovery, adaptive failover, multi-bearer
 migration, and broader recovery execution remain **PLANNED**, and the proposed
 AUTH transcript still awaits independent security review (`Date: 2026-12-20`).
 
+Later-pass note (2026-12-30, disposable VM only): test-signed `HyperDriveVmd`
+0.3.1 built with WDK `10.0.26100.0` and passed functional GPT/NTFS
+persistence, TRIM/UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy hash
+checks against the test-only simulator; production signing, Driver Verifier,
+hard power-cut, mid-I/O disconnect/cancel/saturation, and broader compatibility
+remain unverified (`TEST_RESULTS.md` sections 10.26-10.27).
+
 Normative reference implementation: `protocol/hdp/`.
 Shared vectors: `protocol/test_vectors/hdp_v1_vectors.json`.
 Machine-readable registry: `protocol/schemas/hdp_v1_messages.json`.
@@ -852,7 +859,13 @@ Windows maps HDP/connection outcomes to ABI and SCSI statuses in two stages:
    `HDX_STATUS_*` value in the completion packet (`OUT_OF_RANGE`,
    `NOT_CONNECTED`, `UNSUPPORTED`, `IO_ERROR`, `TIMEOUT`, `BUSY`, `CANCELLED`,
    `INVALID_REQUEST`, `INTERNAL`, `BUFFER_TOO_SMALL`). Pure executor tests cover
-   the mapping; live exchange with the driver is **unverified**.
+   the mapping; live exchange with the driver was **unverified** at the time of
+   writing. Later-pass 2026-12-30 (disposable VM, test-signed 0.3.1, test-only
+   simulator): normal-path driver exchange was exercised through GPT/NTFS,
+   flush, UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy hash checks with
+   bridge `failed_requests=0` (`TEST_RESULTS.md` sections 10.26-10.27);
+   error-injection/hostile completion and Driver Verifier paths remain
+   unverified.
 2. `HyperDriveVmd` (`driver/virtual_disk/service.c`) maps `HDX_STATUS_*` to
    fixed-format SCSI sense data (see `DRIVER_DESIGN.md` section 6.1):
    `OUT_OF_RANGE` -> ILLEGAL REQUEST / `0x21`; `NOT_CONNECTED` -> NOT READY /
@@ -863,9 +876,13 @@ Windows maps HDP/connection outcomes to ABI and SCSI statuses in two stages:
 
 The driver source also maps unsupported CDBs and invalid ranges/read-only
 writes directly to CHECK CONDITION sense data. Exact NTSTATUS/SRB behavior has
-not been observed on a real Windows storage stack; treat the mapping as
-design-verified by code inspection and unit tests only, never as a compatibility
-claim.
+not been observed as an exhaustive matrix on a real Windows storage stack;
+treat the full mapping/error matrix as design-verified by code inspection and
+unit tests only, never as a broad compatibility claim. Later-pass 2026-12-30:
+normal GPT/NTFS disk I/O, flush, UNMAP, post-trim I/O, `chkdsk`, and
+concurrent-copy hashes worked through test-signed 0.3.1 on a disposable VM
+with the test-only simulator (`TEST_RESULTS.md` sections 10.26-10.27);
+hostile/error-path exact NTSTATUS/SRB behavior remains unverified.
 
 | HDP condition | User-mode ABI/connection result (implemented, tested in pure logic) |
 | --- | --- |

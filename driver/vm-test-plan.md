@@ -73,6 +73,33 @@ For retry/diagnostics record the phone's `Paired computers (N)` count, exact
 then `CONFIGURE_DEVICE`, SCSI/disk appearance/I/O/flush/UNMAP, Driver Verifier,
 and uninstall/reinstall remain pending.
 
+Later-pass status (2026-12-30, disposable VM, test-signed only): using the
+test-only file-backed `hyperdrive-virtual-phone` simulator backend, the real
+`HyperDriveVmd` path was exercised end-to-end enough to close part of the
+matrix below. `HyperDriveVmd` 0.3.0 initially failed TRIM with `StorageWMI
+43022`; commit `10749dd` added SCSI VPD page `0xB2` and `READ CAPACITY(16)`
+LBPME/LBPRZ and bumped to **0.3.1**. The 0.3.1 package built cleanly with WDK
+`10.0.26100.0`, was test-signed with disposable certificate
+`76DF2EA267FA305341397C93C45F47F2EB91272D` (not production), and after a
+`pnputil` timeout (`481`) plus clean reboot loaded via `oem14.inf` as
+`ROOT\HYPERDRIVEVMD\0000` (`Status=OK`, `ProblemCode=0`; old `oem12.inf`
+remains staged). Observed matrix results are noted inline: **T2 observed PASS**
+(GPT, NTFS `E:`, clean `chkdsk /scan`; MBR not tested), **T3 observed PASS**
+for the files hashed (4 MiB post-trim write/flush/read and 16 x 4 MiB
+concurrent copy; not an exhaustive unaligned/random loop), **T4 flush PASS**
+but the hard power-cut and unflushed-repeat parts remain **pending** (only a
+clean reboot was tested), **T5 PASS** (`ReTrim` 100%, 8 allocations trimmed,
+backend `allocated` fell `17968 -> 9777` blocks after reconnect), and **T12
+partial** (16-file `robocopy /MT:8` hashes matched, but bridge counters after
+stress, queue saturation, in-flight observation, cancel/abort, and reset under
+load were not captured). **Still pending:** T1/T11 install-uninstall-reinstall
+cleanup, T6 invalid/out-of-range requests, T7 mid-I/O disconnect/timeout, T8
+reset/abort/service-stop under load, T9 suspend/resume/surprise removal, T10
+Driver Verifier, full T12 saturation/cancel checks, hard power cut, production
+signing/HLK, real phone/Keystore, and benchmarks. The test-signed driver and
+simulator custody are disposable-VM/test-only evidence
+(`TEST_RESULTS.md` sections 10.26-10.27).
+
 The Storport virtual miniport source, INF, build project, and install/uninstall
 scripts exist in this repository, but the package has **not** been compiled
 against real WDK headers, linked with `storport.lib`, cataloged by Inf2Cat,
@@ -261,6 +288,11 @@ Dev Center; that path is not covered here.
    opened driver ROOT\HYPERDRIVEVMD (ABI v1, driver 0.3.0, max 256 blocks, 64 in flight, capabilities 0xF)
    ```
 
+   Later-pass 2026-12-30: with 0.3.1 the log shows `driver 0.3.1` and then the
+   test-only simulator auto-pair/connect plus `configured driver: 2621440
+   blocks, read_only=false`; disk `2` appeared as a 10 GiB GPT/NTFS volume on a
+   clean reboot (`TEST_RESULTS.md` sections 10.26-10.27).
+
    VM status (2026-12-21 later pass): `service.log` confirms both lines on the
    disposable VM (`TEST_RESULTS.md` section 10.16). Next later-pass status
    (2026-12-21): control-API `status` returned `driver_bridge_active: true`
@@ -271,9 +303,12 @@ Dev Center; that path is not covered here.
    rerunning the installer's post-start ACL step, `icacls` confirmed
    `control.token` = Administrators/SYSTEM `(F)` + Users `(R)` and
    `identity.dpapi` = Administrators/SYSTEM `(F)` only, both without inherited
-   ACEs (`vault.key.dpapi` absent; section 10.18). The steady-state phone-driven
-   `GET_PENDING_REQUEST`/`QUERY_DEVICE_STATE` loop, `CONFIGURE_DEVICE`, SCSI
-   disk appearance, and I/O have not yet been captured.
+   ACEs (`vault.key.dpapi` absent; section 10.18). Later-pass status
+   (2026-12-30): the steady-state bridge loop, `CONFIGURE_DEVICE`, SCSI disk
+   appearance, GPT/NTFS mount, I/O/flush, and UNMAP/TRIM were captured with
+   0.3.1 against the test-only simulator, including `Optimize-Volume -ReTrim`
+   and post-trim I/O (`TEST_RESULTS.md` sections 10.26-10.27); hard power-cut,
+   disconnect/cancel/saturation, and Driver Verifier remain pending.
 
    Before a phone is connected/configured, `GET_PENDING_REQUEST` is idle and no
    disk capacity is exposed. `TEST UNIT READY` fails with NOT READY / no medium
@@ -331,6 +366,12 @@ Get-Volume | Where-Object FileSystemLabel -eq "HDX Test"
   without SCSI errors; volume mounts with a drive letter; `chkdsk /scan` on the
   drive reports no errors; repeat with MBR if time permits.
 - Also verify `Get-Partition`/Disk Management show one 4 KiB-sector fixed disk.
+- **Observed 2026-12-30 (disposable VM, test-signed `HyperDriveVmd` 0.3.1,
+  test-only simulator): observed PASS for GPT.** Disk `2` (`HDX-a248446ec0a5`,
+  10 GiB) had an MSR partition and NTFS `E:` (`HDXTest`); `chkdsk E: /scan`
+  reported no problems (`256` file records, `11` data files, `0` bad sectors,
+  `43.93 ms`) and `fsutil dirty query E:` returned `NOT Dirty`
+  (`TEST_RESULTS.md` sections 10.26-10.27). MBR was not tested.
 
 ### T3 — Basic I/O integrity
 
@@ -350,6 +391,13 @@ copying a directory tree) and record file hashes before/after a service restart.
 - **Pass:** hashes match; no I/O errors; no unexpected `driver ... failed`
   messages in `service.log`; writes are acknowledged only after the
   corresponding HDP write completes.
+- **Observed 2026-12-30 (disposable VM, 0.3.1, test-only simulator): observed
+  PASS for the hashed files exercised.** An existing 8 MiB `E:\hdx-test.bin`
+  retained SHA-256 `9E67CA...68C9E62` across the clean reboot/driver
+  replacement, a post-trim 4 MiB random write/flush/read matched SHA-256
+  `3779D0...5744E5E`, and 16 concurrent 4 MiB files matched all hashes after
+  `robocopy /MT:8` (`TEST_RESULTS.md` sections 10.26-10.27). Not an exhaustive
+  unaligned/random-offset loop and not a benchmark.
 
 ### T4 — Flush and durability
 
@@ -358,6 +406,10 @@ copying a directory tree) and record file hashes before/after a service restart.
   HDP FLUSH and completes the SRB only after the committed sequence returns).
 - **Pass (flush):** `Write-VolumeCache` succeeds, and `service.log`/phone
   counters show the flush committed.
+- **Observed 2026-12-30 (flush):** `Write-VolumeCache -DriveLetter E` succeeded
+  (`ms=1211`), and the post-trim write/flush/read hash matched with bridge
+  `failed_requests=0` (`TEST_RESULTS.md` section 10.27). **Hard power-cut and
+  repeat-without-flush tests remain pending**; only a clean reboot was tested.
 - **Power-cut test (disposable VM snapshot):** after a successful flush,
   hard-power-off the VM (not a clean shutdown), restart, reconnect the phone
   from the desktop app, mount the volume, and verify the previously written
@@ -381,6 +433,16 @@ Optimize-Volume -DriveLetter $drive -ReTrim -Verbose
   unrelated files retain matching hashes; no corruption.
 - If Windows does not issue UNMAP for the volume, record that observation; do
   not claim TRIM coverage.
+- **Observed 2026-12-30 (disposable VM, 0.3.1, test-only simulator): PASS.**
+  With 0.3.0, `Optimize-Volume -ReTrim` failed (`StorageWMI 43022`) because VPD
+  page `0xB2` / LBPME+LBPRZ were missing; `10749dd` added them in 0.3.1. On
+  0.3.1, ReTrim completed 100% (`Backed allocations = 10`, `Allocations
+  trimmed = 8`, `Total space trimmed = 7.96 GB`), bridge completed requests
+  rose `89 -> 1190` with `failed_requests=0`, the existing file hash was
+  unchanged, and after simulator restart/reconnect backend `allocated` fell
+  `17968 -> 9777` blocks with `trim_allowed=true`
+  (`TEST_RESULTS.md` section 10.27). Scope: test-signing disposable VM and
+  test-only simulator only.
 
 ### T6 — Out-of-range and invalid requests
 
@@ -458,9 +520,9 @@ verifier /reset
   device, no `HyperDriveVmd.inf` package in the driver store. Reinstall from a
   clean snapshot succeeds.
 
-### T12 — Multi-queue concurrency and saturation (driver 0.3.0)
+### T12 — Multi-queue concurrency and saturation (driver 0.3.1)
 
-- Confirm `GET_VERSION` reports driver 0.3.0, `max_inflight = 64`, and
+- Confirm `GET_VERSION` reports driver 0.3.1, `max_inflight = 64`, and
   `capabilities = 0xF` (`MULTI_QUEUE` set); `QUERY_DEVICE_STATE` reports
   `queue_depth = 64` and `in_flight` tracking non-zero values under load
   (e.g. expose through service diagnostics/logging while a large copy runs).
@@ -479,6 +541,13 @@ verifier /reset
   stale completions from the service are acknowledged without touching the
   disk, the queue drains (`in_flight` returns to 0), and I/O works after
   re-enable.
+- **Observed 2026-12-30: PARTIAL.** Driver 0.3.1 reported `max_inflight = 64`
+  and capabilities `0xF`; a 16-file `robocopy /MT:8` copy (16 x 4 MiB) matched
+  all SHA-256 hashes, and the volume/disk remained `Healthy`/`Online`
+  (`TEST_RESULTS.md` section 10.27). Bridge counters after the stress run were
+  not captured, peak `in_flight`/queue saturation and `BUSY` storms were not
+  measured, and cancel/abort/reset under load were not executed. T12 remains
+  open until those are captured.
 
 ## 7. Evidence to record
 
@@ -503,3 +572,11 @@ when T1–T12 pass on the disposable VM (or deviations are explicitly documented
 Production distribution additionally requires Microsoft-signed package
 submission (attestation or HLK/WHQL) and broader Windows build coverage; none of
 that has been attempted here.
+
+Later-pass status (2026-12-30): T2, T3 (files exercised), T4 flush, and T5 have
+passing disposable-VM evidence and T12 is partial, all with test-signed 0.3.1
+and the test-only simulator backend (`TEST_RESULTS.md` sections 10.26-10.27).
+T1, T6-T11, the hard-power-cut/unflushed parts of T4, and the remainder of T12
+(saturation, in-flight observation, cancel/abort/reset under load) are still
+pending, so the full exit criterion is **not yet met** and production
+signing/attestation/HLK has not been attempted.

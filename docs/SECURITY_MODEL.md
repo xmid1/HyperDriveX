@@ -94,6 +94,33 @@ driver-bridge/SCSI/disk/NTFS/IOCTL/I/O/Driver Verifier, production signing,
 and independent review remain pending. The installed service binary was not
 confirmed rebuilt from `82caf31` during that run.
 
+Fifth later-pass note (2026-12-30, disposable VM only): with the test-only
+`hyperdrive-virtual-phone` backend (plain-file custody, not Android Keystore),
+the real test-signed `HyperDriveVmd` 0.3.1 path was exercised on the disposable
+VM: clean WDK `10.0.26100.0` Release|x64 build; test-signed only (disposable
+certificate thumbprint `76DF2EA267FA305341397C93C45F47F2EB91272D`); loaded after
+a clean reboot via `oem14.inf` as `ROOT\HYPERDRIVEVMD\0000`; a persistent 10 GiB
+GPT/NTFS disk survived the reboot/driver replacement. `HyperDriveVmd` 0.3.0 had
+failed TRIM with `StorageWMI 43022`; commit `10749dd` added SCSI VPD page `0xB2`
+and `READ CAPACITY(16)` LBPME/LBPRZ and bumped to 0.3.1. `Optimize-Volume
+-ReTrim` completed 100%, bridge requests completed with `failed_requests=0`,
+backend allocation fell `17968 -> 9777` blocks after simulator restart/reconnect
+(`trim_allowed=true`), post-trim 4 MiB write/flush/read matched SHA-256,
+`chkdsk E: /scan` was clean, and 16 concurrent `robocopy /MT:8` files matched
+all hashes (`TEST_RESULTS.md` sections 10.26-10.27). The LocalSystem service's
+explicit user-started ETW present-cadence FPS monitor produced positive real
+presents for `msedge.exe`, `dwm.exe`, `hyperdrive-desktop.exe`, and
+`WindowsTerminal.exe` (`malformed=0`), stopped cleanly without leaking
+`HyperDriveXFpsMonitor`, and did not auto-start after service restart; the VM
+desktop showed live readings and verified Start/Stop/tab-leave cleanup
+(`TEST_RESULTS.md` section 10.25). No ETW injection/hook/overlay exists, and
+Present-call cadence is not GPU frame time or display scanout. Still open:
+driver device ACL, Driver Verifier, hard power-cut durability (clean reboot
+only), mid-I/O disconnect/cancel/saturation, uninstall/reinstall cleanup,
+production signing/attestation/HLK, real phone/APK/Keystore/JNI, real-game FPS
+or ETW CPU/memory overhead measurements, storage/transport benchmarks, and
+independent security review.
+
 Date: 2026-12-20
 
 ## 1. Security goals
@@ -142,9 +169,10 @@ Date: 2026-12-20
 | Paired records (Android/Wnd) | Android: in app-private preferences; Windows: `paired_servers.json` (fingerprints, endpoints, names, timestamps) | No integrity binding or per-computer permissions |
 | Session state | Memory only; random IDs; expiration on Android session engine; Windows heartbeats enabled (2 s / 10 s) and lazy reconnect resumes the same suspended session with `SESSION_RESET` + bootstrap | Reconnect relies on pinned mutual TLS 1.3 (AUTH is not repeated on reset); in-flight operation errors are not retried silently; reset rejection is terminal; loopback-tested only, not field/device verified |
 | HDP traffic | TLS 1.3 confidentiality/integrity | — |
-| Driver control interface | Kernel IOCTL validation in `service.c`; device accessible only through Storport-owned device object | No restrictive custom security descriptor; default device ACL not verified. Later-pass note (2026-12-21): the test-signed driver installed/started as `ROOT\HYPERDRIVEVMD\0000` on the disposable VM and the service opened it/`GET_VERSION` (`TEST_RESULTS.md` sections 10.14 and 10.16); SCSI/IOCTL runtime and device ACL remain unverified |
+| Driver control interface | Kernel IOCTL validation in `service.c`; device accessible only through Storport-owned device object | No restrictive custom security descriptor; default device ACL not verified. Later-pass note (2026-12-21): the test-signed driver installed/started as `ROOT\HYPERDRIVEVMD\0000` on the disposable VM and the service opened it/`GET_VERSION` (`TEST_RESULTS.md` sections 10.14 and 10.16); SCSI/IOCTL runtime and device ACL remained unverified. Later-pass 2026-12-30: test-signed 0.3.1 served a persistent 10 GiB GPT/NTFS disk and passed TRIM/UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy hash checks on the disposable VM with the test-only simulator (`TEST_RESULTS.md` sections 10.26-10.27); device ACL, Driver Verifier, hostile-completion paths, hard power-cut, and production signing remain unverified |
 | Loopback iSCSI target (`windows/iscsi`) | Bound to loopback only (config validation + server validation); off by default (`iscsi_enabled=false`); optional forced `iscsi_read_only`; CRC-32C header/data digests; bounded connections/logins/text/deferred bytes/remote payload; malformed PDUs rejected or connection closed; SCSI commands still gated by the phone's negotiated policy over the pinned HDP connection | **No iSCSI authentication (`AuthMethod=None`, no CHAP):** any local process/user that can connect to `127.0.0.1:3260` while enabled can log in and issue SCSI commands within phone/read-only policy. CRC-32C is not authentication. No persistent reservations/MPIO/iSER/boot; real Microsoft iSCSI Initiator behavior is user-reported in one 2026-12-19 field run (not reproduced here; raw Disk Management/NTFS output, TRIM/`unmaps=0`, reconnect, and benchmarks unverified); keep disabled when not in use |
-| Driver bridge diagnostics / Gaming Mode | Read-only bridge diagnostics in `StatusReport.driver_bridge`; Gaming Mode toggle (`set_gaming_mode`) requires the same bearer-token control auth and is persisted in `config.json`; bridge completes salvageable truncated packets with `INVALID_REQUEST` | Earlier diagnostics reflected host-harness/stub behavior; later-pass note (2026-12-21): the service bridge opened the real test-signed driver and logged `GET_VERSION` on the disposable VM, but control-API diagnostics, steady-state polling/SCSI runtime, and Gaming Mode performance remain unverified (`TEST_RESULTS.md` section 10.16). Further later-pass note (2026-12-21): control-API `status` now reports `driver_bridge_active: true` with driver 0.3.0/ABI 1/limits 64, and a service restart kept identity/fingerprint and reopened the driver (`TEST_RESULTS.md` section 10.17); phone-driven steady-state polling/SCSI runtime and Gaming Mode performance remain unverified. Gaming Mode only changes the connected idle wait (`yield_now`), intentionally burning one CPU core while idle with no performance/anti-cheat guarantee |
+| Driver bridge diagnostics / Gaming Mode | Read-only bridge diagnostics in `StatusReport.driver_bridge`; Gaming Mode toggle (`set_gaming_mode`) requires the same bearer-token control auth and is persisted in `config.json`; bridge completes salvageable truncated packets with `INVALID_REQUEST` | Earlier diagnostics reflected host-harness/stub behavior; later-pass note (2026-12-21): the service bridge opened the real test-signed driver and logged `GET_VERSION` on the disposable VM, but control-API diagnostics, steady-state polling/SCSI runtime, and Gaming Mode performance remain unverified (`TEST_RESULTS.md` section 10.16). Further later-pass note (2026-12-21): control-API `status` now reports `driver_bridge_active: true` with driver 0.3.0/ABI 1/limits 64, and a service restart kept identity/fingerprint and reopened the driver (`TEST_RESULTS.md` section 10.17). Later-pass 2026-12-30: with driver 0.3.1 and the test-only simulator, the bridge configured 2,621,440 blocks read-write, completed real SCSI I/O/UNMAP with `failed_requests=0`, and recovered after clean reboot/reconnect (`TEST_RESULTS.md` sections 10.26-10.27); Gaming Mode now requests a cooperative 1 ms idle sleep instead of the earlier `yield_now()` busy loop (no busy CPU core; wake granularity depends on Windows timer resolution), and its CPU/latency benefit remains unmeasured. Driver Verifier, mid-I/O disconnect/cancel/saturation, and benchmarks remain unverified; no anti-cheat/performance guarantee |
+| Service ETW FPS monitor (`HyperDriveXFpsMonitor`) | Disabled by default; explicit user Start only; LocalSystem/elevated session reads `Microsoft-Windows-DXGI`/`Microsoft-Windows-D3D9` `Present_Start`/`PresentMultiplaneOverlay_Start` events per process ID via bounded rolling 2000 ms aggregation; desktop never talks to ETW and polls the control API about once per second only while the card/tab is active with no request in flight; stops on Stop/tab-leave/disconnect/window-close/service-stop; non-elevated/non-Windows returns `fps_monitor_unavailable`; `DXGI_PRESENT_TEST` ignored; `malformed=0` on the 2026-12-30 VM run with positive presents for four processes (`TEST_RESULTS.md` section 10.25) | Present-call cadence only, not GPU frame time or display scanout; no injection/hook/overlay/anti-cheat bypass; Vulkan/OpenGL/protected/overlay content may be invisible; real-game accuracy, PresentMon correlation, and ETW CPU/memory overhead unmeasured; session start requires LocalSystem/elevated admin (that privilege could start ETW anyway) |
 | Pairing codes | Single-use 32-byte token, 120-second TTL, exact server certificate pin; Android expiry checked with its own clock; Windows pairing client only decodes framing and does not locally judge expiry; private fields with accessors, `Zeroizing` token, redacted `Debug`; per-IP failures (5 in 30 s block that IP; up to 64 IPs tracked) and five distinct IPs invalidate the offer | Manual copy only; no QR/SAS; five addresses can still burn an offer (single host cannot alone); does not prevent distributed abuse; independent review pending |
 
 ## 4. Threat model
@@ -531,10 +559,16 @@ Implemented in `windows/encryption` and `android/storage-engine`
   the token-authenticated `set_gaming_mode` control command (reported as
   `StatusReport.gaming_mode`). It has no effect on authentication, encryption,
   authorization, or which I/O is allowed; when enabled, connected, and idle it
-  makes the driver-bridge loop call `thread::yield_now()` instead of sleeping
-  5 ms, trading one busy CPU core for lower wake-up latency. The bridge's
-  diagnostics (`driver_bridge_configured`, `driver_bridge_active`,
-  `driver_bridge`) are exposed read-only in `StatusReport`.
+  makes the driver-bridge loop request a cooperative `thread::sleep` of 1 ms
+  instead of the normal 5 ms (2026-12-30 later pass replacing an earlier
+  `thread::yield_now()` busy loop), so it does not intentionally burn a CPU
+  core and wake granularity depends on Windows timer resolution. Its
+  CPU/latency benefit remains unmeasured. The bridge's diagnostics
+  (`driver_bridge_configured`, `driver_bridge_active`, `driver_bridge`) are
+  exposed read-only in `StatusReport`; on the 2026-12-30 disposable VM run with
+  driver 0.3.1 and the test-only simulator, the bridge was active and completed
+  real SCSI I/O/UNMAP with `failed_requests=0` (`TEST_RESULTS.md` sections
+  10.25-10.27).
 
 ### 7.4 Loopback iSCSI target
 
@@ -620,7 +654,10 @@ Implemented in `windows/encryption` and `android/storage-engine`
   same-VM loopback control-API/simulator evidence only: the plain-file custody
   risk above is unchanged, and it is not desktop-UI/cross-machine pairing,
   real Android/Keystore/APK/JNI, or driver/SCSI/disk/NTFS/I/O/Driver Verifier
-  evidence.
+  evidence. Later-pass 2026-12-30: the simulator served as backend for the
+  real test-signed `HyperDriveVmd` 0.3.1 GPT/NTFS/TRIM/I/O tests on the
+  disposable VM (`TEST_RESULTS.md` sections 10.26-10.27); custody remains
+  plain-file test-only, not real Android/Keystore/APK/JNI evidence.
 
 ## 8. Kernel interface security (design and current state)
 
@@ -642,21 +679,32 @@ view. In the written driver:
 - The driver does not expose a custom control device; only Storport's service
   IRP path is used.
 
-Not yet done/unverified:
+Not yet done/unverified (original list, updated with later-pass status):
 
-- No real WDK build or Driver Verifier run; memory lifetime, IRQL rules, and
-  hostile-completion behavior are unproven.
+- Real WDK build and disposable-VM load now succeeded with test-signed
+  `HyperDriveVmd` 0.3.1 (WDK `10.0.26100.0`, `oem14.inf`,
+  `ROOT\HYPERDRIVEVMD\0000`). Driver Verifier has not been run, so memory
+  lifetime, IRQL rules, timeout/cancel races, hostile-completion handling,
+  surprise removal, and PnP power transitions remain unproven.
 - No custom restrictive security descriptor on the adapter device; the default
   root-enumerated device ACL and who can send `HDX_IOCTL_ENVELOPE` have not been
   verified. Assume any local user might be able to open the device until tested
   and locked down.
-- The service bridge now completes truncated packets that still carry a
-  nonzero request ID (first 16 bytes) with `HDX_STATUS_INVALID_REQUEST` so the
-  driver slot can be resolved; packets shorter than 16 bytes or with request
-  ID 0 cannot be matched to a slot, so they are logged and dropped (reset/abort
-  clears the slot). All of this is covered only by pure tests, the 327-check
-  host harness, and a missing-device smoke — never by a real driver exchange.
-- Test signing is for isolated VMs only; no Microsoft-signed driver exists.
+- The service bridge completes truncated packets that still carry a nonzero
+  request ID (first 16 bytes) with `HDX_STATUS_INVALID_REQUEST` so the driver
+  slot can be resolved; packets shorter than 16 bytes or with request ID 0
+  cannot be matched to a slot, so they are logged and dropped (reset/abort
+  clears the slot). The 2026-12-30 disposable-VM run exercised the normal path
+  through the real driver (open/`GET_VERSION`, `CONFIGURE_DEVICE`, GPT/NTFS
+  disk, SCSI I/O, flush, UNMAP, post-trim I/O, `chkdsk`, concurrent-copy
+  hashes; bridge `failed_requests=0`; `TEST_RESULTS.md` sections 10.26-10.27),
+  but hostile/truncated completions, duplicate/stale request IDs, and
+  error-injection paths against the real driver remain unverified (they were
+  covered only by pure tests, the 327-check host harness, and the earlier
+  missing-device smoke).
+- Test signing is for isolated VMs only; no Microsoft-signed production driver
+  exists. Production attestation/HLK, broader Windows builds, and independent
+  security review remain pending.
 
 ## 9. Logging and privacy
 
@@ -743,8 +791,25 @@ Diagnostic bundles and scrubbing do not exist yet.
   dispatch with replay; still host/loopback only, no device run.
 - Windows driver tests under Driver Verifier with hostile user-mode responses,
   short reads, duplicate completions, stale request IDs, timeout/cancel races,
-  surprise removal, and power transitions — all pending a real WDK build in a
-  disposable VM.
+  surprise removal, and power transitions — all still pending. Later-pass
+  2026-12-30: the real WDK build/load and functional GPT/NTFS persistence,
+  TRIM/UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy hash checks passed on
+  the disposable VM with test-signed 0.3.1 and the test-only simulator
+  (`TEST_RESULTS.md` sections 10.26-10.27); hard power-cut, mid-I/O
+  disconnect/cancel/saturation, Driver Verifier, and uninstall/reinstall
+  cleanup remain pending.
+- ETW FPS monitor (`HyperDriveXFpsMonitor`): unit tests cover aggregation and
+  lifecycle, and the primary host verified non-elevated failure
+  (`access denied (error 5)`), no-session/no-leak cleanup, and desktop card
+  smoke (`TEST_RESULTS.md` section 10.24). Later-pass 2026-12-30: on the
+  disposable VM the LocalSystem positive path captured real presents for
+  `msedge.exe`, `dwm.exe`, `hyperdrive-desktop.exe`, and `WindowsTerminal.exe`
+  (`malformed=0`), stopped cleanly without leaking the session, and did not
+  auto-start after service restart; the VM desktop showed `RUNNING` with live
+  readings and verified Start/Stop/tab-leave cleanup (`TEST_RESULTS.md` section
+  10.25). Real-game FPS comparison, PresentMon correlation, ETW CPU/memory
+  overhead, and Vulkan/OpenGL/protected/overlay behavior remain unverified/
+  unmeasured.
 - Control API tests: non-loopback rejection in both client (done) and
   `ControlServer::start`/`start_with_config` (done), connection-cap saturation
   and permit release (done), per-peer/global invalid-token limits with window
@@ -776,7 +841,10 @@ Diagnostic bundles and scrubbing do not exist yet.
   explicitly test-only, and real Android/Keystore/APK/JNI, desktop-UI/
   cross-machine pairing, and driver/SCSI/IO/Driver Verifier verification remain
   pending (the installed service binary was not confirmed rebuilt in that VM
-  run).
+  run). Later-pass 2026-12-30: the simulator served as the backend for the
+  real test-signed `HyperDriveVmd` 0.3.1 GPT/NTFS/TRIM/I/O tests on the
+  disposable VM (`TEST_RESULTS.md` sections 10.26-10.27); still plain-file
+  test-only custody, not real Android/Keystore/APK/JNI evidence.
 - Dependency/secret scans in CI; not configured yet (the 2026-12-20 workflow
   has no audit/secret-scan job); no secrets in repository.
 - CI workflow coverage limits: the workflow runs fmt/clippy/tests/release on
@@ -808,7 +876,16 @@ Diagnostic bundles and scrubbing do not exist yet.
    authorization; a leaked valid token bypasses the invalid-token limiter.
    Connection caps, loopback bind enforcement, and bad-token rate limits are
    implemented and loopback-tested only.
-4. Unverified driver and device ACL; unsigned binaries; no production signing.
+4. Driver `HyperDriveVmd` 0.3.1 (test-signed only) built cleanly and passed
+   disposable-VM functional GPT/NTFS persistence, TRIM/UNMAP, post-trim I/O,
+   `chkdsk`, and concurrent-copy hash checks against the test-only simulator
+   (`TEST_RESULTS.md` sections 10.26-10.27), but the device ACL, Driver
+   Verifier, hard power-cut durability, mid-I/O disconnect/cancel/saturation,
+   PnP power transitions/surprise removal, and uninstall/reinstall cleanup
+   remain unverified. Service/desktop binaries are not production-signed and
+   no Microsoft production signing/attestation/HLK package exists; production
+   distribution requires that signing, and users must never disable Secure Boot
+   or driver signature enforcement on a primary machine.
 5. Android OEM storage/Keystore variability and foreground-service restrictions;
    encrypted format-v2 store creation/open and Keystore-wrapped volume keys are
    wired into the app for new stores but uncompiled and device-untested here;
@@ -817,19 +894,28 @@ Diagnostic bundles and scrubbing do not exist yet.
    the latest APK in Codespaces and running it on a phone, and the 2026-12-19
    field-run `service.log` shows pairing + an `ACTIVE` HDP session over ADB
    forwarding; raw Gradle/device logs and screenshots were not supplied).
-6. Windows/Android DPAPI/Keystore custody behavior under actual service/device
-   accounts not yet verified; Keystore may be software-backed, and unwrapped
-   volume-key material is in process memory while a store is open. (2026-12-21
-   later-pass: `HyperDriveXService` created a DPAPI identity under LocalSystem
-   on the test VM; persistence across service restart remains unverified;
-   `TEST_RESULTS.md` section 10.16.)
+6. Android Keystore custody under an actual app/device remains unverified
+   (Keystore may be software-backed), and unwrapped volume-key material is in
+   process memory while a store is open. Windows service DPAPI identity under
+   LocalSystem was created on the disposable test VM and persisted unchanged
+   across a service restart (`TEST_RESULTS.md` sections 10.16-10.17); the
+   `vault.key.dpapi` branch, real user-profile installs, and portable/exported
+   identity behavior remain unverified.
 7. Remote block storage exposes NTFS to latency/disconnects; data integrity
-   depends on strict flush and failure semantics that are not end-to-end tested.
+   depends on strict flush and failure semantics. On the 2026-12-30 disposable
+   VM, a clean reboot preserved an existing file hash across driver
+   replacement, and `Write-VolumeCache`, post-trim 4 MiB write/flush/read hash
+   match, `chkdsk /scan`, and concurrent-copy hash checks passed with
+   test-signed driver 0.3.1 against the test-only simulator; a hard power cut
+   and mid-I/O disconnect/timeout/cancel/saturation remain untested
+   (`TEST_RESULTS.md` sections 10.26-10.27).
 8. Users can misconfigure capacity or choose DPAPI/password modes they cannot
    recover; the UI must be clear about unrecoverable key loss.
-9. Gaming Mode intentionally increases idle CPU use to reduce driver-bridge
-   wake-up latency; it is opt-in and unmeasured, and must not be marketed as a
-   game-performance or anti-cheat feature.
+9. Gaming Mode reduces the connected idle polling sleep from 5 ms to 1 ms
+   (replacing the earlier `yield_now()` busy loop, so it no longer
+   intentionally burns a CPU core; actual wake granularity depends on Windows
+   timer resolution). Its latency/CPU tradeoff is opt-in, unmeasured, and must
+   not be marketed as a game-performance or anti-cheat feature.
 10. The loopback iSCSI target is unauthenticated by design (`AuthMethod=None`);
     while enabled, any local process/user can reach the exported disk within
     phone policy. It is off by default and bound to loopback only, but it
@@ -856,6 +942,18 @@ Diagnostic bundles and scrubbing do not exist yet.
     `control.token` for same-machine auto-pair. This is local development/
     test-only tooling; using it with real data, sharing its directory, or
     treating its loopback or same-VM control-API/simulator evidence as Android
-    or driver/SCSI verification would be a misuse. Real-device
-    Keystore/APK/JNI, desktop-UI/cross-machine pairing, driver/SCSI/IO/Driver
-    Verifier, and production signing evidence remain pending.
+    or driver/SCSI verification would be a misuse. Later-pass 2026-12-30: the
+    simulator also backed the real test-signed `HyperDriveVmd` 0.3.1
+    GPT/NTFS/TRIM/I/O tests on the disposable VM (`TEST_RESULTS.md` sections
+    10.26-10.27); that is still test-only simulator evidence, not real
+    phone/APK/Keystore/JNI or production signing. Driver Verifier, hard
+    power-cut durability, mid-I/O disconnect/cancel/saturation, uninstall/
+    reinstall cleanup, and independent security review remain pending.
+14. The service ETW FPS monitor (`HyperDriveXFpsMonitor`, LocalSystem/elevated
+    admin only, disabled by default) reads Present-call cadence, not GPU frame
+    time or display scanout, and offers no injection/hook/overlay or anti-cheat
+    bypass. Positive capture, clean stop/no leak, no auto-start after service
+    restart, and desktop Start/Stop/tab-leave cleanup were verified only on the
+    disposable VM; real-game FPS accuracy, PresentMon correlation, ETW CPU/
+    memory overhead, and Vulkan/OpenGL/protected/overlay coverage remain
+    unverified/unmeasured (`TEST_RESULTS.md` sections 10.24-10.25).

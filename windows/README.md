@@ -66,6 +66,40 @@ fmt/clippy/11 desktop + 367 workspace tests and a normal launch/close smoke,
 while VM rebuild/redeploy/launch remains pending (`../docs/TEST_RESULTS.md`
 section 10.19).
 
+Later-pass note (2026-12-30, disposable Windows 11 VM only): the last full
+workspace run was **415 passed, 0 failed, 0 ignored** (desktop 30), including the
+new Phone Resources and Game Optimizer sections; after the 0.3.1 driver fix,
+targeted local tests passed (`cargo test -p hyperdrive-windows-abi --offline`
+8/8; `cargo test -p hyperdrive-service --test runtime --offline` 12/12) and the
+full workspace suite was not rerun. The server-built `wgpu`/DirectX 12 desktop
+(`FD8AEE47...EE8F9C`) launched on the VM and displayed live LocalSystem ETW FPS
+readings (`msedge.exe 32.17 FPS`, `dwm.exe 26.45 FPS`) with verified
+Start/Stop/tab-leave cleanup (`running=False`, `etw=ABSENT`); the service's
+explicit user-started `HyperDriveXFpsMonitor` session captured positive presents
+for `msedge.exe`, `dwm.exe`, `hyperdrive-desktop.exe`, and `WindowsTerminal.exe`
+with `malformed=0`, stopped cleanly with no leaked session, and did not
+auto-start after service restart (`../docs/TEST_RESULTS.md` section 10.25). On
+the same VM, test-signed `HyperDriveVmd` **0.3.1** (WDK `10.0.26100.0`; commit
+`10749dd` added SCSI VPD page `0xB2` and `READ CAPACITY(16)` LBPME/LBPRZ after
+0.3.0 failed TRIM with `StorageWMI 43022`) loaded after a clean reboot via
+`oem14.inf` as `ROOT\HYPERDRIVEVMD\0000`; the LocalSystem service opened the
+driver, configured 2,621,440 blocks read-write, and served a persistent 10 GiB
+GPT disk (`HDX-a248446ec0a5`) with NTFS `E:` (`HDXTest`) against the **test-only**
+`hyperdrive-virtual-phone` simulator (plain-file custody, not a real phone or
+Android Keystore). An existing 8 MiB file hash survived the clean reboot/driver
+replacement; `Optimize-Volume -ReTrim` completed 100% (bridge
+`failed_requests=0`, backend allocation `17968 -> 9777` blocks after simulator
+restart/reconnect), post-trim 4 MiB write/flush/read matched SHA-256, `chkdsk
+E: /scan` was clean, and a 16-file `robocopy /MT:8` copy matched all hashes
+(`../docs/TEST_RESULTS.md` sections 10.26-10.27; those timings are not
+benchmarks). Still pending/unverified: full `install.ps1` elevated
+end-to-end, uninstall/reinstall cleanup (old `oem12.inf` remains staged),
+Driver Verifier, hard power-cut durability (clean reboot only), mid-I/O
+disconnect/cancel/saturation, production signing/attestation/HLK, broader
+Windows builds, real phone/APK/Keystore/JNI, real Microsoft iSCSI Initiator raw
+evidence/benchmarks, any storage/transport benchmark, GitHub-hosted CI runs,
+real-game FPS/CPU/memory measurements, and independent security review.
+
 ## Crates and binaries
 
 - `translator/` (`hyperdrive-translator`): sans-I/O HDP client/translator.
@@ -122,16 +156,19 @@ section 10.19).
 - `service/` (`hyperdrive-service`): see below.
 - `desktop/` (`hyperdrive-desktop`): `eframe`/`egui` 0.38 desktop UI (`wgpu`
   renderer, DirectX 12 on Windows; replaced `glow` after the VM's RDP/Hyper-V
-  OpenGL 1.1 adapters failed `egui_glow`'s OpenGL 2.0+ requirement) with a
-  seven-section sidebar: Dashboard, Pair & Connect, Remote Disk, Encrypted
-  Vault, Gaming Mode, **iSCSI Target**, and Logs. A worker thread owns the
-  blocking `ControlClient`; the UI supports auto refresh, base64 block
-  read/write, hex previews, masked secrets, confirmation dialogs, copyable
-  diagnostics, and an iSCSI status/toggle/metrics tab with copyable elevated
-  `iscsicli` attach commands. 11 unit tests; local launch smoke-tested with the
-  wgpu/DX12 build (window `HyperDrive X`, responsive, clean close; 367
-  workspace tests); VM launch of that build is still pending
-  (`../docs/TEST_RESULTS.md` section 10.19); no automated UI integration tests.
+  OpenGL 1.1 adapters failed `egui_glow`'s OpenGL 2.0+ requirement) with an
+  eight-section sidebar: Dashboard, Pair & Connect, Remote Disk, Encrypted
+  Vault, Phone Resources, Game Optimizer, **iSCSI Target**, and Logs (originally
+  seven before Phone Resources and Game Optimizer were added on 2026-12-30). A
+  worker thread owns the blocking `ControlClient`; the UI supports auto
+  refresh, base64 block read/write, hex previews, masked secrets, confirmation
+  dialogs, copyable diagnostics, and an iSCSI status/toggle/metrics tab with
+  copyable elevated `iscsicli` attach commands. 30 unit tests (last full
+  workspace run 415 passed); local launch smoke-tested with the wgpu/DX12 build
+  (window `HyperDrive X`, responsive, clean close) and, on 2026-12-30, the
+  server-built desktop launched on the disposable VM with live ETW FPS readings
+  and Start/Stop/tab-leave cleanup (`../docs/TEST_RESULTS.md` section 10.25);
+  no automated UI integration tests.
 
 ## `hyperdrive-service`
 
@@ -243,7 +280,15 @@ post-start ACL step was then VM-verified (`control.token` = Administrators/
 SYSTEM `(F)` + Users `(R)`; `identity.dpapi` = Administrators/SYSTEM `(F)`
 only, no inherited ACEs; `vault.key.dpapi` absent, branch unverified; section
 10.18). Active phone-driven polling, `CONFIGURE_DEVICE`, disk appearance, and
-I/O remain unverified.
+I/O remain unverified. Later-pass 2026-12-30 (disposable VM, test-signed 0.3.1,
+**test-only** virtual-phone simulator backend): the LocalSystem bridge opened
+driver 0.3.1, configured 2,621,440 blocks read-write, completed real SCSI
+I/O/UNMAP (`failed_requests=0`), and served a persistent 10 GiB GPT/NTFS disk
+through TRIM, post-trim I/O, `chkdsk`, and concurrent-copy hash checks
+(`../docs/TEST_RESULTS.md` sections 10.26-10.27). Real-phone-driven
+`CONFIGURE_DEVICE`, Driver Verifier, hard power-cut, mid-I/O
+disconnect/cancel/saturation, uninstall/reinstall cleanup, and hostile/error
+paths remain unverified.
 
 Loopback iSCSI target (`windows/iscsi` + `windows/service/src/iscsi.rs`): when
 `iscsi_enabled` is true the runtime starts the target at boot (best-effort: a
@@ -292,7 +337,14 @@ runtime/vault/control-server modules are unchanged).
   now passes **375 tests** (`android/transport` 15: unit 3 + loopback 12;
   `windows/service` 42 including 6 pre-existing `src/main.rs` SCM-argument
   tests omitted above); targeted fmt/clippy passed on the routing fix, no
-  release rebuild or VM rerun yet.
+  release rebuild or VM rerun yet. Later-pass note (2026-12-30): the last full
+  `cargo test --workspace` run was **415 passed, 0 failed, 0 ignored** (desktop
+  30); after the 0.3.1 VPD/version change, targeted tests passed
+  (`cargo test -p hyperdrive-windows-abi --offline` 8/8;
+  `cargo test -p hyperdrive-service --test runtime --offline` 12/12) and the
+  full workspace suite was not rerun after that change. The server-built
+  service/desktop (`7DF4E10D...FBE09` / `FD8AEE47...EE8F9C`) were exercised on
+  the disposable VM (`../docs/TEST_RESULTS.md` sections 10.25-10.27).
 - Release build of service and desktop (2026-12-20 Android format-v2 JNI
   wiring pass): PASS (`hyperdrive-service.exe`
   2,899,968 bytes, SHA-256
@@ -356,22 +408,47 @@ runtime/vault/control-server modules are unchanged).
   `vault.key.dpapi` absent, branch unverified), while full `install.ps1`
   elevated end-to-end, desktop deployment, uninstall, and phone-driven SCSI/I/O
   remain unverified (`../docs/TEST_RESULTS.md` sections 10.17-10.18).
+  Later-pass 2026-12-30: the bridge configured 2,621,440 blocks read-write and
+  completed real SCSI I/O/UNMAP with `failed_requests=0` on the disposable VM,
+  but full `install.ps1`, uninstall/reinstall cleanup, Driver Verifier, hard
+  power-cut, and real-phone `CONFIGURE_DEVICE` remain unverified
+  (`../docs/TEST_RESULTS.md` sections 10.26-10.27).
 - Installer scripts end-to-end (service install, ACLs, config patch, shortcuts,
   uninstall). (2026-12-21 later pass: `driver\install-driver.ps1` and
   `installer\install-service.ps1 -DriverBridge` ran elevated on the VM,
   including the verified post-start secret ACL step; desktop deployment, full
-  `install.ps1`, and uninstall remain unverified.)
+  `install.ps1`, and uninstall remain unverified.) Later-pass 2026-12-30:
+  child scripts ran again on the VM, but full `install.ps1` elevated
+  end-to-end, uninstall/reinstall cleanup (old `oem12.inf` remains staged),
+  and production signing remain unverified.
 - Reproduction of a real control-API/phone session here (loopback tests exist;
   the field log shows control API + pairing + HDP connection working, with two
-  control-token rejections before the desktop connected).
+  control-token rejections before the desktop connected). Later-pass 2026-12-30:
+  same-VM pairing/connection/remote I/O was exercised with the **test-only**
+  plain-file virtual-phone simulator (not a real phone/APK/Keystore), including
+  as backend for the driver GPT/NTFS/TRIM tests (`../docs/TEST_RESULTS.md`
+  sections 10.21-10.27).
 - `HyperDriveVmd` driver compile/link (needs real WDK), signing, install, and
   any SCSI/IOCTL traffic. (2026-12-21 later pass: WDK build, test-only signing,
   install/start as `ROOT\HYPERDRIVEVMD\0000`, and the service bridge's
   open/`GET_VERSION` succeeded on the disposable VM; SCSI traffic,
   `CONFIGURE_DEVICE`, disk appearance, and I/O remain unverified;
-  `../docs/TEST_RESULTS.md` sections 10.14 and 10.16.)
+  `../docs/TEST_RESULTS.md` sections 10.14 and 10.16.) Later-pass 2026-12-30:
+  WDK `10.0.26100.0` Release|x64 test-signed **0.3.1** loaded via `oem14.inf`
+  after a clean reboot and served a persistent 10 GiB GPT/NTFS disk; TRIM/UNMAP,
+  post-trim I/O, `chkdsk`, and concurrent-copy hash checks passed against the
+  test-only simulator (`../docs/TEST_RESULTS.md` sections 10.26-10.27).
+  Driver Verifier, hard power-cut, mid-I/O disconnect/cancel/saturation,
+  uninstall/reinstall cleanup, production signing/attestation/HLK, and broader
+  Windows builds remain unverified.
 - Any NTFS format, mount, or real disk I/O through the `HyperDriveVmd` disk
-  path (the iSCSI path is user-reported in the field run above).
+  path (the iSCSI path is user-reported in the field run above). Later-pass
+  2026-12-30: NTFS `E:` (`HDXTest`) was formatted/mounted and exercised on the
+  disposable VM through test-signed 0.3.1 with the test-only simulator,
+  including persistence across clean reboot/driver replacement, TRIM,
+  post-trim I/O, `chkdsk`, and concurrent-copy hashes
+  (`../docs/TEST_RESULTS.md` sections 10.26-10.27); real-phone NTFS, hard
+  power-cut, and Driver Verifier remain unverified.
 
 See [../docs/ISCSI_TARGET.md](../docs/ISCSI_TARGET.md),
 [../docs/DRIVER_DESIGN.md](../docs/DRIVER_DESIGN.md),

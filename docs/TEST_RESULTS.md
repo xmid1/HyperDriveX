@@ -926,6 +926,14 @@ install the unsigned/test-signed driver on a primary machine.
 
 ## 8. Next test milestones (not executed here)
 
+> Historical baseline (2026-12-20): later passes executed parts of items 2-4 on
+> the disposable Windows 11 VM (test-signed `HyperDriveVmd` 0.3.1 WDK build/load,
+> persistent GPT/NTFS disk, TRIM/UNMAP, post-trim I/O, `chkdsk`, concurrent-copy
+> hashes, and desktop/ETW lifecycle; sections 10.25-10.27). The remaining
+> milestones, including Driver Verifier, hard power-cut, mid-I/O
+> disconnect/cancel/saturation, uninstall/reinstall cleanup, production
+> signing/HLK, real phone/iSCSI evidence, and benchmarks, stay pending.
+
 1. Complete iSCSI evidence collection around the user-reported field run:
    capture raw `iscsicli SessionList`/Disk Management/`Get-Disk`/`Get-Volume`,
    copy+hash timing, `Write-VolumeCache`, run `Optimize-Volume -ReTrim` and
@@ -935,8 +943,9 @@ install the unsigned/test-signed driver on a primary machine.
    run already reports GPT/NTFS + Counter-Strike 1.6 over ADB forwarding and
    shows an active session, 41,326 SCSI commands, reads/writes/flushes, and
    zero protocol errors in `service.log` + diagnostics.
-2. WDK build + Inf2Cat + signing + VM install of `HyperDriveVmd` 0.3.0; capture
-   `build-driver.ps1`, `sign-driver-test.ps1`, `install-driver.ps1` output.
+2. WDK build + Inf2Cat + signing + VM install of `HyperDriveVmd` 0.3.0 (later
+   pass: 0.3.1, sections 10.26-10.27); capture `build-driver.ps1`,
+   `sign-driver-test.ps1`, `install-driver.ps1` output.
 3. Disposable-VM storage matrix: Disk Management discovery, MBR/GPT, NTFS
    format/mount, sequential/random I/O, queue depth up to 64, flush power-loss
    test, UNMAP, timeout, abort/reset, surprise removal, S3/S4 power transitions,
@@ -2838,3 +2847,161 @@ sections 10.14-10.23 remain pending: real phone pairing/APK/Keystore/JNI/
 Microsoft iSCSI Initiator evidence/benchmarks, production
 signing/attestation/HLK/updates, Linux/cross-platform CI rerun, and independent
 security review.
+
+### 10.25 Server VM ETW FPS monitor service and desktop UI evidence (2026-12-30; disposable VM test-only, no game benchmark)
+
+On the disposable Windows 11 test VM, the server-built binaries (not the
+primary-host local release artifacts) were exercised as the LocalSystem
+`HyperDriveXService` and the deployed desktop UI:
+
+- `hyperdrive-service.exe`: 2,983,424 bytes, SHA-256
+  `7DF4E10D008797BD0216CB22230BE0A9B9B591A19369B510B9AB6B726F0FBE09`.
+- `hyperdrive-desktop.exe`: 14,882,816 bytes, SHA-256
+  `FD8AEE470A49714F06321437FCDF84ABAA99C2483C2FEA859B63929876EE8F9C`.
+
+Service-side ETW path (LocalSystem account):
+
+- The service-owned real-time session `HyperDriveXFpsMonitor` produced positive
+  real Present-call samples for `msedge.exe`, `dwm.exe`,
+  `hyperdrive-desktop.exe`, and `WindowsTerminal.exe` with `malformed=0`.
+- Stopping the monitor removed the ETW session (`logman query -ets
+  HyperDriveXFpsMonitor` found no session afterward).
+- Restarting `HyperDriveXService` logged `fps monitor stopped during service
+  shutdown` and did not auto-start the monitor after restart.
+
+Desktop UI on the VM:
+
+- Game Optimizer showed `Game FPS Monitor (ETW present cadence)` as `RUNNING`
+  with live per-process readings, including `msedge.exe 32.17 FPS` and
+  `dwm.exe 26.45 FPS`.
+- UI Start logged `[UI-START 15:47:00.283] running=True ... etw=RUNNING`.
+- UI Start/Stop and leaving the Game Optimizer tab were verified: `running=False`,
+  `etw=ABSENT`, and the service log recorded `fps monitor stopped`.
+
+Scope and limits: this is disposable-VM, test-only evidence for the
+LocalSystem ETW path and the desktop monitor lifecycle. No real game was
+captured; these are Present-call cadence readings, not GPU frame time,
+rendering throughput, or display scanout. PresentMon comparison, ETW CPU/memory
+overhead, Vulkan/OpenGL/protected/overlay paths, real-game FPS comparison, and
+any performance benefit from Gaming Mode remain unverified/unmeasured. All
+prior pending real-phone/APK/Keystore/JNI, mounted-disk, production
+signing/attestation/HLK/updates, real Microsoft iSCSI Initiator, and
+independent-security-review items remain pending.
+
+### 10.26 Real HyperDriveVmd 0.3.1 build, test-signed replacement, and NTFS persistence (2026-12-30; disposable VM test-only)
+
+Initial real-stack testing with `HyperDriveVmd` 0.3.0 exposed a TRIM defect:
+Windows did not issue usable UNMAP/TRIM, and `Optimize-Volume -ReTrim` failed
+with `StorageWMI 43022`. The 0.3.0 driver advertised neither the SCSI logical
+block provisioning VPD page nor the corresponding `READ CAPACITY(16)` feature
+bits required by Windows for thin-provisioned UNMAP devices.
+
+Fix in commit `10749dd` (`Advertise SCSI UNMAP capability in HyperDriveVmd`):
+
+- `driver/virtual_disk/scsi.c` now returns VPD page `0xB2` (logical block
+  provisioning) and lists supported pages as `[0x00, 0x80, 0xB0, 0xB2]`; the
+  `0xB2` response is `00 B2 0004 00 84 02 00` (LBPU + LBPRZ + thin
+  provisioning type). `READ CAPACITY(16)` byte 14 is `0xC0` (LBPME + LBPRZ).
+- Version bumped `0.3.0` -> `0.3.1` in
+  `driver/interfaces/hyperdrive_ioctl.h`, `shared/windows-abi/src/lib.rs` and
+  its test, `windows/service/tests/runtime.rs`, and
+  `driver/HyperDriveVmd.inf` (`DriverVer=12/30/2026,0.3.1.0`).
+- Local targeted validation after the change:
+  `cargo test -p hyperdrive-windows-abi --offline` passed 8/8 and
+  `cargo test -p hyperdrive-service --test runtime --offline` passed 12/12.
+  The full workspace suite was not rerun in this post-fix pass.
+
+Disposable-VM driver build and install (test-only signing, not production):
+
+- WDK `10.0.26100.0` Release|x64 build succeeded cleanly with zero warnings and
+  zero errors.
+- Test-signed with disposable certificate thumbprint
+  `76DF2EA267FA305341397C93C45F47F2EB91272D` (expires 2027-01-13); this is
+  disposable-VM test signing only, not Microsoft attestation/HLK.
+- Artifact hashes:
+  - `HyperDriveVmd.sys`: 23,040 bytes, SHA-256
+    `1F514178B39D5AFFCC9A3A81D213780C7434B238DF221AAFDCE1E2B945853E51`.
+  - `HyperDriveVmd.inf`: SHA-256
+    `562D060ECBA1B7E86A0B4AC654108365DB49FDF9186D7EDD42C6192253BDD506`.
+  - signed `HyperDriveVmd.cat`: SHA-256
+    `A184931FFE86153F699A5D1BC1F0917F88909BFA08027BC5C481ECEF9E70FE6A`.
+- `pnputil /add-driver /install` returned `481` (operation timed out during
+  driver replacement and required a reboot); the running service then reported
+  `Windows IOCTL error 433`. After a clean VM reboot, PnP loaded the new package
+  as `oem14.inf`: `ROOT\HYPERDRIVEVMD\0000` had `Status=OK`,
+  `ProblemCode=0`, `DEVPKEY_Device_DriverVersion=0.3.1.0`. The previous
+  `oem12.inf` (0.3.0.0) remained present in the driver store; uninstall/reinstall
+  cleanup is still pending.
+
+Real SCSI/Disk/NTFS stack evidence after reboot:
+
+- `service.log` recorded `opened driver ROOT\HYPERDRIVEVMD (ABI v1, driver
+  0.3.1, ...)`, followed by the test-only simulator auto-pair/connect and
+  `configured driver: 2621440 blocks, read_only=false`.
+- Disk `2` returned as `HyperDrv X Virtual Disk`, serial
+  `HDX-a248446ec0a5`, size `10,737,418,240` bytes, GPT, observed BusType
+  `Fibre Channel`; partition 1 was `Reserved` MSR (offset `24576`, size
+  `16,752,640`) and partition 2 was `E:` NTFS labeled `HDXTest` (offset
+  `16,777,216`, size `10,719,592,448`; volume size `10,719,588,352`).
+- The pre-existing `E:\hdx-test.bin` (8,388,608 bytes, SHA-256
+  `9E67CA0155F6D57B215659455368F607ED17CD0A19A45A34168787A4768C9E62`)
+  survived the driver replacement and clean reboot, proving GPT/NTFS/disk
+  identity persistence across that clean restart.
+- After reconnect the disk briefly appeared offline and was brought online with
+  `Set-Disk -IsOffline $false`; this is not a surprise-removal test.
+
+Scope and limits: disposable-VM test-signed driver 0.3.1 against the test-only
+file-backed `hyperdrive-virtual-phone` simulator. A clean reboot is not a hard
+power-cut durability test. No real phone/APK/Keystore, production signing/HLK,
+Driver Verifier, uninstall/reinstall cleanup, or performance benchmark is
+established by this section; those remain pending.
+
+### 10.27 Real UNMAP/TRIM validation, post-trim I/O, and concurrent copy stress (2026-12-30; same-VM simulator backend, not a benchmark)
+
+On the same disposable VM with test-signed `HyperDriveVmd` 0.3.1 and the
+test-only simulator backend:
+
+- **TRIM/UNMAP passed:** `Optimize-Volume -DriveLetter E -ReTrim -Verbose`
+  succeeded with `Retrim: 100% complete`, `Backed allocations = 10`,
+  `Allocations trimmed = 8`, and `Total space trimmed = 7.96 GB`. The driver
+  bridge's `completed_requests` rose from `89` to `1190` (+1101) with
+  `failed_requests = 0` and `in_flight = 0`; the existing
+  `E:\hdx-test.bin` hash was unchanged.
+- **Backend allocation proof:** after restarting/reconnecting the simulator,
+  its `READY_INFO` reported `allocated` blocks falling from `17968` to `9777`
+  (-8191 blocks, about 32 MiB freed). The service `status` after reconnect
+  reported `connection.allocated_blocks = 9777`, `trim_allowed = true`, session
+  `16815098198198595142`, endpoint `127.0.0.1:49927`, and bridge counters
+  `completed_requests = 9388`, `failed_requests = 0`. Store recovery reported
+  generation `30`, `8159` recovered transactions, `2,023,432` bytes replayed,
+  and tail discarded `true`. The frontend's cached `allocated_blocks` refreshes
+  on reconnect, which is why the allocation decrease was captured after the
+  simulator restart/reconnect.
+- **Post-trim I/O:** a 4 MiB random write completed in `51 ms`,
+  `Write-VolumeCache` in `1211 ms`, and the readback in `43 ms` with
+  `hash_match=True` (SHA-256
+  `3779D0F32E0D14BC7BA9776F6B1FA9FDAA911267C14BEECAD8C5C3D725744E5E`).
+  The test file was removed; bridge counters then read `9399` completed and
+  `failed_requests = 0`, and the existing `hdx-test.bin` hash remained
+  unchanged.
+- **NTFS health:** `chkdsk E: /scan` found no problems (`256` file records,
+  `11` data files, `0` bad sectors, `43.93 ms`); `fsutil dirty query E:`
+  returned `NOT Dirty`.
+- **Concurrent copy stress (partial T12):** `robocopy /MT:8` copied 16 random
+  4 MiB files (`67,108,864` bytes total) to `E:\hdx-mt` in `1911 ms`
+  (exit code `1`, success-copied). After `Write-VolumeCache`, all 16 SHA-256
+  hashes matched, the test files were removed, and the volume/disk remained
+  `Healthy`/`Online`. Bridge counters after this stress were not captured
+  (the helper function was unavailable in that shell session). The elapsed
+  copy time is only an observed test duration, not a storage benchmark.
+
+Scope and limits: real SCSI UNMAP/TRIM through the installed test-signed driver
+and Windows storage stack is now exercised on the disposable VM against the
+test-only simulator backend. Still pending: Driver Verifier; hard power-cut
+durability (clean reboot only was tested); mid-I/O disconnect/timeout,
+cancel/abort, and service stop/restart under load; in-flight/queue-saturation
+observation for T12; uninstall/reinstall cleanup; real Android phone/APK/
+Keystore/JNI and real `CONFIGURE_DEVICE` custody; production
+signing/attestation/HLK/updates; real Microsoft iSCSI Initiator raw evidence;
+storage benchmarks; independent security review. The simulator's plain-file
+identity/volume-key custody remains test-only.

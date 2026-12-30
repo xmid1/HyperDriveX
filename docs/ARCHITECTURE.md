@@ -151,6 +151,31 @@ the disconnected UI card); all prior pending real-phone/APK/Keystore,
 mounted-disk, VM/driver/iSCSI, production signing/HLK, and independent-review
 items remain pending (`TEST_RESULTS.md` section 10.24).
 
+Eighth later-pass note (2026-12-30, disposable Windows 11 VM): the
+LocalSystem service's ETW monitor produced positive real presents for
+`msedge.exe`, `dwm.exe`, `hyperdrive-desktop.exe`, and `WindowsTerminal.exe`
+(`malformed=0`), stopped without leaking the session, and did not auto-start
+after service restart; the VM desktop displayed `RUNNING` with live readings
+(`msedge.exe 32.17 FPS`, `dwm.exe 26.45 FPS`) and verified Start/Stop/tab-leave
+cleanup (`running=False`, `etw=ABSENT`; `TEST_RESULTS.md` section 10.25).
+`HyperDriveVmd` 0.3.0 failed real TRIM (`StorageWMI 43022`); commit `10749dd`
+added SCSI VPD page `0xB2` and `READ CAPACITY(16)` LBPME/LBPRZ and bumped to
+0.3.1. A clean WDK `10.0.26100.0` Release|x64 build was test-signed only
+(thumbprint `76DF2EA267FA305341397C93C45F47F2EB91272D`) and loaded after a clean
+reboot as `ROOT\HYPERDRIVEVMD\0000` via `oem14.inf`; it served a 10 GiB GPT/NTFS
+disk across which an existing file hash persisted. `Optimize-Volume -ReTrim`
+passed (100%, 8 allocations trimmed, 7.96 GB), bridge UNMAP requests completed
+with `failed_requests=0`, backend allocation dropped `17968 -> 9777` blocks
+after reconnect, post-trim 4 MiB write/flush/read matched, `chkdsk E: /scan`
+was clean, and 16 concurrent `robocopy /MT:8` files matched hashes
+(`TEST_RESULTS.md` sections 10.26-10.27). Remaining limits: test-only file-backed
+simulator (plain-file custody, not real phone/APK/Keystore), disposable-VM
+test signing (not production), clean reboot (not hard power cut), no
+throughput benchmark; Driver Verifier, mid-I/O disconnect/cancel/saturation,
+uninstall/reinstall cleanup, real Microsoft iSCSI raw evidence, production
+signing/HLK, GitHub-hosted CI, independent security review, and real-game FPS
+comparisons remain pending.
+
 Date: 2026-12-20
 
 ## 1. Product boundary
@@ -163,7 +188,8 @@ HyperDrive X consists of exactly two user-facing applications:
   storage engine, diagnostics, recovery, vault, and management UI. The Windows
   service `HyperDriveXService` is the background component of HyperDrive Desktop,
   and two alternative Windows disk paths exist: the `HyperDriveVmd` kernel
-  virtual-disk driver (source only, unverified) and the optional loopback
+  virtual-disk driver (0.3.1 real-stack tested only on a disposable test-signed
+  VM; no production signing) and the optional loopback
   **iSCSI target** in the service (user mode, tested only with in-house
   initiators, attachable in principle via Windows' in-box iSCSI Initiator).
   Neither is a separate third product. A test-only host-side virtual phone
@@ -187,7 +213,7 @@ Windows volume manager / disk class driver
         +-----------------------------------------------+
         |                                               |
 Path A: HyperDriveVmd.sys (Storport miniport)     Path B: Microsoft iSCSI Initiator (in-box, MSiSCSI)
-single LUN, 0.3.0 64-slot FIFO [source; UNVERIFIED]      | iSCSI over loopback TCP (default 127.0.0.1:3260)
+single LUN, 0.3.1 64-slot FIFO [test-signed VM only]     | iSCSI over loopback TCP (default 127.0.0.1:3260)
         |  IOCTL_MINIPORT_PROCESS_SERVICE_IRP /          | [USER-REPORTED field run 2026-12-19: real Windows
         |  HDX_IOCTL_ENVELOPE                            |  Initiator login/logout + SCSI I/O active; GPT/NTFS
         |                                               |  reported; not reproduced here; raw Disk Management/
@@ -280,10 +306,10 @@ not implemented yet.
 | Windows DPAPI wrapper | Current-user DPAPI protect/unprotect | Tested on Windows (2 tests) |
 | Control API | Newline-delimited JSON over loopback TCP, bearer token handshake, redacted `Debug` | Tested (7 tests); client rejects non-loopback endpoints before dialing; includes `set_gaming_mode`, `set_iscsi`, and `StatusReport` bridge/Gaming Mode/iSCSI fields (`IscsiStatus`, `IscsiMetrics`); `RemoteReadResult`/`VaultReadResult` redact `data` in `Debug`. Later-pass note (2026-12-21): requests use the nested envelope `{"id":<n>,"command":{...}}` (internally tagged `ControlCommand`; see section 5.4), documented and asserted inside the existing wire test (still 7 tests); on the disposable VM the LocalSystem service answered `status` with bridge active/driver 0.3.0/ABI 1/limits 64 (`TEST_RESULTS.md` section 10.17) |
 | Loopback iSCSI target | Zero-dependency in-house RFC 7143 subset target (PDU/CRC32C, Login, FFP, Text/SendTargets, NOP, TMF, Logout, Reject, R2T/Data-Out writes, deferred commands, SCSI command set, unit attentions, metrics) + `ServiceIscsiBackend` | Locally implemented/tested against in-house loopback initiators (61 crate tests + 5 service integration tests); a 2026-12-19 user field run supplies `service.log` + diagnostics showing real Windows Initiator login/logout cycles, one active 1 GiB session, 41,326 SCSI commands, and zero protocol errors over ADB forwarding, and reports GPT/NTFS + CS 1.6; raw Disk Management/NTFS output, TRIM (`unmaps=0`), reconnect, Wi-Fi/tethering, SCM install, and performance unverified |
-| Windows IOCTL ABI | Envelope, request/completion headers, device config/state, version info, validation, IOCTL code `0x0004D038` | Rust mirror tested (8 tests); C header layout matches asserted sizes; driver 0.3.0 capabilities (`HDX_CAP_MULTI_QUEUE`, max in-flight 64) |
-| Windows service runtime | SCM host + `--console`, identity, pairing, paired registry, remote I/O with heartbeat maintenance/lazy reconnect, local encrypted vault, logs, driver bridge loop, Gaming Mode, loopback iSCSI target lifecycle + backend + `--iscsi`/`--iscsi-bind`, and hardened `ControlServer`; legacy synthetic `Service` isolated in `hyperdrive_service::legacy` | Implemented/tested (36 tests: 19 unit incl. 5 control-server, 5 `iscsi`, 11 runtime, 1 legacy) + console/bridge/iSCSI smokes; control server rejects non-loopback binds, caps connections/threads (default 16), and rate-limits invalid tokens per peer/global (5/32 per 60 s, 64 tracked peers); runtime test cuts a loopback proxy, verifies suspension, and reconnects with `SESSION_RESET` preserving session ID (including driver-packet path); user field run used console mode, 127.0.0.1:47610 control API, ADB-forwarded phone, iSCSI active; SCM/LocalSystem install and reproduction of real Initiator/NTFS/reconnect here unverified. Later-pass note (2026-12-21): 42 service tests pass locally (`b9d8b84`), and on the disposable VM `HyperDriveXService` started as LocalSystem and opened the test-signed driver (`GET_VERSION` ABI v1/driver 0.3.0); steady-state IOCTL/SCSI runtime, restart/DPAPI persistence, and production signing remain unverified (`TEST_RESULTS.md` sections 10.15-10.16). Second later-pass note (2026-12-21): on the disposable VM, control API `status` returned `driver_bridge_active: true` with driver 0.3.0/ABI 1/queue and in-flight limits 64, and a service restart kept the same DPAPI identity/fingerprint without a new identity line while reopening the real driver; ACL capture showed inherited `Users:(I)(RX)` on fresh `control.token`/`identity.dpapi`, and after the installer's post-start ACL tightening was rerun, VM `icacls` confirmed explicit Administrators/SYSTEM `(F)` + Users `(R)` on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi` with no inherited ACEs (`vault.key.dpapi` absent; `TEST_RESULTS.md` sections 10.17-10.18); steady-state phone-driven IOCTL/SCSI runtime, `CONFIGURE_DEVICE`, disk I/O, Driver Verifier, and production signing remain unverified |
-| Windows desktop app | `eframe`/`egui` 0.38 (`wgpu` renderer, DirectX 12 on Windows; replaced `glow` after the VM RDP/Hyper-V OpenGL 1.1 failure) UI: sidebar with Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming Mode, iSCSI Target, Logs; light/dark palette, confirmation dialogs, zeroized secrets, copyable elevated iSCSI commands | Built + 11 unit tests + local wgpu/DX12 launch smoke; no automated UI integration tests; VM launch of the wgpu build pending (`TEST_RESULTS.md` section 10.19) |
-| Storport virtual miniport | Expose a real block device to Windows | Source/INF/project/scripts written (0.3.0, 64-slot FIFO, queue depth 64); **UNVERIFIED** (stub-header compile + 327-check host state-machine harness only). Later-pass note (2026-12-21): WDK build, test-only catalog signing, and install/start as `ROOT\HYPERDRIVEVMD\0000` succeeded on the disposable VM, and the service bridge opened it/`GET_VERSION`; SCSI/runtime behavior remains unverified (`TEST_RESULTS.md` sections 10.14 and 10.16) |
+| Windows IOCTL ABI | Envelope, request/completion headers, device config/state, version info, validation, IOCTL code `0x0004D038` | Rust mirror tested (8 tests); C header layout matches asserted sizes; driver 0.3.1 capabilities (`HDX_CAP_MULTI_QUEUE`, max in-flight 64; 2026-12-30 later pass bumped from 0.3.0 in `10749dd`, targeted ABI test 8/8) |
+| Windows service runtime | SCM host + `--console`, identity, pairing, paired registry, remote I/O with heartbeat maintenance/lazy reconnect, local encrypted vault, logs, driver bridge loop, Gaming Mode, loopback iSCSI target lifecycle + backend + `--iscsi`/`--iscsi-bind`, and hardened `ControlServer`; legacy synthetic `Service` isolated in `hyperdrive_service::legacy` | Implemented/tested (36 tests: 19 unit incl. 5 control-server, 5 `iscsi`, 11 runtime, 1 legacy) + console/bridge/iSCSI smokes; control server rejects non-loopback binds, caps connections/threads (default 16), and rate-limits invalid tokens per peer/global (5/32 per 60 s, 64 tracked peers); runtime test cuts a loopback proxy, verifies suspension, and reconnects with `SESSION_RESET` preserving session ID (including driver-packet path); user field run used console mode, 127.0.0.1:47610 control API, ADB-forwarded phone, iSCSI active; SCM/LocalSystem install and reproduction of real Initiator/NTFS/reconnect here unverified. Later-pass note (2026-12-21): 42 service tests pass locally (`b9d8b84`), and on the disposable VM `HyperDriveXService` started as LocalSystem and opened the test-signed driver (`GET_VERSION` ABI v1/driver 0.3.0); steady-state IOCTL/SCSI runtime, restart/DPAPI persistence, and production signing remain unverified (`TEST_RESULTS.md` sections 10.15-10.16). Second later-pass note (2026-12-21): on the disposable VM, control API `status` returned `driver_bridge_active: true` with driver 0.3.0/ABI 1/queue and in-flight limits 64, and a service restart kept the same DPAPI identity/fingerprint without a new identity line while reopening the real driver; ACL capture showed inherited `Users:(I)(RX)` on fresh `control.token`/`identity.dpapi`, and after the installer's post-start ACL tightening was rerun, VM `icacls` confirmed explicit Administrators/SYSTEM `(F)` + Users `(R)` on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi` with no inherited ACEs (`vault.key.dpapi` absent; `TEST_RESULTS.md` sections 10.17-10.18); steady-state phone-driven IOCTL/SCSI runtime, `CONFIGURE_DEVICE`, disk I/O, Driver Verifier, and production signing remained unverified. Third later-pass note (2026-12-30): on the disposable VM the LocalSystem service opened driver 0.3.1, configured 2,621,440 blocks read-write against the test-only simulator, completed real SCSI I/O and UNMAP (`failed_requests=0`), and ran the positive LocalSystem ETW monitor path (`TEST_RESULTS.md` sections 10.25-10.27). Clean-reboot persistence, TRIM, `chkdsk`, and concurrent copy hashes passed; hard power-cut, disconnect/cancel/saturation, Driver Verifier, uninstall/reinstall, real phone, production signing, and benchmarks remain pending |
+| Windows desktop app | `eframe`/`egui` 0.38 (`wgpu` renderer, DirectX 12 on Windows; replaced `glow` after the VM RDP/Hyper-V OpenGL 1.1 failure); original seven-section sidebar retained as history | Built + 11 unit tests + local wgpu/DX12 launch smoke at that time. Later-pass 2026-12-30: eight sections (adds Phone Resources and Game Optimizer/frame lab), 30 desktop tests (last full workspace run 415 passed), eight-section UI smoke locally, and VM launch showing live ETW FPS readings plus Start/Stop/tab-leave cleanup (`TEST_RESULTS.md` sections 10.23-10.25); no automated UI integration tests; real phone/mounted-disk UI and external-game frame generation remain unverified |
+| Storport virtual miniport | Expose a real block device to Windows | Original 0.3.0 source/INF/project/scripts (64-slot FIFO, queue depth 64) had stub compile + 327-check host harness only. Later-pass 2026-12-21: WDK build, test-only signing, install/start as `ROOT\HYPERDRIVEVMD\0000`, and bridge open/`GET_VERSION` succeeded. Later-pass 2026-12-30: 0.3.1 adds VPD `0xB2` + LBPME/LBPRZ, clean WDK build, test-signed `oem14.inf` install after clean reboot, GPT/NTFS disk and persistence, ReTrim/UNMAP, post-trim I/O, chkdsk, and concurrent copy hashes passed against test-only simulator (`TEST_RESULTS.md` sections 10.14, 10.16, 10.26-10.27). Driver Verifier, hard power-cut, disconnect/cancel/saturation, uninstall/reinstall cleanup, and production signing remain unverified |
 | Installer | Service, desktop, optional driver install/uninstall | Scripts written; parser + non-admin guard checked; elevated run unverified. Later-pass note (2026-12-21): `driver\install-driver.ps1` and `installer\install-service.ps1 -DriverBridge` ran elevated on the disposable VM; full `install.ps1`, desktop deployment, and uninstall remain unverified. Second later-pass note (2026-12-21): VM ACL capture showed service-created `control.token`/`identity.dpapi` inherited `Users:(I)(RX)`; `install-service.ps1` now re-applies explicit post-start ACLs (token `Users:R`; identity/vault key SYSTEM/Administrators only), and a rerun on the VM confirmed explicit Administrators/SYSTEM `(F)` + Users `(R)` on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi` with no inherited ACEs (`vault.key.dpapi` absent; `TEST_RESULTS.md` sections 10.17-10.18) |
 | Android Compose app | Foreground service, native host, counters, configuration, pairing/transport UI | Redesigned source (edge-to-edge/`safeDrawingPadding`, palette, read-only forces TRIM off, worker-thread polling/actions, sensitive clipboard, Gaming guidance, store-format/key-epoch rows, Keystore-wrapped volume key `VolumeKeyStore` for new encrypted v2 stores, erase clears wrapped key/rotates disk UUID, legacy v1 opens unencrypted without migration); latest Kotlin/Java edits uncompiled here; debug APK built earlier on Linux; user reports latest APK built in GitHub Codespaces and run on a physical phone (raw Gradle log/screenshots not supplied; field-run `service.log` shows pairing + ACTIVE session via ADB forwarding) |
 
@@ -426,8 +452,10 @@ and joins the consumer; the monitor is also stopped on runtime shutdown. On
 non-Windows or on ETW start failure the runtime returns `FpsMonitorUnavailable`
 (code `fps_monitor_unavailable`) and records `last_error`; it never fabricates
 FPS. Local verification is unit/integration tests plus a non-elevated
-`access denied (error 5)` smoke; the elevated/LocalSystem positive capture
-path is unverified (`TEST_RESULTS.md` section 10.24).
+`access denied (error 5)` smoke; later-pass 2026-12-30 verified the
+LocalSystem positive capture path and stop/restart lifecycle on the disposable
+VM (`TEST_RESULTS.md` section 10.25), while real-game FPS comparison and
+monitor CPU/memory overhead remain unmeasured.
 
 The **iSCSI target** (`windows/iscsi` + `windows/service/src/iscsi.rs`) is
 wired into the runtime and CLI. `--iscsi` enables the target for the current
@@ -827,17 +855,20 @@ tests/            Reserved for integration/fault-injection/benchmarks (none yet)
 
 ## 13. Phase status
 
+The original phase table is retained as history; later-pass evidence and
+remaining gaps are appended below it.
+
 | Phase | Description | Status |
 | --- | --- | --- |
 | 1 | Architecture, repo, HDP v1 spec, codec tests | Implemented and tested |
 | 2 | Session/auth/retry state machine, cross-language HDP tests | Session layer implemented/tested incl. bounded pinned dedup + `BlockWrite + BUSY` retry fixes (audit #2/#3), handshake `ERROR`/AUTH/PARTIAL hardening, and zeroizing non-`Copy` AUTH key types (`hdp` 72 tests); JVM vectors/fuzz smoke run earlier on Linux; independent AUTH review pending |
 | 3 | Android block storage engine + app | v1/v2 hardened core (55 tests, incl. anchored create/open/rollback/forward-update, whole-store rekey, creation/rekey cleanup, ordered write/sync fault injection), adapter, server host, JNI boundary (9 tests: panic containment/lifecycle/lints/encrypted open/status, 38 exports), TLS transport/pairing (15 tests: unit 3 + loopback 12 covering bounded concurrency/dual-stack/monotonic/cancellation and paired-client re-pairing `HDXP`/`HDPX` prefix routing) implemented and loopback/host tested; unanchored format-v2 encrypted create/open/status wired to JNI/app for new stores with a Keystore-wrapped volume key (Kotlin/Java uncompiled here); legacy plaintext-v1 stores still open unencrypted with no migration; anchors/rekey not wired to JNI/app; user reports debug APK built in GitHub Codespaces and run on a physical phone (field log shows pairing + active HDP connection; raw Gradle log not supplied); device power-cut, Keystore, and JVM verification pending |
-| 4 | Windows client, translator, service, desktop | Translator, connection, service runtime (Gaming Mode/bridge telemetry, loopback iSCSI target + backend, hardened control server), control API (`set_iscsi`), hardened v2 vault, driver bridge, redesigned desktop (seven sections incl. iSCSI Target, 11 unit tests), and binaries built/tested on Windows; user-reported field run shows real Windows iSCSI Initiator login/logout + SCSI I/O over ADB forwarding and reports GPT/NTFS + CS 1.6 (not reproduced here). SCM install, real driver bridge exchange, raw Disk Management/NTFS output, TRIM, reconnect, Wi-Fi/tethering, and reproduction remain pending |
+| 4 | Windows client, translator, service, desktop | Translator, connection, service runtime (Gaming Mode/bridge telemetry, loopback iSCSI target + backend, hardened control server), control API (`set_iscsi`), hardened v2 vault, driver bridge, redesigned desktop (seven sections incl. iSCSI Target, 11 unit tests), and binaries built/tested on Windows; user-reported field run shows real Windows iSCSI Initiator login/logout + SCSI I/O over ADB forwarding and reports GPT/NTFS + CS 1.6 (not reproduced here). SCM install, real driver bridge exchange, raw Disk Management/NTFS output, TRIM, reconnect, Wi-Fi/tethering, and reproduction remain pending. Later-pass 2026-12-30: desktop is eight sections/30 tests and launched on the VM with live ETW readings; the LocalSystem service bridge opened test-signed driver 0.3.1, configured 2,621,440 blocks read-write, and completed real SCSI I/O/UNMAP against the test-only simulator; SCM install/restart/ACLs passed on the VM, while raw iSCSI/field evidence, real phone, Driver Verifier, hard power-cut, disconnect/cancel/saturation, production signing, and benchmarks remain pending (`TEST_RESULTS.md` sections 10.25-10.27) |
 | 5 | Adaptive transports and failover | Sans-I/O control core tested; single pinned TLS/TCP path in use; discovery/multi-bearer/failover integration pending |
-| 6 | Windows driver in isolated VM | 0.3.0 64-slot multi-queue source, ABI, INF, project, scripts, VM plan written; stub compile + 327-check host harness; real WDK build, signing, install, and VM tests unverified |
-| 7 | Driver/user-mode integration | ABI v1, pure bridge executor, IOCTL transport with buffer reuse/telemetry/Gaming Mode idle hint, malformed salvage, and miniport 64-slot service IRP handler written; host harness + missing-device smoke only; real driver exchange unverified |
+| 6 | Windows driver in isolated VM | Later-pass 2026-12-30: 0.3.1 (VPD `0xB2`/LBPME/LBPRZ UNMAP fix) built cleanly with WDK `10.0.26100.0`, test-signed installer-only, loaded after clean reboot, and passed real GPT/NTFS persistence, ReTrim/UNMAP, post-trim I/O, chkdsk, and concurrent-copy hash checks on the disposable VM against the test-only simulator (`TEST_RESULTS.md` sections 10.26-10.27). Driver Verifier, hard power-cut, disconnect/cancel/saturation, uninstall/reinstall cleanup, and production signing remain open |
+| 7 | Driver/user-mode integration | Later-pass 2026-12-30: service bridge opened real driver 0.3.1, configured 2,621,440 blocks read-write, streamed real SCSI I/O and UNMAP with `failed_requests=0`, and kept diagnostics active across clean reboot/reconnect (`TEST_RESULTS.md` sections 10.25-10.27). Host harness + earlier missing-device smoke remain historical; real hard-power-cut, disconnect/cancel/saturation, and benchmark coverage remain open |
 | 8 | Cache, encryption, integrity, recovery | Cache core (7 tests), live encryption/migration core (20 tests: unit 4, encryption 12, migration 4; `KeyHierarchy`/`Vault`/HKDF isolated in `windows/encryption::legacy`), format-v2 storage with monotonic nonce/authenticated checkpoints/HMAC superblocks, optional external rollback-anchor APIs with `AnchorFile` reference, whole-store rekey, RAII creation/rekey cleanup and ordered write/sync fault injection (tested in storage core), DPAPI (2 tests), Windows vault integrated; vault/JNI/app wiring of anchors/rekey, hardware-rooted anchor, whole-file rollback without external state, and format migration remain open |
-| 9 | Full applications and UX | Desktop redesigned (7 sections incl. iSCSI Target, palette, confirmations, zeroize, Gaming tab, 11 tests + launch smoke); Android UI/service source updated (uncompiled here) incl. read-only TRIM fix, worker-thread actions, sensitive clipboard, Gaming guidance, store-format/key-epoch rows, encrypted-v2 new-store flow with Keystore-wrapped volume key, legacy-plaintext/no-migration guidance; user reports Codespaces APK build + phone use in field run; device tests pending |
+| 9 | Full applications and UX | Desktop redesigned (7 sections incl. iSCSI Target, palette, confirmations, zeroize, Gaming tab, 11 tests + launch smoke); Android UI/service source updated (uncompiled here) incl. read-only TRIM fix, worker-thread actions, sensitive clipboard, Gaming guidance, store-format/key-epoch rows, encrypted-v2 new-store flow with Keystore-wrapped volume key, legacy-plaintext/no-migration guidance; user reports Codespaces APK build + phone use in field run; device tests pending. Later-pass 2026-12-30: desktop is eight sections (adds Phone Resources and Game Optimizer/frame lab), 30 tests, launched on the disposable VM with live ETW readings and Start/Stop/tab-leave cleanup; real-phone/mounted-disk UI, external-game frame generation, and device tests remain pending (`TEST_RESULTS.md` sections 10.23-10.25) |
 | 10 | Compatibility, performance, fault injection | Not started for benchmarks (Gaming Mode idle-CPU tradeoff, driver queue, and iSCSI path unmeasured; a 2026-12-19 user field run reports CS 1.6 on the iSCSI disk but supplies no storage benchmark) |
 
 Later-pass note (2026-12-22): a test-only host-side virtual phone simulator
@@ -870,12 +901,31 @@ LocalSystem positive ETW path with a real presenting app/game, real-game FPS
 comparison, ETW resource overhead, real-phone/APK/mounted-disk verification,
 VM rerun, external-game frame generation, storage/transport benchmarks, and
 all prior pending driver/signing/security-review items remain open.
+Eighth later-pass note (2026-12-30, disposable VM): the LocalSystem ETW FPS
+monitor positive path and VM desktop lifecycle were verified (four processes
+with real presents, `malformed=0`, clean stop/no leak, no auto-start after
+restart; `msedge.exe 32.17 FPS`, `dwm.exe 26.45 FPS`; `TEST_RESULTS.md` section
+10.25). Real `HyperDriveVmd` 0.3.1 (test-signed only, WDK `10.0.26100.0`) built
+cleanly, loaded as `oem14.inf` after a clean reboot, served a persistent 10 GiB
+GPT/NTFS disk, and passed real ReTrim/UNMAP (100%; bridge `failed_requests=0`;
+backend allocation `17968 -> 9777` blocks after reconnect), post-trim 4 MiB
+write/flush/read hash check, `chkdsk E: /scan`, and 16-file `robocopy /MT:8`
+hash check against the test-only simulator (`TEST_RESULTS.md` sections
+10.26-10.27). Still open: Driver Verifier, hard power cut, mid-I/O disconnect/
+timeout/cancel/saturation, driver uninstall/reinstall cleanup (old `oem12.inf`
+remains staged), real phone/APK/Keystore, real Microsoft iSCSI Initiator raw
+evidence, storage/transport benchmarks, production signing/attestation/HLK/
+updates, GitHub-hosted CI, real-game FPS/overhead, and independent security
+review.
 
 ## 14. Principal risks
 
 1. **Kernel driver complexity and signing.** Storport VMiniport has subtle PnP,
-   timeout, and memory-lifetime rules, and none of it has compiled against the
-   real WDK yet. Mitigation: smallest possible driver, VM-only development, no
+   timeout, and memory-lifetime rules. (2026-12-30 later-pass: it now builds
+   against the real WDK and passed clean-reboot GPT/NTFS/TRIM/I/O checks on a
+   disposable test-signed VM, but Driver Verifier, hard power-cut, disconnect/
+   cancel/saturation, uninstall cleanup, and production signing remain open.)
+   Mitigation: smallest possible driver, VM-only development, no
    network in kernel, VM test matrix with Driver Verifier.
 2. **Format-v2 rollback and crypto metadata.** Superblocks are now keyed,
    checkpoints encrypted/AAD-bound, and the nonce high-water persisted, closing

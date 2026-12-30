@@ -43,10 +43,11 @@ a Windows computer as the virtual disk host.
 >   PC-local frame-interpolation lab, light/dark palette, confirmation dialogs
 >   for destructive actions, and zeroized secrets;
 > - the versioned Windows IOCTL ABI (`shared/windows-abi`,
->   `driver/interfaces/hyperdrive_ioctl.h`), the **0.3.0 multi-queue** (64-slot
->   FIFO) Storport virtual miniport C source (`driver/virtual_disk`), INF/project
->   files, build/install/uninstall/test-signing scripts, and a disposable-VM test
->   plan;
+>   `driver/interfaces/hyperdrive_ioctl.h`), the **0.3.1 multi-queue** (64-slot
+>   FIFO) Storport virtual miniport C source (`driver/virtual_disk`), including
+>   SCSI VPD page `0xB2` / `READ CAPACITY(16)` LBPME+LBPRZ UNMAP advertising,
+>   INF/project files, build/install/uninstall/test-signing scripts, and a
+>   disposable-VM test plan;
 > - PowerShell installers (`install.ps1` + `installer/*.ps1`) for the service,
 >   desktop app, and optional driver package.
 >
@@ -260,6 +261,42 @@ a Windows computer as the virtual disk host.
 >   real-phone/APK/Keystore, mounted-disk, VM/driver/iSCSI, production
 >   signing/HLK, and independent-review items remain pending
 >   (`docs/TEST_RESULTS.md` section 10.24).
+>
+> **Later-pass status (2026-12-30, disposable Windows 11 VM):**
+>
+> - **ETW FPS monitor positive VM path:** server-built `hyperdrive-service.exe`
+>   (SHA-256 `7DF4E10D008797BD0216CB22230BE0A9B9B591A19369B510B9AB6B726F0FBE09`)
+>   and `hyperdrive-desktop.exe` (SHA-256
+>   `FD8AEE470A49714F06321437FCDF84ABAA99C2483C2FEA859B63929876EE8F9C`) were
+>   exercised on the disposable VM. As LocalSystem, the service ETW session
+>   reported positive real presents for `msedge.exe`, `dwm.exe`,
+>   `hyperdrive-desktop.exe`, and `WindowsTerminal.exe` (`malformed=0`), stopped
+>   with no leaked session, and did not auto-start after service restart. The
+>   VM desktop showed `RUNNING` with live process readings (for example
+>   `msedge.exe 32.17 FPS`, `dwm.exe 26.45 FPS`); UI Start/Stop and tab leave
+>   reached `running=False`, `etw=ABSENT`. These are Present-call cadence
+>   readings on a test VM, not real-game FPS, GPU frame time, or an overhead
+>   benchmark.
+> - **Real `HyperDriveVmd` 0.3.1 stack and TRIM:** with disposable-VM
+>   test-only signing (certificate thumbprint
+>   `76DF2EA267FA305341397C93C45F47F2EB91272D`, not production signing), the
+>   WDK-built 0.3.1 driver loaded as `ROOT\HYPERDRIVEVMD\0000` (`oem14.inf`)
+>   after a clean reboot and served a 10 GiB GPT disk (`HDX-a248446ec0a5`) with
+>   NTFS `E:` (`HDXTest`). Existing file data persisted across the reboot/driver
+>   replacement, `Optimize-Volume -ReTrim` completed 100%, driver-bridge
+>   UNMAP requests completed with `failed_requests=0`, backend allocation
+>   dropped `17968 -> 9777` blocks after reconnect, `chkdsk E: /scan` was clean,
+>   and a 16-file `robocopy /MT:8` hash check passed. `0.3.0` failed TRIM with
+>   `StorageWMI 43022`; `10749dd` fixed it by adding VPD page `0xB2` and
+>   `LBPME/LBPRZ`.
+> - **Still pending/limits:** the disk backend was the test-only
+>   `hyperdrive-virtual-phone` simulator with plain-file custody, not a real
+>   phone/APK/Keystore; the reboot was clean, not a hard power cut; Driver
+>   Verifier, mid-I/O disconnect/cancel/saturation, uninstall/reinstall cleanup
+>   (old `oem12.inf` is still staged), production signing/attestation/HLK,
+>   real iSCSI Initiator raw evidence/benchmarks, and independent security review
+>   remain pending. No throughput benchmark was run
+>   (`docs/TEST_RESULTS.md` sections 10.25-10.27).
 
 ## What exists
 
@@ -514,13 +551,20 @@ Results on 2026-12-18 (earlier passes, still present):
   logged the bridge loop start, `driver device ROOT\HYPERDRIVEVMD unavailable:
   Windows IOCTL error 2; will retry`, clean stop, exited 0. This only proves the
   loop tolerates an absent driver; it never exchanged an IOCTL with a driver.
+  Later passes (2026-12-21 and 2026-12-30, disposable VM only): the bridge
+  opened the test-signed driver and exchanged `GET_VERSION`/`CONFIGURE_DEVICE`
+  and SCSI I/O/UNMAP packets; see `docs/TEST_RESULTS.md` sections 10.16 and
+  10.26-10.27.
 - Desktop launch smoke: process stayed alive, main window title `HyperDrive X`,
   responsive, closed cleanly with exit code 0.
 - Driver C sources (`driver.c`, `scsi.c`, `service.c`) were compiled with MSVC
   `cl.exe /c /W4 /WX /D_AMD64_` against hand-written stub WDK headers only, and
   the same three files passed a host-side state-machine harness with **327
   checks, 0 failures** (64-slot queue, completions, cancel/abort/reset, IOCTL
-  framing). This is **not** a real WDK build, link, or VM run.
+  framing). This is **not** a real WDK build, link, or VM run. Later-pass
+  (2026-12-30): the WDK `10.0.26100.0` Release|x64 build, test-only signing,
+  and disposable-VM load passed for 0.3.1; see `docs/TEST_RESULTS.md` section
+  10.26.
 
 Not reproduced on this host: Android app Gradle build/unit tests and Kotlin
 app compile (the standalone `protocol/jvm-conformance` harness did run; the
@@ -678,10 +722,16 @@ scripts/                 Environment check, test, vector helpers, virtual-phone 
    benchmarks, and a repeated reproduction before claiming full or performance
    verification. No test-signed driver or Secure Boot change is needed for
    this.
-2. Build, sign, install, and exercise `HyperDriveVmd` 0.3.0 in a disposable
+2. Build, sign, install, and exercise `HyperDriveVmd` 0.3.1 in a disposable
    Windows 11 VM with WDK + Driver Verifier, following
    `driver/vm-test-plan.md`; verify the service driver bridge against the real
-   driver (IOCTL exchange) and Disk Management / NTFS behavior.
+   driver (IOCTL exchange) and Disk Management / NTFS behavior. Later-pass
+   (2026-12-30): test-signed 0.3.1 built with WDK `10.0.26100.0` and passed
+   disposable-VM functional GPT/NTFS persistence, TRIM/UNMAP, post-trim I/O,
+   `chkdsk`, and concurrent-copy hash checks against the test-only simulator,
+   while Driver Verifier, hard power-cut, mid-I/O disconnect/cancel/saturation,
+   uninstall/reinstall cleanup, and production signing remain pending
+   (`docs/TEST_RESULTS.md` sections 10.26-10.27).
 3. Build/test the Android app on an SDK/NDK host or in the first CI run
    (compile updated Kotlin/Compose, Gradle unit tests, three-ABI `.so` + debug
    APK), supply Gradle/APK logs and device screenshots, and test real-device

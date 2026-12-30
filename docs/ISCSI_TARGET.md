@@ -20,8 +20,19 @@ The iSCSI path exists so a paired Android phone's HDP block device can appear
 to Windows as an ordinary SCSI disk through the in-box iSCSI Initiator **without
 installing `HyperDriveVmd`, without test-signing, and without disabling Secure
 Boot or driver signature enforcement**. The separate Storport driver path
-(`driver/`, [DRIVER_DESIGN.md](DRIVER_DESIGN.md)) remains written but
-unverified and is not needed for iSCSI.
+(`driver/`, [DRIVER_DESIGN.md](DRIVER_DESIGN.md)) remains separate and is not
+needed for iSCSI.
+
+Later-pass status (2026-12-30, disposable VM only): the separate
+`HyperDriveVmd` driver path reached 0.3.1 and passed functional GPT/NTFS
+persistence, TRIM/UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy hash
+checks against the test-only simulator on a disposable test-signed VM
+(`TEST_RESULTS.md` sections 10.25-10.27); this does not change iSCSI's
+user-reported-only field evidence, raw-output gaps, or performance limits
+below. The desktop sidebar now has eight sections (adds Phone Resources and
+Game Optimizer/frame lab; `TEST_RESULTS.md` sections 10.23-10.24). Production
+signing/HLK, Driver Verifier, hard power-cut, real phone/Keystore, real
+Microsoft iSCSI Initiator raw evidence, and any benchmark remain pending.
 
 ## 1. Data path
 
@@ -400,8 +411,10 @@ shared `Arc<Mutex<Option<ActiveConnection>>>` and transaction counter.
 
 ### 5.5 Desktop UI (`windows/desktop`)
 
-The sidebar now has seven sections: Dashboard, Pair & Connect, Remote Disk,
-Encrypted Vault, Gaming Mode, **iSCSI Target**, and Logs.
+The sidebar now has eight sections: Dashboard, Pair & Connect, Remote Disk,
+Encrypted Vault, Phone Resources, Game Optimizer, **iSCSI Target**, and Logs
+(originally seven before Phone Resources and Game Optimizer were added on
+2026-12-30).
 
 - The **iSCSI Target** tab shows the LISTENING / NOT RUNNING / DISABLED badge, an
   on/off button (disabled while disconnected from the service or busy), status
@@ -780,8 +793,12 @@ Still unverified (do not claim as verified on this host):
   `driver_bridge_configured=false`).
 - Any Windows version other than the tested code path and the user's field-run
   host (Windows 10/11 were not exercised with the built-in initiator here).
-- The separate `HyperDriveVmd` kernel driver path remains unverified; the iSCSI
-  path does not change that status.
+- The separate `HyperDriveVmd` kernel driver path remained unverified on this
+  host and in the field run; later-pass 2026-12-30 disposable-VM test-signed
+  0.3.1 functional checks against the test-only simulator passed
+  (`TEST_RESULTS.md` sections 10.26-10.27), while production signing, Driver
+  Verifier, hard power-cut, and benchmark coverage remain pending. The iSCSI
+  path still does not require that driver.
 
 ## 10. Reproducing the local checks
 

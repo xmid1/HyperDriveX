@@ -35,6 +35,20 @@ succeeded with disposable cert thumbprint
 and 10.10). Driver installation, Driver Verifier, and runtime tests remain
 unperformed; this is not production signing.
 
+Third later-pass note (2026-12-30): `HyperDriveVmd` 0.3.0 was installed and
+exercised on the disposable VM through the real Windows storage stack, where
+TRIM failed with `StorageWMI 43022` because the driver advertised neither SCSI
+VPD page `0xB2` nor `READ CAPACITY(16)` LBPME/LBPRZ. Commit `10749dd` fixed
+that and bumped the driver/ABI/INF to 0.3.1. The 0.3.1 package built cleanly
+with WDK `10.0.26100.0`, was test-signed only (thumbprint
+`76DF2EA267FA305341397C93C45F47F2EB91272D`), loaded as `oem14.inf` after a clean
+reboot, served a persistent 10 GiB GPT/NTFS disk, and passed real
+ReTrim/UNMAP, post-trim I/O, `chkdsk /scan`, and concurrent-copy hash checks
+against the test-only simulator backend (`TEST_RESULTS.md` sections 10.26 and
+10.27). Production signing, Driver Verifier, hard power-cut durability,
+mid-I/O disconnect/cancel/saturation, and uninstall/reinstall cleanup remain
+unperformed.
+
 ## 1. Objective
 
 Expose the HyperDrive-backed image as a real Windows block device so that:
@@ -175,8 +189,14 @@ Handled immediately in `HwStartIo` from cached geometry and sense data:
 - `TEST UNIT READY`
 - `REQUEST SENSE`
 - `INQUIRY`: standard (36 bytes) and VPD pages `0x00` (supported pages),
-  `0x80` (serial number), `0xB0` (block limits)
-- `READ CAPACITY(10)` and `READ CAPACITY(16)`
+  `0x80` (serial number), `0xB0` (block limits), and (since 0.3.1) `0xB2`
+  (logical block provisioning; LBPU + LBPRZ + thin provisioning). VPD `0x00`
+  lists `[0x00, 0x80, 0xB0, 0xB2]`; the `0xB2` response is
+  `00 B2 0004 00 84 02 00`. The 0.3.0 build omitted `0xB2`, and 0.3.1 added it
+  in `10749dd` after real-stack TRIM failed with `StorageWMI 43022`.
+- `READ CAPACITY(10)` and `READ CAPACITY(16)`: since 0.3.1, byte 14 of the
+  `READ CAPACITY(16)` response is `0xC0` (LBPME + LBPRZ) so Windows treats the
+  LUN as thin-provisioned and issues SCSI UNMAP/volume retrim.
 - `MODE SENSE(6)` and `MODE SENSE(10)`: caching page, all pages, and device-
   specific read-only bit
 - `START STOP UNIT`
@@ -266,9 +286,10 @@ allocates `HDX_GET_REQUEST_BUFFER_SIZE = 16 + 64 + 1 MiB = 1,048,656` bytes for
 `GET_PENDING_REQUEST`.
 
 **`GET_VERSION`** returns `HDX_VERSION_INFO` (size 40): `abi_version = 1`,
-driver version `0.3.0`, `max_request_blocks = 256`, `block_size = 4096`,
-`max_inflight = 64`, `capabilities = FLUSH | UNMAP | CONFIGURE | MULTI_QUEUE`
-(`0x0F`), reserved zeros. Nonzero request payload is rejected.
+driver version `0.3.1` (0.3.0 before `10749dd`), `max_request_blocks = 256`,
+`block_size = 4096`, `max_inflight = 64`,
+`capabilities = FLUSH | UNMAP | CONFIGURE | MULTI_QUEUE` (`0x0F`), reserved
+zeros. Nonzero request payload is rejected.
 
 **`QUERY_DEVICE_STATE`** returns `HDX_DEVICE_STATE` (size 64, header size 64):
 `block_size`, `flags` (read-only bit), `capacity_blocks`, `queue_depth` (64),
@@ -354,25 +375,30 @@ nonzero request ID are converted by `driver_bridge.rs` into
 `HDX_STATUS_INVALID_REQUEST` completions so the driver slot is released instead
 of being left pending.
 
-With **Gaming Mode** enabled and a phone connected, the idle loop calls
-`thread::yield_now()` instead of sleeping 5 ms between polls. That removes the
-timer sleep from the request wake-up path, at the honest cost of one CPU core
-staying busy while the bridge is idle. Gaming Mode is persisted in the service
+With **Gaming Mode** enabled and a phone connected, the idle loop requests a
+cooperative `thread::sleep` of 1 ms instead of the normal 5 ms between polls;
+there is no busy CPU core, and actual wake granularity depends on Windows timer
+resolution. (The earlier 0.3.0-era service used a `thread::yield_now()` busy
+loop; that was replaced on 2026-12-30.) Gaming Mode is persisted in the service
 `config.json`, toggled through `SetGamingMode` (`set_gaming_mode`), and reported
 in `StatusReport.gaming_mode`. It changes no network, GPU, encryption, or
-anti-cheat behavior.
+anti-cheat behavior, and its latency/CPU benefit remains unmeasured.
 
-Only `driver_ioctl.rs` and `main.rs` use `unsafe` (Site API calls) in the
-service crate; the loop has only been smoke-tested against a **missing** device
-(logs Windows error 2 and retries cleanly) and the local runtime/control API
-tests exercise its telemetry path. It has never exchanged an IOCTL with a real
-`HyperDriveVmd`.
+Only `driver_ioctl.rs`, `main.rs`, and the scoped Windows ETW backend in
+`present_monitor.rs` use `unsafe` in the service crate. The loop was originally
+smoke-tested only against a **missing** device (logs Windows error 2 and retries
+cleanly). Later-pass 2026-12-30: on the disposable VM the bridge opened real
+driver 0.3.1, configured 2,621,440 blocks read-write, completed SCSI I/O and
+UNMAP requests with `failed_requests=0`, and resumed after clean
+reboot/reconnect (`TEST_RESULTS.md` sections 10.26-10.27). Driver Verifier and
+mid-I/O cancel/disconnect/saturation stress remain unverified.
 
 ## 8. Driver package (INF / project)
 
 - `HyperDriveVmd.inf`: `Class=SCSIAdapter`,
   `ClassGuid={4D36E97B-E325-11CE-BFC1-08002BE10318}`,
-  `CatalogFile=HyperDriveVmd.cat`, `DriverVer=12/18/2026,0.3.0.0`,
+  `CatalogFile=HyperDriveVmd.cat`, `DriverVer=12/30/2026,0.3.1.0` (0.3.0.0 in
+  the original package before the 2026-12-30 TRIM fix),
   `PnpLockdown=1`. Models: `NTamd64.10.0`, `NTamd64.10.0...16299`,
   `NTarm64.10.0...16299` -> `ROOT\HYPERDRIVEVMD`. CopyFiles to `13` (modern
   DriverStore `%13%\HyperDriveVmd.sys`) and `12` (legacy
@@ -408,8 +434,14 @@ tests exercise its telemetry path. It has never exchanged an IOCTL with a real
   10.5). On 2026-12-21 the catalog was test-signed and verified in the
   disposable Azure-hosted test VM with test signing enabled (certificate
   thumbprint `6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`; `TEST_RESULTS.md`
-  sections 10.9 and 10.10). Installation and runtime verification remain
-  pending; this is not Microsoft production signing.
+  sections 10.9 and 10.10). Installation and runtime verification remained
+  pending at that point; this is not Microsoft production signing.
+  Later-pass 2026-12-30: 0.3.1 built cleanly with WDK `10.0.26100.0`, was
+  test-signed only with thumbprint `76DF2EA267FA305341397C93C45F47F2EB91272D`,
+  and loaded as `oem14.inf` after a clean reboot; real GPT/NTFS persistence,
+  TRIM/UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy hash checks passed
+  (`TEST_RESULTS.md` sections 10.26-10.27). Production signing still does not
+  exist, and old `oem12.inf` remains in the VM driver store.
 - Install: `driver\install-driver.ps1` — `pnputil /add-driver <inf> /install`
   plus creating a root-enumerated `ROOT\HYPERDRIVEVMD` devnode
   (`SetupDiCreateDeviceInfo` + `DIF_REGISTERDEVICE`, invoked when the binding
@@ -437,14 +469,21 @@ tests exercise its telemetry path. It has never exchanged an IOCTL with a real
 - No power-policy queue handling beyond completing flush/power SRBs.
 - A completion rejected semantically fails the SRB with ABORTED COMMAND; the
   service logs the condition only if it observes the IRP failure.
-- Gaming Mode trades CPU for wake-up latency: while enabled, connected, and
-  idle, the bridge thread yields instead of sleeping, so one core stays busy.
-  It does not bypass, or promise to defeat, any Windows storage policy.
+- Gaming Mode now requests a cooperative 1 ms idle sleep instead of 5 ms while
+  enabled, connected, and idle (replacing the earlier `yield_now()` busy loop);
+  there is no busy CPU core, wake granularity depends on Windows timer
+  resolution, and the latency/CPU tradeoff is unmeasured. It does not bypass,
+  or promise to defeat, any Windows storage policy.
 - No crash-dump or hibernation support is claimed.
 - Hostile-input validation, timeout/cancel races, surprise removal, PnP power
-  transitions, and Driver Verifier behaviour are unverified until VM testing.
-- Exact MODE SENSE / VPD coverage required by Windows 10/11 disk class drivers
-  must be confirmed by storage traces in the VM.
+  transitions, Driver Verifier, hard power-cut durability, and mid-I/O
+  disconnect/saturation behavior remain unverified. Clean-reboot persistence,
+  TRIM/UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy hashes passed on the
+  disposable test-signed 0.3.1 VM (`TEST_RESULTS.md` sections 10.26-10.27).
+- Windows 10/11 accepted the tested `INQUIRY`/VPD (`0x00`, `0x80`, `0xB0`,
+  `0xB2`)/`READ CAPACITY(10/16)`/`MODE SENSE` responses on the disposable VM and
+  exposed GPT/NTFS/TRIM; broader Windows builds and storage traces remain
+  unconfirmed.
 
 ## 10. Verification status of this host
 
@@ -572,4 +611,32 @@ Users `(R)`; `identity.dpapi` = Administrators/SYSTEM `(F)` only, both without
 inherited ACEs (`vault.key.dpapi` absent, so its branch is unverified;
 `TEST_RESULTS.md` section 10.18). Steady-state `GET_PENDING_REQUEST`/
 `QUERY_DEVICE_STATE` polling, `CONFIGURE_DEVICE`, SCSI/disk appearance,
-I/O/flush/UNMAP, Driver Verifier, HLK, and reinstall remain unperformed.
+I/O/flush/UNMAP, Driver Verifier, HLK, and reinstall remained unperformed at
+that point.
+
+Seventh later-pass note (2026-12-30, disposable VM only): real-stack testing
+with 0.3.0 found TRIM failed (`StorageWMI 43022`) because VPD page `0xB2` and
+`READ CAPACITY(16)` LBPME/LBPRZ were missing. Commit `10749dd` fixed both and
+bumped the driver/ABI/INF to 0.3.1; local targeted tests passed
+(`hyperdrive-windows-abi` 8/8; `hyperdrive-service --test runtime` 12/12). The
+WDK `10.0.26100.0` Release|x64 build was clean with zero warnings/errors;
+test-signed only (certificate thumbprint
+`76DF2EA267FA305341397C93C45F47F2EB91272D`). Hashes: `HyperDriveVmd.sys`
+23,040 bytes / `1F514178B39D5AFFCC9A3A81D213780C7434B238DF221AAFDCE1E2B945853E51`;
+INF `562D060ECBA1B7E86A0B4AC654108365DB49FDF9186D7EDD42C6192253BDD506`;
+signed catalog `A184931FFE86153F699A5D1BC1F0917F88909BFA08027BC5C481ECEF9E70FE6A`.
+`pnputil /add-driver /install` timed out (`481`) and needed a clean reboot;
+afterwards PnP loaded 0.3.1.0 via `oem14.inf` (`ROOT\HYPERDRIVEVMD\0000`,
+`Status=OK`, `ProblemCode=0`), while old `oem12.inf` remained staged. The
+service opened driver 0.3.1, configured 2,621,440 blocks, and served a 10 GiB
+GPT disk with NTFS `E:` (`HDXTest`); the pre-existing 8 MiB file/SHA-256
+survived the clean reboot/driver replacement. `Optimize-Volume -ReTrim`
+completed 100% (`Allocations trimmed = 8`, `7.96 GB`), bridge completed
+requests rose `89 -> 1190` with `failed_requests=0`, backend allocation fell
+`17968 -> 9777` blocks after reconnect, post-trim 4 MiB write/flush/read hash
+matched, `chkdsk E: /scan` was clean, and 16 concurrent `robocopy /MT:8` files
+matched hashes (`TEST_RESULTS.md` sections 10.26-10.27). Still unverified/open:
+Driver Verifier, hard power-cut durability (clean reboot only), mid-I/O
+disconnect/timeout/cancel/queue-saturation, driver uninstall/reinstall cleanup,
+production signing/attestation/HLK, real phone/APK/Keystore custody,
+throughput benchmarks, and independent review.

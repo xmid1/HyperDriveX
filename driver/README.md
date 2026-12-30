@@ -24,6 +24,25 @@ headers and no admin rights) were:
   delivery, malformed completion rejection, and small output buffers;
 - PowerShell parse checks and non-admin guard runs of the PowerShell scripts.
 
+Later-pass status (2026-12-30, disposable Windows 11 VM, test-signed only):
+the original unverified status above is retained as history. The driver now
+builds cleanly with WDK `10.0.26100.0`, installs as a test-signed package
+(disposable certificate thumbprint `76DF2EA267FA305341397C93C45F47F2EB91272D`,
+not production signing), and has run on the real Windows storage stack.
+Version **0.3.1** (commit `10749dd`) fixed a real TRIM defect found with 0.3.0
+(`StorageWMI 43022`) by advertising SCSI VPD page `0xB2` and
+`READ CAPACITY(16)` LBPME/LBPRZ. After a clean reboot it loaded as `oem14.inf`
+and served a persistent 10 GiB GPT/NTFS disk: `Optimize-Volume -ReTrim`
+completed 100%, bridge UNMAP requests completed with `failed_requests=0`,
+post-trim 4 MiB write/flush/read matched, `chkdsk E: /scan` was clean, and a
+16-file `robocopy /MT:8` hash check passed against the test-only file-backed
+simulator (`../docs/TEST_RESULTS.md` sections 10.26-10.27). Still pending:
+Driver Verifier (T10), hard power-cut durability, mid-I/O disconnect/timeout/
+cancel/saturation, install/uninstall/reinstall cleanup (T1/T11; old
+`oem12.inf` remains), real Android phone/Keystore custody, production
+signing/HLK, and performance benchmarks. The test matrix status is in
+`vm-test-plan.md`.
+
 ## Layout
 
 ```text
@@ -44,7 +63,7 @@ vm-test-plan.md                   Manual VM safety + test matrix
 ## What the driver implements
 
 - Single-LUN Storport virtual miniport (`ROOT\HYPERDRIVEVMD`, service and INF
-  name `HyperDriveVmd`, version 0.3.0), 4096-byte logical blocks, read-only or
+  name `HyperDriveVmd`, version 0.3.1), 4096-byte logical blocks, read-only or
   read/write configuration, capacity supplied by the user-mode service through
   `CONFIGURE_DEVICE`.
 - Win8+ `HW_INITIALIZATION_DATA` setup (`STOR_FEATURE_VIRTUAL_MINIPORT`,
@@ -54,9 +73,10 @@ vm-test-plan.md                   Manual VM safety + test matrix
   `MultipleRequestPerLu=TRUE`, queue depth 64 via
   `StorPortSetDeviceQueueDepth`).
 - Synchronous SCSI handling for `TEST UNIT READY`, `REQUEST SENSE`, `INQUIRY`
-  (standard + VPD pages), `READ CAPACITY(10/16)`, `MODE SENSE(6/10)`,
-  `START STOP UNIT`, `REPORT LUNS`, `VERIFY(6/10/12/16)`, and abort/reset
-  handling. `READ/WRITE(6/10/12/16)`, `SYNCHRONIZE CACHE(10/16)`, and `UNMAP`
+  (standard + VPD pages `0x00`, `0x80`, `0xB0`, and since 0.3.1 `0xB2` logical
+  block provisioning), `READ CAPACITY(10/16)` (0.3.1 sets LBPME+LBPRZ in
+  `READ CAPACITY(16)`), `MODE SENSE(6/10)`, `START STOP UNIT`, `REPORT LUNS`,
+  `VERIFY(6/10/12/16)`, and abort/reset handling. `READ/WRITE(6/10/12/16)`, `SYNCHRONIZE CACHE(10/16)`, and `UNMAP`
   are queued in a bounded 64-slot FIFO (`HDX_DRIVER_QUEUE_DEPTH`) and
   completed asynchronously from the service IRP handler; a 65th queued request
   is completed immediately with `SRB_STATUS_BUSY`. Read/write and unmap are
@@ -78,8 +98,11 @@ vm-test-plan.md                   Manual VM safety + test matrix
 Known limits of this driver implementation: 64-slot FIFO queue (no
 shared-memory ring or per-CPU submission queues), WRITE payload is copied by
 the driver into its packet buffer at delivery time, only 4 KiB logical sectors
-are supported, no power-policy queueing beyond completing flush/power SRBs, and
-none of it has run on a real Windows storage stack.
+are supported, and no power-policy queueing beyond completing flush/power SRBs.
+The driver has run clean-reboot GPT/NTFS/TRIM/I/O checks on the disposable
+test-signed VM (2026-12-30), but Driver Verifier, hard power-cut durability,
+mid-I/O disconnect/cancel/saturation, surprise removal, and uninstall/reinstall
+remain untested.
 
 ## Build and test (disposable Windows 11 VM only)
 

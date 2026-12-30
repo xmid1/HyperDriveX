@@ -34,7 +34,7 @@ throughput/latency numbers exist.
 | Kotlin/JVM conformance | PASS | 28 vectors, independent JVM CRC32C; re-ran locally 2026-12-20 via checked-in Gradle wrapper 9.8.2 + OpenJDK 17.0.19 (28 vectors PASS; standalone harness, not the Android app and not a GitHub-hosted run) |
 | HDP runtime dependencies | 4 (`crc32c`, `sha2`, `hmac`, `zeroize`) | HDP core uses no async runtime; the standalone secure-transport core adds rustls/rcgen for TLS 1.3/pairing |
 | Codec throughput | not measured | No benchmark harness yet |
-| Windows virtual disk throughput | not measured | No WDK-built/installed driver or VM; driver 0.3.0 C source (64-slot FIFO queue) is unverified. Service bridge buffer reuse, 250 ms idle state poll, and Gaming Mode's 1 ms cooperative idle sleep (formerly a `yield_now` busy loop; 2026-12-30 later pass) are implemented but unmeasured |
+| Windows virtual disk throughput | not measured | No throughput/IOPS/latency benchmark exists. Later-pass 2026-12-30: driver 0.3.1 (64-slot FIFO queue; test-signed disposable VM only) built/loaded and passed functional GPT/NTFS persistence, TRIM/UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy hash checks against the test-only file-backed simulator, but no storage benchmark was run (`TEST_RESULTS.md` sections 10.26-10.27). Service bridge buffer reuse, 250 ms idle state poll, and Gaming Mode's 1 ms cooperative idle sleep (formerly a `yield_now` busy loop) are implemented but unmeasured |
 | Transport throughput/latency | not measured | Loopback TCP + Rustls/TLS transport tests only; no benchmark or real-network/device run; adaptive selection remains sans-I/O |
 | Loopback iSCSI target throughput/latency | not measured | **No iSCSI benchmarks exist.** In-house loopback tests cover correctness only; a user field run on 2026-12-19 supplies `service.log` + diagnostics (active 1 GiB session, 41,326 SCSI commands, reads/writes/2 flushes, zero protocol errors over ADB forwarding) and reports Counter-Strike 1.6 launched at "106+ FPS", which is not a storage measurement. Raw Disk Management/NTFS output, TRIM (`unmaps=0`), reconnect, and copy/`diskspd` timing remain unverified. Each TCP connection executes SCSI commands sequentially, every `ServiceIscsiBackend` operation holds the shared HDP connection mutex, and the underlying connection performs one in-flight operation at a time; large transfers are split into remote requests at phone/HDP limits |
 | Block-store recovery time | not measured | Journal replay exists; no benchmark |
@@ -44,8 +44,9 @@ throughput/latency numbers exist.
 The small build/test numbers are not performance claims for storage or protocol
 processing. Cargo's output was cached and the workload is trivial.
 
-The 0.3.0 driver adds a 64-slot FIFO queue and the service bridge reuses one
-request buffer and polls device state at most every 250 ms while idle, but the
+The 0.3.1 driver (introduced as 0.3.0) adds a 64-slot FIFO queue and the
+service bridge reuses one request buffer and polls device state at most every
+250 ms while idle, but the
 live connection still performs one in-flight operation at a time. Earlier
 builds had **Gaming Mode** switch the connected idle bridge wait from 5 ms to
 `thread::yield_now()`, trading one busy CPU core while idle for lower wake-up
@@ -71,9 +72,19 @@ wakes for auto-refresh, FPS polling/retry, FrameLab repaint, and worker
 events), and the new service-side ETW FPS monitor (`HyperDriveXFpsMonitor`)
 runs only after explicit `Start FPS monitor` with bounded state/buffers. ETW
 CPU/memory cost and real-game Present-cadence accuracy have not been measured
-or benchmarked, and the elevated/LocalSystem positive ETW path remains
-unverified on this host. No storage, transport, iSCSI, or game FPS benchmark
-was added.
+or benchmarked, and the elevated/LocalSystem positive ETW path was unverified
+locally. Later-pass note (2026-12-30, disposable Windows 11 VM): the LocalSystem
+service's ETW path produced positive real presents for `msedge.exe`, `dwm.exe`,
+`hyperdrive-desktop.exe`, and `WindowsTerminal.exe` (`malformed=0`), stopped
+without leaking the session, and did not auto-start after restart; the VM
+desktop displayed live readings (`msedge.exe 32.17 FPS`, `dwm.exe 26.45 FPS`)
+and verified Start/Stop/tab-leave cleanup (`TEST_RESULTS.md` section 10.25).
+Those are Present-call cadence readings observed on a test VM, not a benchmark:
+no real-game FPS comparison, PresentMon correlation, or ETW CPU/memory overhead
+measurement exists. Functional `HyperDriveVmd` 0.3.1 disk/TRIM/I/O checks on
+the same VM (section 10.26-10.27) likewise provide no throughput, IOPS, latency,
+or Gaming Mode comparison numbers. No storage, transport, iSCSI, or game FPS
+benchmark was added.
 
 ## 2. Measurement principles
 

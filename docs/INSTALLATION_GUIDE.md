@@ -136,6 +136,45 @@ phone/APK/Keystore, or driver-bridge/SCSI/disk/NTFS/I/O/Driver Verifier
 evidence; the installed service binary was not confirmed rebuilt from
 `82caf31` in this run, and the remaining pending items stay pending.
 
+Tenth later-pass note (2026-12-30, disposable Windows 11 VM only): using the
+**test-only** `hyperdrive-virtual-phone` simulator as the phone backend (plain
+files for identity/volume key, not Android Keystore/APK), the real installed
+`HyperDriveVmd` path was exercised end-to-end. `HyperDriveVmd` 0.3.0 failed
+real TRIM with `StorageWMI 43022`; commit `10749dd` added SCSI VPD page `0xB2`
+and `READ CAPACITY(16)` LBPME/LBPRZ and bumped the driver/ABI/INF to **0.3.1**.
+Targeted local tests after the fix passed (`cargo test -p
+hyperdrive-windows-abi --offline` 8/8; `cargo test -p hyperdrive-service
+--test runtime --offline` 12/12; last full workspace run **415 passed**). The
+WDK `10.0.26100.0` Release|x64 build was clean; the package was **test-signed
+only** (disposable certificate thumbprint
+`76DF2EA267FA305341397C93C45F47F2EB91272D`, not production signing).
+`pnputil /add-driver /install` timed out (`481`); after a clean reboot PnP
+loaded driver `0.3.1.0` as `ROOT\HYPERDRIVEVMD\0000` via `oem14.inf`
+(`Status=OK`, `ProblemCode=0`; old `oem12.inf` remains staged). The LocalSystem
+service opened driver 0.3.1, configured 2,621,440 blocks read-write, and served
+a 10 GiB GPT disk (`HDX-a248446ec0a5`) with NTFS `E:` (`HDXTest`); an existing
+8 MiB file hash survived the clean reboot/driver replacement.
+`Optimize-Volume -ReTrim` completed 100% (`Allocations trimmed = 8`, `Total
+space trimmed = 7.96 GB`), bridge requests completed with `failed_requests=0`,
+and backend allocation fell `17968 -> 9777` blocks after simulator restart/
+reconnect (`trim_allowed=true`). Post-trim 4 MiB write/flush/read matched its
+SHA-256, `chkdsk E: /scan` was clean, and a 16-file `robocopy /MT:8` copy
+matched all hashes (`TEST_RESULTS.md` sections 10.26-10.27; those operation
+timings are not benchmarks). On the same VM, the server-built desktop (eight
+sections, 30 desktop tests; service SHA-256 `7DF4E10D...FBE09`, desktop
+`FD8AEE47...EE8F9C`) showed the LocalSystem service's positive ETW FPS
+monitor path (`RUNNING`, `msedge.exe 32.17 FPS`, `dwm.exe 26.45 FPS`), with
+positive presents for four processes, `malformed=0`, clean stop/no leaked
+session, no auto-start after service restart, and Start/Stop/tab-leave
+reaching `running=False`/`etw=ABSENT` (`TEST_RESULTS.md` section 10.25). Still
+unverified/pending: full `install.ps1` elevated end-to-end, uninstall/
+reinstall cleanup (old `oem12.inf` remains), Driver Verifier, hard power-cut
+durability (clean reboot only), mid-I/O disconnect/cancel/saturation, real
+phone/APK/Keystore/JNI, production signing/attestation/HLK, broader Windows
+builds, real Microsoft iSCSI Initiator raw evidence/benchmarks, any storage/
+transport benchmark, GitHub-hosted CI runs, real-game FPS/CPU/memory
+measurements, and independent security review.
+
 Date: 2026-12-20
 
 ## 1. What exists
@@ -185,10 +224,15 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-Expected: 367 tests pass, 0 failures; release binaries at
+Expected as of 2026-12-20: 367 tests pass, 0 failures; release binaries at
 `target\release\hyperdrive-service.exe` and
 `target\release\hyperdrive-desktop.exe`. See `TEST_RESULTS.md` for the full
-breakdown and evidence.
+breakdown and evidence. Later-pass 2026-12-30: the last full
+`cargo test --workspace` run was **415 passed, 0 failed, 0 ignored** (desktop
+30); after the 0.3.1 VPD/version change, targeted tests passed
+(`cargo test -p hyperdrive-windows-abi --offline` 8/8;
+`cargo test -p hyperdrive-service --test runtime --offline` 12/12) and the
+full workspace suite was not rerun after that change.
 
 Run the service without installing it (foreground, throwaway data directory):
 
@@ -250,8 +294,10 @@ handshake (`control.token`); each request is `{"id":<n>,"command":{...}}` with
 the internally tagged command nested inside (for example
 `{"id":1,"command":{"command":"status"}}`). Commands cover
 ping/status/logs, pairing, remote disk I/O, vault management, `set_gaming_mode`,
-and `set_iscsi`. The desktop app
-(seven sections, including **iSCSI Target**) is the intended client.
+and `set_iscsi`. The desktop app (eight sections: Dashboard, Pair & Connect,
+Remote Disk, Encrypted Vault, Phone Resources, Game Optimizer, **iSCSI
+Target**, and Logs; originally seven before Phone Resources and Game Optimizer
+were added on 2026-12-30) is the intended client.
 The server itself rejects non-loopback bind addresses before binding, caps
 concurrent connections/threads (default 16; saturated clients receive a busy
 `AuthResponse` and close), and rate-limits invalid tokens per peer/global
@@ -312,7 +358,7 @@ section 10.21, and same-VM auto-pair/connect plus `--verify-io` against the
 installed service is in section 10.22; neither replaces real-phone/APK/Keystore
 or driver/SCSI testing.
 
-## 3. Windows installation (elevated; scripts unverified end-to-end)
+## 3. Windows installation (elevated; child scripts run on the disposable VM; full `install.ps1` unverified end-to-end)
 
 Build the release binaries first. Then from an **elevated** PowerShell in the
 repository root:
@@ -392,6 +438,18 @@ Notes and cautions:
   (`egui_glow requires opengl 2.0+.`, RDP/Hyper-V adapters expose OpenGL 1.1);
   the local `wgpu`/DirectX 12 fix passes build/tests/window smoke, and VM
   redeploy/launch is pending (`TEST_RESULTS.md` section 10.19).
+- 2026-12-30 later pass (disposable VM): the server-built `wgpu` desktop
+  launched on the VM and displayed live ETW FPS readings with verified
+  Start/Stop/tab-leave cleanup (`TEST_RESULTS.md` section 10.25); `install.ps1`
+  itself was still not run end-to-end. The test-signed driver 0.3.1 package
+  built cleanly with WDK `10.0.26100.0`; `pnputil /add-driver /install` timed
+  out (`481`), and after a clean reboot PnP loaded 0.3.1.0 as
+  `ROOT\HYPERDRIVEVMD\0000` via `oem14.inf` (`Status=OK`, `ProblemCode=0`; old
+  `oem12.inf` remains staged), then served a real GPT/NTFS disk with working
+  TRIM/UNMAP and post-trim I/O against the test-only simulator
+  (`TEST_RESULTS.md` sections 10.26-10.27). Full `install.ps1`,
+  uninstall/reinstall cleanup, Driver Verifier, hard power-cut, production
+  signing/HLK, and broader Windows builds remain unverified.
 - Uninstall the service and desktop:
 
   ```powershell
@@ -516,8 +574,8 @@ signing enabled, `sign-driver-test.ps1` test-signed the catalog with a
 disposable self-signed certificate (thumbprint
 `6757CFE95F9512E6A6348F3A19DA8F1EEC489F78`) and `signtool verify /pa /v`
 succeeded (`docs/TEST_RESULTS.md` sections 10.9 and 10.10). This is test-only
-signing, not Microsoft production signing; installation, Driver Verifier, and
-runtime testing remain pending. While the
+signing, not Microsoft production signing; at that point installation, Driver
+Verifier, and runtime testing remained pending. While the
 driver is absent, the
 service's driver bridge logs the missing device and retries; pairing, remote
 disk I/O, and the encrypted vault work without the driver (the 2026-12-19
@@ -525,6 +583,37 @@ field-run log + diagnostics, not reproduced here, show pairing and an active
 HDP session over ADB forwarding plus the iSCSI target serving real Windows
 Initiator SCSI I/O; raw Disk Management/NTFS output, TRIM, reconnect,
 Wi-Fi/tethering, SCM install, and performance remain unverified).
+
+Later-pass 2026-12-30 (disposable VM, test-signed only, test-only simulator
+backend): `HyperDriveVmd` 0.3.0 failed real TRIM (`StorageWMI 43022`); commit
+`10749dd` added SCSI VPD page `0xB2` and `READ CAPACITY(16)` LBPME/LBPRZ and
+bumped the driver/ABI/INF to **0.3.1**. The WDK `10.0.26100.0` Release|x64
+build was clean, and the package was test-signed with disposable certificate
+`76DF2EA267FA305341397C93C45F47F2EB91272D` (not production signing). Hashes:
+`HyperDriveVmd.sys` 23,040 bytes /
+`1F514178B39D5AFFCC9A3A81D213780C7434B238DF221AAFDCE1E2B945853E51`; INF
+`562D060ECBA1B7E86A0B4AC654108365DB49FDF9186D7EDD42C6192253BDD506`;
+catalog `A184931FFE86153F699A5D1BC1F0917F88909BFA08027BC5C481ECEF9E70FE6A`.
+`pnputil /add-driver /install` timed out (`481`); after a **clean reboot** PnP
+loaded driver `0.3.1.0` as `ROOT\HYPERDRIVEVMD\0000` via `oem14.inf`
+(`Status=OK`, `ProblemCode=0`; old `oem12.inf` remains staged). The LocalSystem
+service opened driver 0.3.1, configured 2,621,440 blocks read-write, and served
+a 10 GiB GPT disk (`HDX-a248446ec0a5`) with NTFS `E:` (`HDXTest`); an existing
+8 MiB `E:\hdx-test.bin` (`SHA-256
+9E67CA0155F6D57B215659455368F607ED17CD0A19A45A34168787A4768C9E62`) survived the
+clean reboot/driver replacement. `Optimize-Volume -ReTrim` completed 100%
+(`Allocations trimmed = 8`, `Total space trimmed = 7.96 GB`), bridge counters
+rose `89 -> 1190` with `failed_requests=0`, and backend allocation fell `17968
+-> 9777` blocks after simulator restart/reconnect (`trim_allowed=true`).
+Post-trim 4 MiB write/flush/read matched SHA-256
+`3779D0F32E0D14BC7BA9776F6B1FA9FDAA911267C14BEECAD8C5C3D725744E5E`;
+`chkdsk E: /scan` was clean and a 16-file `robocopy /MT:8` copy matched all
+hashes (`docs/TEST_RESULTS.md` sections 10.26-10.27). Remaining limits:
+test-only file-backed simulator (plain-file custody, not real phone/APK/
+Keystore), clean reboot not hard power cut, no throughput benchmark, Driver
+Verifier, mid-I/O disconnect/cancel/saturation, uninstall/reinstall cleanup
+(old `oem12.inf` remains), production signing/attestation/HLK, and broader
+Windows builds remain unverified.
 
 ## 5. Android build notes (not verified on this host)
 
@@ -674,3 +763,32 @@ control-API/simulator evidence only; desktop UI/cross-machine pairing,
 real-phone/APK/Keystore, `CONFIGURE_DEVICE`/driver-bridge/SCSI/I/O/Driver
 Verifier, benchmarks, production signing, and independent review remain
 pending.
+
+Tenth later-pass note (2026-12-30, disposable VM only): `Windows desktop`
+gained two sections (now eight: adds Phone Resources and Game Optimizer/frame
+lab), 30 desktop tests, and the last full workspace run was **415 passed, 0
+failed, 0 ignored**; the server-built desktop (`FD8AEE47...EE8F9C`) launched on
+the VM and showed the LocalSystem service ETW FPS monitor `RUNNING` with live
+readings (`msedge.exe 32.17 FPS`, `dwm.exe 26.45 FPS`), while positive presents
+for `msedge.exe`, `dwm.exe`, `hyperdrive-desktop.exe`, and
+`WindowsTerminal.exe` had `malformed=0`, clean stop/no leaked session, and no
+auto-start after service restart; Start/Stop/tab-leave cleanup was verified
+(`running=False`, `etw=ABSENT`; `TEST_RESULTS.md` section 10.25). Real
+`HyperDriveVmd` 0.3.1 (test-signed only, WDK `10.0.26100.0`) loaded after a
+clean reboot via `oem14.inf`, served a persistent 10 GiB GPT/NTFS `E:`
+(`HDXTest`) across which an existing file hash survived, passed
+`Optimize-Volume -ReTrim` (100%; bridge `failed_requests=0`; backend
+allocation `17968 -> 9777` blocks after reconnect), post-trim 4 MiB
+write/flush/read hash check, `chkdsk E: /scan`, and a 16-file `robocopy /MT:8`
+hash check against the test-only simulator (`TEST_RESULTS.md` sections
+10.26-10.27). Targeted local tests after the 0.3.1 change passed
+(`hyperdrive-windows-abi` 8/8; `hyperdrive-service --test runtime` 12/12), but
+the full workspace suite was not rerun after that change. Still pending or
+unverified: full `install.ps1` elevated end-to-end, Driver Verifier, hard
+power-cut durability (clean reboot only), mid-I/O disconnect/cancel/saturation,
+uninstall/reinstall cleanup (old `oem12.inf` remains), production signing/
+attestation/HLK, real Android phone/APK/Keystore/JNI, real Microsoft iSCSI
+Initiator raw output/benchmarks, any storage/transport/iSCSI benchmark,
+GitHub-hosted CI runs, real-game FPS/overhead measurements, and independent
+security review. Test signing and the plain-file simulator are disposable-VM
+test-only and must never be used on a primary machine.

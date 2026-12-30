@@ -1,9 +1,27 @@
 # HyperDrive X — Known Limitations
 
-Updated: 2026-12-20
+Updated: 2026-12-30 (later-pass notes added; original 2026-12-20 text retained)
 
 This file is deliberately blunt. A limitation is removed only when test evidence
 exists.
+
+Later-pass status (2026-12-30, disposable Windows 11 VM only): real
+`HyperDriveVmd` 0.3.1 (test-signed only, never production-signed) built cleanly
+with WDK `10.0.26100.0` and, against the test-only file-backed simulator
+backend, served a persistent 10 GiB GPT/NTFS disk across a clean reboot/driver
+replacement, passed `Optimize-Volume -ReTrim` (100%; bridge `failed_requests=0`;
+backend allocation `17968 -> 9777` blocks after reconnect), post-trim 4 MiB
+write/flush/read hash check, `chkdsk E: /scan`, and a 16-file `robocopy /MT:8`
+hash check. Earlier 0.3.0 failed TRIM (`StorageWMI 43022`); commit `10749dd`
+added VPD page `0xB2` and `READ CAPACITY(16)` LBPME/LBPRZ. The LocalSystem ETW
+FPS monitor also produced positive real presents (`malformed=0`, clean stop, no
+auto-start after restart) and the VM desktop showed live readings
+(`msedge.exe 32.17 FPS`, `dwm.exe 26.45 FPS`) with Start/Stop/tab-leave cleanup
+(`TEST_RESULTS.md` sections 10.25-10.27). These remain disposable-VM,
+test-only-simulator results: no real phone/APK/Keystore, no hard power-cut
+test, no Driver Verifier, no uninstall/reinstall cleanup (old `oem12.inf`
+remains), no production signing/HLK, no throughput benchmark, and no real-game
+FPS/overhead measurement. The limitations below remain in force.
 
 ## 1. Product-level
 
@@ -12,8 +30,12 @@ exists.
   here.** All layers have source code (including the Storport miniport, the
   loopback iSCSI target, and installers), and the Rust workspace plus
   service/desktop binaries are tested on Windows. Two Windows-facing paths
-  exist: the `HyperDriveVmd` driver has never been built against a real WDK,
-  signed, installed, or VM-tested. The loopback iSCSI target is verified
+  exist: the `HyperDriveVmd` driver had never been built against a real WDK,
+  signed, installed, or VM-tested as of the original review (2026-12-30
+  later-pass: test-signed 0.3.1 was built with WDK `10.0.26100.0`, installed on
+  a disposable VM, and functionally tested against the test-only simulator as
+  summarized at the top; production signing, Driver Verifier, hard power-cut,
+  and the remaining limits below still apply). The loopback iSCSI target is verified
   locally only with in-house loopback initiators; a user field run on
   2026-12-19 (console-mode service, ADB forwarding to `127.0.0.1:41443`)
   supplied `service.log` + diagnostics showing the real Windows iSCSI
@@ -23,8 +45,10 @@ exists.
   Counter-Strike 1.6 on the disk, and launching it at "106+ FPS". Raw Disk
   Management/NTFS output, TRIM/UNMAP (`unmaps=0`), read-only export,
   disconnect/reconnect, Wi-Fi/tethering, SCM installation, and any benchmark
-  remain unverified. No NTFS volume has been verified by this host on either
-  path.
+  remain unverified. No NTFS volume had been verified by this host on either
+  path as of that pass (2026-12-30 later-pass: NTFS `E:` was exercised on the
+  disposable VM via test-signed `HyperDriveVmd` 0.3.1 and the test-only
+  simulator, not via real-phone/iSCSI; `TEST_RESULTS.md` sections 10.26-10.27).
 - **No end-to-end product run has been reproduced on this host:** SCM service
   installation/start as LocalSystem, elevated installer execution, real
   Microsoft iSCSI Initiator login and Disk Management/NTFS use, a real
@@ -50,8 +74,10 @@ exists.
   compatibility claim. The user reports Counter-Strike 1.6 installed and
   launched from the loopback-iSCSI-mounted disk; this is a single user report
   (not a benchmark or compatibility guarantee), and the kernel-driver disk
-  path remains unverified. The field run had `gaming_mode=false`, so it does
-  not validate Gaming Mode.
+  path remained unverified at that point (2026-12-30 later-pass: disposable-VM
+  functional checks of test-signed 0.3.1 passed against the test-only
+  simulator; see top and section 4). The field run had `gaming_mode=false`, so
+  it does not validate Gaming Mode.
 - **Phone Resources (2026-12-30) is explicit PC-side file handling only.** The
   desktop tab operates on a user-selected, already-mounted phone folder/disk
   path using this PC's filesystem and PC CPU: copy files to/from the path,
@@ -103,12 +129,17 @@ exists.
   generation, or anti-cheat bypass, and no FPS value is invented (missing data
   is shown as `measuring`). ETW real-time sessions require the LocalSystem
   service account or an elevated administrator; non-Windows platforms and
-  failed starts return an honest `fps_monitor_unavailable` error. This host
-  only verified non-elevated failure behavior (`access denied (error 5)`), the
+  failed starts return an honest `fps_monitor_unavailable` error. The primary
+  host verified non-elevated failure behavior (`access denied (error 5)`), the
   no-session/no-leak cleanup, unit-tested aggregation, and the desktop card
-  smoke; the elevated/LocalSystem positive capture path with a real presenting
-  game/app, real-game FPS comparison, and ETW CPU/memory overhead remain
-  unverified (`TEST_RESULTS.md` section 10.24).
+  smoke (`TEST_RESULTS.md` section 10.24). Later-pass 2026-12-30: the disposable
+  VM verified the LocalSystem positive path (real presents for four processes,
+  `malformed=0`, clean stop/no leaked session, no auto-start after service
+  restart) and the VM desktop showed live process readings with UI Start/Stop
+  and tab-leave cleanup (`TEST_RESULTS.md` section 10.25). Still unverified or
+  unmeasured: a real game's FPS, PresentMon comparison, ETW CPU/memory
+  overhead, and Vulkan/OpenGL/protected/overlay paths; Present-call cadence is
+  not GPU frame time or display scanout.
 
 ## 2. Windows service, desktop, and installer
 
@@ -191,8 +222,9 @@ exists.
     is effectively host-wide; there is no per-user authorization or protection
     for a leaked valid token, and limiter state is in-memory (reset on service
     restart).
-  - The driver bridge has never exchanged an IOCTL with a real driver (only
-    pure tests, the host C harness, and a missing-device smoke). It now exposes
+  - The driver bridge had never exchanged an IOCTL with a real driver before
+    the 2026-12-21 VM pass (only pure tests, the host C harness, and a
+    missing-device smoke). It now exposes
     live diagnostics through `StatusReport.driver_bridge` /
     `driver_bridge_active` and completes salvageable truncated packets
     (first 16 bytes present with a nonzero request ID) with `INVALID_REQUEST`;
@@ -212,7 +244,14 @@ exists.
     Administrators/SYSTEM `(F)` + Users `(R)` and `identity.dpapi` =
     Administrators/SYSTEM `(F)` only, no inherited ACEs (`vault.key.dpapi`
     absent; section 10.18); steady-state phone-driven polling,
-    `CONFIGURE_DEVICE`, completion, and SCSI runtime remain unverified.
+    `CONFIGURE_DEVICE`, completion, and SCSI runtime remained unverified then.
+    Later-pass update (2026-12-30): on the disposable VM the bridge opened
+    driver 0.3.1, configured 2,621,440 blocks read-write, completed real SCSI
+    I/O and UNMAP with `failed_requests=0` against the test-only simulator, and
+    passed GPT/NTFS persistence, ReTrim, `chkdsk`, and concurrent-copy hash
+    checks (`TEST_RESULTS.md` sections 10.26-10.27); Driver Verifier, hard
+    power-cut, mid-I/O disconnect/cancel/saturation, uninstall/reinstall
+    cleanup, and hostile-completion paths remain unverified.
   - Vault creation with `password: None` and `use_dpapi: false` needs validation
     review (falls back to DPAPI mode instead of returning a parameter error);
     the desktop UI always selects a mode explicitly.
@@ -351,9 +390,12 @@ exists.
 
 ## 4. Windows kernel driver (`HyperDriveVmd`)
 
-- **Unverified build:** C sources (`driver.c`, `scsi.c`, `service.c`) were only
-  compiled with MSVC `/c /W4 /WX` against hand-written stub WDK headers. Real
-  WDK headers, `storport.lib` linking, Inf2Cat, and signing have never run.
+- **Unverified build (original audit state; see later-pass updates below):**
+  C sources (`driver.c`, `scsi.c`, `service.c`) were only compiled with MSVC
+  `/c /W4 /WX` against hand-written stub WDK headers. At that point real WDK
+  headers, `storport.lib` linking, Inf2Cat, and signing had never run. Later
+  passes built 0.3.0/0.3.1 with WDK `10.0.26100.0` and test-signed the package
+  on a disposable VM (never production-signed).
 - **2026-12-20 VM update (still unverified):** a disposable Windows 11 VM now
   has VS 2022 Build Tools, Windows SDK `10.0.26100.0`, WDK `10.1.26100.6584`,
   the `WindowsKernelModeDriver10.0` toolset, and Spectre-mitigated runtimes.
@@ -463,14 +505,19 @@ exists.
   `Get-PnpDevice` showed `Problem: CM_PROB_NONE` (`TEST_RESULTS.md` section
   10.14). Disposable-VM test signing only; service install/bridge, SCSI/IOCTL
   runtime, Driver Verifier, and uninstall/reinstall remain unverified.
-- **Runtime still unverified (driver is installed/bound/started per the
-  bullet above, but SCSI/IOCTL behavior is untested):** SCSI behaviour,
-  IOCTL exchange, PnP/power handling, surprise removal, timeout/abort/reset,
-  and Driver Verifier/HLK results are unknown. Exact MODE SENSE/VPD coverage
-  required by Windows 10/11 is unconfirmed. Later-pass update (2026-12-21): the
-  service has now opened the installed adapter and completed `GET_VERSION`
-  over the real bridge IOCTL (`TEST_RESULTS.md` section 10.16); the remaining
-  SCSI/IOCTL runtime items are still unverified.
+- **Runtime still unverified at that point (driver is installed/bound/started
+  per the bullet above, but SCSI/IOCTL behavior was then untested):** SCSI
+  behaviour, IOCTL exchange, PnP/power handling, surprise removal,
+  timeout/abort/reset, and Driver Verifier/HLK results were unknown. Exact MODE
+  SENSE/VPD coverage required by Windows 10/11 was unconfirmed. Later-pass
+  update (2026-12-21): the service has now opened the installed adapter and
+  completed `GET_VERSION` over the real bridge IOCTL (`TEST_RESULTS.md` section
+  10.16); the remaining SCSI/IOCTL runtime items were still unverified at that
+  point. Later-pass update (2026-12-30): the normal path passed GPT/NTFS
+  persistence, TRIM/UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy hash
+  checks against the test-only simulator on the disposable VM
+  (`TEST_RESULTS.md` sections 10.26-10.27); PnP/power handling, surprise
+  removal, timeout/abort/reset, Driver Verifier, and HLK remain unverified.
 - Design limits of the driver: 64-slot FIFO queue (no shared-memory ring, tagged
   queuing, or per-CPU queues), 4096-byte logical sectors only (no 512-byte
   mode), no power-policy queue handling beyond completing flush/power SRBs, and a
@@ -503,6 +550,26 @@ exists.
   tightening then verified on the VM: Administrators/SYSTEM `(F)` + Users `(R)`
   on `control.token` and Administrators/SYSTEM `(F)` only on `identity.dpapi`,
   no inherited ACEs (`vault.key.dpapi` absent; `TEST_RESULTS.md` section 10.18).
+- **2026-12-30 later-pass (disposable VM, test-signed 0.3.1 only):** the real
+  Windows storage stack now works for the tested path: WDK `10.0.26100.0`
+  Release|x64 build clean, test-only signing with disposable certificate
+  `76DF2EA267FA305341397C93C45F47F2EB91272D`, install as `oem14.inf` after a
+  `pnputil` timeout (`481`) and clean reboot (`ROOT\HYPERDRIVEVMD\0000`,
+  `Status=OK`, `ProblemCode=0`), 10 GiB GPT/NTFS `E:` (`HDXTest`), persistent
+  pre-existing file hash across the clean reboot/driver replacement, and real
+  `Optimize-Volume -ReTrim` (100%; bridge `failed_requests=0`; backend
+  allocation `17968 -> 9777` blocks after simulator restart/reconnect;
+  `TEST_RESULTS.md` sections 10.26-10.27). `HyperDriveVmd` 0.3.0 had failed TRIM
+  with `StorageWMI 43022`; commit `10749dd` added SCSI VPD page `0xB2` and
+  `READ CAPACITY(16)` LBPME/LBPRZ and bumped to 0.3.1. **Remaining driver
+  limitations/unverified items:** Driver Verifier; hard power-cut durability
+  (only a clean reboot was tested); mid-I/O disconnect/timeout, cancel/abort,
+  service stop/restart under load, and queue saturation/in-flight observation;
+  surprise removal and PnP power transitions; T1/T6-T11 uninstall/reinstall
+  cleanup (old `oem12.inf` is still staged); production signing/attestation/
+  HLK; real phone/APK/Keystore custody (backend was the test-only simulator
+  with plain-file keys); and any throughput/latency benchmark. The driver
+  device ACL is still unverified, and the driver is not production-ready.
 
 ## 5. Android
 
@@ -750,12 +817,17 @@ exists.
 - There are no throughput, IOPS, latency, CPU, RAM, battery, or recovery-time
   measurements for storage or transport on this build, and none for the
   loopback iSCSI target. The user's reported "106+ FPS" in Counter-Strike 1.6
-  is anecdotal game-runtime evidence, not a storage benchmark.
+  is anecdotal game-runtime evidence, not a storage benchmark. Later-pass
+  2026-12-30: functional TRIM/I/O/chkdsk/concurrent-copy tests passed on the
+  disposable VM with the test-signed driver and test-only simulator, but the
+  individual operation timings and `robocopy` elapsed time are not benchmarks
+  (`TEST_RESULTS.md` section 10.27).
 - Wi-Fi/USB tethering/ADB add latency and failure modes; NTFS and applications
   may behave differently from a local disk. Windows behind the in-box iSCSI
   Initiator adds its own session layer and SCSI stack whose overhead is
   unmeasured.
-- Queue depth in the driver is now a 64-slot FIFO (0.3.0), and the iSCSI target
+- Queue depth in the driver is now a 64-slot FIFO (0.3.1; introduced in 0.3.0),
+  and the iSCSI target
   accepts multiple connections, but the live service still drains one request
   at a time and `windows/connection` handles a single in-flight operation with
   no pipelining; iSCSI backend operations additionally serialize on the shared
@@ -901,3 +973,14 @@ exists.
   Keystore, mounted-disk, VM/driver/SCSI/I/O, Microsoft iSCSI Initiator raw
   evidence/benchmarks, production signing/HLK/update, and independent review
   items (`TEST_RESULTS.md` section 10.24).
+- Later-pass note (2026-12-30, disposable VM): the LocalSystem ETW positive path
+  and VM desktop lifecycle are now verified (`TEST_RESULTS.md` section 10.25),
+  and the real test-signed `HyperDriveVmd` 0.3.1 built/loaded on the VM passed
+  GPT/NTFS persistence, TRIM/UNMAP, post-trim I/O, `chkdsk`, and concurrent-copy
+  hash checks against the test-only simulator (`TEST_RESULTS.md` sections
+  10.26-10.27). Targeted local tests after the 0.3.1 version/VPD change passed
+  (`hyperdrive-windows-abi` 8/8; `hyperdrive-service --test runtime` 12/12); the
+  last full workspace run remained 415 passed. Driver Verifier, hard power-cut,
+  disconnect/cancel/saturation, uninstall/reinstall cleanup, production signing,
+  real phone/Keystore, real-game FPS/overhead, storage benchmarks, and
+  independent security review remain pending/unverified.
