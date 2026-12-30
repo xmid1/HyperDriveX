@@ -104,7 +104,30 @@ write + flush + readback plus UNMAP-to-zero at LBA `2621439`
 evidence only; desktop-UI/cross-machine pairing, real phone/APK/Keystore/JNI,
 `CONFIGURE_DEVICE`/driver-bridge/SCSI/I/O/Driver Verifier, and benchmarks
 remain pending, and the installed service binary was not confirmed rebuilt
-from `82caf31` in that run.
+from `82caf31` in that run. Sixth later-pass note (2026-12-30): the desktop app
+now has eight sections (`Phone Resources` and `Game Optimizer`; the Gaming
+Mode latency preset lives inside `Game Optimizer`) and `apply_theme` writes the
+custom palette into both egui theme slots plus an explicit theme pin. `Phone
+Resources` (`windows/desktop/src/phone_resources.rs`, `flate2` gzip) runs
+explicit PC-side copy/compress/decompress/browse/create-folder/delete/cache
+tasks on a user-selected mounted root through one serialized worker, using
+`.hdx-part` staging plus rename and an app-managed `HyperDriveX-Cache` quota;
+it is not a transparent Windows cache and does not offload work to the phone.
+`Game Optimizer` includes a service-independent PC-local Frame Generation Lab
+(`windows/desktop/src/frame_lab.rs`) that schedules `source FPS * factor`
+output slots, generates linear alpha-blended intermediates on the PC CPU, and
+reports lab-canvas displayed/generated rates and skipped slots; it does not
+capture or inject into external games. Local fmt/clippy/workspace tests pass
+(**398 passed**, 0 failed, 0 ignored; desktop 26), and `cargo build --release
+-p hyperdrive-desktop` produced 14,751,232 bytes (SHA-256
+`9EAAE3EB883450BB5A132580D8EC65066049944E46748AF3C10BD791CAB2D689`); service
+binaries were not rebuilt. Local UI smoke on this host covered the dark/light
+palette, lab metrics (2x: displayed 60.0 FPS, generated 30.0-30.2 FPS; 3x on a
+60 Hz display: displayed 60.0 FPS, generated 60.5 FPS, 232 skipped slots), and
+Phone Resources temporary-folder tasks. Real phone pairing/APK/Keystore/phone
+disk, phone-side compression, VM rerun, external-game frame generation,
+production signing, and independent security review remain unverified
+(`TEST_RESULTS.md` section 10.23).
 
 Date: 2026-12-20
 
@@ -382,24 +405,74 @@ error. Details in `ISCSI_TARGET.md`.
 ### 5.3 Desktop app
 
 `hyperdrive-desktop.exe` (`windows/desktop`) is an `eframe`/`egui` 0.38
-(`clipboard`, `default_fonts`, `wgpu`) app with a sidebar and seven sections:
-Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming Mode, **iSCSI
-Target**, and Logs, plus a top connection bar, summary cards, custom light/dark
-palette, and modal confirmation dialogs for Forget phone, Remote UNMAP, and
-Vault Trim. A worker
+(`clipboard`, `default_fonts`, `wgpu`, `flate2`) app with a sidebar and eight
+sections: Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, **Phone
+Resources**, **Game Optimizer** (containing the Gaming Mode latency preset and
+the PC-local Frame Generation Lab), **iSCSI Target**, and Logs, plus a top
+connection bar, summary cards, custom light/dark palette, and modal
+confirmation dialogs for Forget phone, Remote UNMAP, Vault Trim, and Phone
+Resources file deletion. A worker
 thread owns the blocking `ControlClient`; the UI auto-refreshes, validates
 remote/vault I/O against negotiated and stored geometry, builds block-size test
 patterns capped at 16 MiB, shows hex previews, formats timestamps in UTC, and
 exports diagnostics/logs/Gaming checklist to the clipboard. Secrets are redacted
-in control API `Debug` output and zeroized on clear/drop/token auth. The Gaming
-Mode tab shows an honest does/does-not list and driver-bridge diagnostics. The
+in control API `Debug` output and zeroized on clear/drop/token auth. The Game
+Optimizer section shows the honest Gaming Mode does/does-not list and
+driver-bridge diagnostics alongside the frame lab. The
 iSCSI Target tab shows LISTENING / NOT RUNNING / DISABLED status, an on/off
 toggle, target address/IQN/read-only details, live metrics, elevated Windows
 attach steps, a copyable `iscsicli` command block generated from the live
 listen address and target IQN (`iscsi_setup_commands`), and an explicit warning
 that real Microsoft Initiator/NTFS use is unverified by the local build
-environment; the Dashboard adds an iSCSI summary card and diagnostics lines.
-The app has 11 unit tests plus launch smoke, no automated UI integration test.
+environment; the Dashboard adds an iSCSI summary card, diagnostics lines, and
+an `Open Game Optimizer` action. The app has 26 unit tests plus local UI smoke;
+there is still no automated UI integration test against a live service/phone.
+
+`apply_theme` writes the custom palette into both egui theme slots with
+`set_visuals_of(Theme::Dark/Light)` and pins the explicit choice with
+`set_theme`. Earlier, a single `set_visuals` call only changed whichever theme
+was active, so standard widgets could revert to default light visuals under
+an OS light theme; a unit test asserts both slots and the pinned theme.
+
+**Phone Resources** (`windows/desktop/src/phone_resources.rs`) is explicit
+PC-side file handling over a user-selected mounted phone root, not a
+transparent Windows cache and not phone compute. One worker thread serializes
+requests and events: folder browse (regular files/folders only, capped at 500
+entries), cache stats, create folder, copy to/from phone, gzip compress/
+decompress with `flate2`, put-in-cache, and file delete. Phone paths must be
+non-empty relative paths with no `.`/`..`/root/prefix components; directory
+components must be real directories, symbolic links/reparse points and
+special files are rejected, and canonicalized paths must stay under the
+canonical phone root. Writes stream through a `.hdx-part` staging file opened
+with `create_new`, flush and `sync_all`, then rename into place; existing
+destinations are rejected outside the cache (with a source==destination
+check), stale staging files are rejected rather than resumed, and failures
+remove the staging file. The app-managed cache subfolder (default
+`HyperDriveX-Cache`) parses a quota of 1..=1,048,576 MiB, refuses a source
+inside the cache, rejects a non-regular/symlink target, replaces an existing
+regular same-name entry, and evicts oldest-modified regular files until the
+new file fits. Delete is file-only and requires confirmation in the UI; folders
+and links are never deleted. These operations have no service/driver/Android
+protocol involvement.
+
+**Game Optimizer / Frame Generation Lab** (`windows/desktop/src/frame_lab.rs`)
+works without a service connection. The lab renders a procedural 320x180
+scene in software, schedules output slots at `source FPS * factor`
+(10-60 source FPS; factor 2x/3x/4x), and generates linear alpha-blended
+intermediates on the PC CPU. Output slot `n` maps to source index
+`n / factor` and sub-phase `n % factor`; sub-phase 0 reuses the source frame
+and other sub-phases blend the bracketing source frames. When the UI misses
+slots, the scheduler advances to the latest due slot and accumulates skipped
+slots, which are not counted as generated. Presented frames are uploaded to an
+egui texture; displayed FPS counts canvas frames actually presented, generated
+FPS counts intermediates actually computed, and the UI also shows cumulative
+presented/generated/source counts, skipped slots, and average interpolation
+compute time. Presentation is capped by UI/display/vsync cadence (a local
+60 Hz run at the 3x/90 FPS target phase-locked onto intermediate sub-phases,
+skipped 232 slots, and showed displayed `60.0 FPS` with generated `60.5 FPS`),
+blending causes ghosting, and there is no external-game capture/injection,
+motion-vector/AI/GPU/phone compute, or anti-cheat bypass. Lab readings are not
+game FPS or storage benchmarks.
 
 On Windows the wgpu instance is restricted to `Backends::DX12` (DirectX 12,
 which can fall back to the Windows WARP software adapter) rather than OpenGL
@@ -650,8 +723,16 @@ trades one busy CPU core for wake-up latency. The iSCSI path adds loopback TCP,
 CRC-32C digests, PDU/SCSI parsing, sequential SCSI execution per connection,
 and the shared HDP connection mutex on top of the same single-in-flight HDP
 connection; large SCSI transfers are split at phone/HDP limits. No performance
-measurements exist for any path, including iSCSI; benchmarks must report
-hardware and transport context.
+measurements exist for any storage/transport path, including iSCSI; benchmarks
+must report hardware and transport context. The only measured rates are the
+2026-12-30 Frame Generation Lab's own local canvas numbers on this Windows
+host: 2x (30 source FPS, target 60 FPS) reported displayed `60.0 FPS`,
+generated `30.0-30.2 FPS`, `6` skipped slots, and `347 us` average PC-CPU
+interpolation over 947 generated frames; 3x (target 90 FPS on a 60 Hz display)
+reported displayed `60.0 FPS`, generated `60.5 FPS`, and `232` skipped slots.
+Those are lab-only canvas measurements, not external-game frame generation,
+phone-GPU-offload, storage throughput, or latency evidence, and support no
+general performance claim.
 
 ## 12. Repository layout
 
@@ -701,7 +782,15 @@ run against the installed `HyperDriveXService` established `ACTIVE`
 pair/connect and FUA write + flush + readback plus UNMAP-to-zero remote
 verification (`TEST_RESULTS.md` section 10.22); it is simulator/control-API
 evidence only and does not replace real-phone/APK, desktop-UI/cross-machine
-pairing, driver/SCSI/I/O, or benchmark verification.
+pairing, driver/SCSI/I/O, or benchmark verification. Later-pass note
+(2026-12-30): the desktop app is now an eight-section UI with explicit
+PC-side Phone Resources (copy/gzip/cache/browse/delete on a selected root,
+no phone compute or protocol change) and Game Optimizer with the PC-local
+experimental Frame Generation Lab (internal procedural canvas only, lab-side
+rates, no external-game capture/injection); desktop 26 / workspace **398**
+tests pass, and local UI smoke was limited to this host
+(`TEST_RESULTS.md` section 10.23). Real-phone/APK/mounted-disk verification,
+VM rerun, external-game frame generation, and benchmarks remain open.
 
 ## 14. Principal risks
 

@@ -1,6 +1,6 @@
 # دليل الاستخدام الكامل — HyperDrive X (How to Use)
 
-**آخر تحديث:** 2026-12-20
+**آخر تحديث:** 2026-12-30
 **الجمهور:** مستخدم يريد بناء تطبيق الأندرويد في GitHub Codespaces، ربط هاتفه، تجربة كل المسارات على Windows، ثم إرسال النتائج.
 
 > **اقرأ هذا أولاً — حالة التحقق بصدق:**
@@ -18,6 +18,7 @@
 >   - بناء APK: أفاد المستخدم بنجاحه في Codespaces وتشغيله على الهاتف؛ لم تصل سجلات Gradle/APK الخام بعد، وآخر تعديلات Kotlin لا تزال غير مترجمة على جهاز التطوير هنا.
 >   - مسار الدرايفر `HyperDriveVmd` (غير مُتحقَّق، ولا يحتاجه iSCSI).
 > - **⚠️ لا تشغّل مسار الدرايفر (`HyperDriveVmd`) على جهازك الأساسي.** مسار iSCSI في هذا الدليل **لا يحتاج** درايفر ولا test-signing ولا تعطيل Secure Boot.
+> - **دفعة لاحقة (2026-12-30، Desktop محلياً فقط):** أصبح Desktop يعرض **8 أقسام** بإضافة `Phone Resources` و`Game Optimizer` (وأصبح `Gaming Mode` إعداداً فرعياً داخل `Game Optimizer`). `Phone Resources` تنفّذ مهاماً صريحة على هذا الكمبيوتر فوق مجلد/قرص هاتف مُركَّب يختاره المستخدم: نسخ ملفات من/إلى الهاتف، ضغط/فك ضغط gzip على CPU هذا الكمبيوتر عبر `flate2`، تصفّح/إنشاء مجلد/حذف ملف (مع نافذة تأكيد؛ لا حذف للمجلدات أو الروابط)، وذاكرة `HyperDriveX-Cache` بحصة محدودة (1..=1,048,576 MiB) وإخلاء الأقدم أولاً؛ مسارات نسبية فقط مع رفض traversal/الروابط الرمزية/ملفات `.hdx-part` العالقة، وعامل خلفي واحد متسلسل وسقف 500 عنصر للعرض. **ليست** cache شفافة لويندوز ولا تشغيلاً على CPU الهاتف. `Game Optimizer` يحتفظ بإعداد Gaming Mode الصادق ويضيف `Frame Generation Lab` تجريبياً محلياً على PC فقط (لوحة 320x180 إجرائية، توليد إطارات وسطية بمزج خطي على CPU، 2x/3x/4x، قياس FPS المعروض/المولّد محلياً والـ slots المتخطاة وزمن الحساب)؛ لا يلتقط/يحقن/يتصل بألعاب خارجية ولا يتجاوز anti-cheat ولا يستخدم motion vectors/AI/GPU/الهاتف، وليس ضمان FPS لأي لعبة. أُصلح أيضاً `apply_theme` ليكتب اللوحة المخصصة في فتحتي ثيم egui ويثبّت الثيم المختار. محلياً: `cargo fmt --all -- --check` و`cargo clippy --workspace --all-targets -- -D warnings` و`cargo test --workspace` ناجحة (**398 ناجحاً، 0 فاشل، 0 متجاهل**؛ Desktop 26)؛ بُني `hyperdrive-desktop.exe` (14,751,232 بايت، SHA-256 `9EAAE3EB883450BB5A132580D8EC65066049944E46748AF3C10BD791CAB2D689`) ولم تُعَد بناء ثنائيات الخدمة. دخان واجهة محلي على هذا الجهاز تحقق من الثيم الفاتح/الداكن، مخبر الإطارات 2x (معروض `60.0 FPS`، مولّد `30.0-30.2 FPS`، 6 متخطى، `347 us` متوسط فوق 947 إطاراً) و3x على شاشة 60Hz (معروض `60.0 FPS`، مولّد `60.5 FPS`، 232 متخطى؛ ليس 90 FPS معروضاً)، ومهام Phone Resources على مجلدات مؤقتة. **غير مُتحقَّق:** هاتف حقيقي/APK/Keystore، ضغط أو cache على الهاتف، قرص هاتف مُركَّب فعلياً عبر USB/Wi-Fi، إعادة تشغيل VM، توليد إطارات لألعاب خارجية، وتوقيع إنتاجي/مراجعة أمنية مستقلة؛ التفاصيل في `docs/TEST_RESULTS.md` القسم 10.23.
 
 ---
 
@@ -27,7 +28,7 @@
 | --- | --- | --- |
 | **HyperDrive Mobile** (APK) | هاتف أندرويد | صاحب التخزين: يفتح مخزن بلوكات sparse/journaled ويستضيفه عبر TLS 1.3 + HDP AUTH |
 | **hyperdrive-service.exe** (`HyperDriveXService`) | كمبيوتر Windows | خدمة الخلفية: تتصل بالهاتف، تدير control API، الخزنة المشفرة، وهدف iSCSI |
-| **hyperdrive-desktop.exe** (HyperDrive X Desktop) | كمبيوتر Windows | واجهة التحكم (7 أقسام) تتصل بالخدمة عبر `127.0.0.1:47610` |
+| **hyperdrive-desktop.exe** (HyperDrive X Desktop) | كمبيوتر Windows | واجهة التحكم (8 أقسام) تتصل بالخدمة عبر `127.0.0.1:47610` |
 | **هدف iSCSI** (`windows/iscsi`) | داخل الخدمة، على loopback فقط | يصدّر قرص الهاتف كقرص SCSI قياسي لـ iSCSI Initiator المدمج في Windows |
 | **GitHub Codespaces** | سحابة (Linux) | **فقط** لبناء APK الأندرويد وتشغيل اختبارات Gradle |
 
@@ -39,7 +40,7 @@
 [3] الشبكة: Wi-Fi مشترك  أو  USB Tethering  أو  ADB forward
 [4] الهاتف: تشغيل الـ host ثم Create pairing code
 [5] Desktop: Pair & Connect ← لصق كود HDX1:... ← Pair phone ← Connect ← التأكد ACTIVE
-[6] Desktop: اختبار Remote Disk و Encrypted Vault و Gaming Mode
+[6] Desktop: اختبار Remote Disk و Encrypted Vault و Phone Resources و Game Optimizer (بما فيها Gaming Mode)
 [7] Desktop: iSCSI Target ← Turn iSCSI target on ← LISTENING
 [8] Windows (Elevated): iscsicli QAddTargetPortal/QAddTarget/QLoginTarget
 [9] Disk Management: Online ← Initialize GPT ← NTFS ← حرف قرص ← اختبار نسخ وتحقق
@@ -56,7 +57,7 @@
 | `docs/INSTALLATION_GUIDE.md` | بناء وتثبيت الخدمة والدرايفر |
 | `docs/SECURITY_MODEL.md` | نموذج التهديد والحدود الأمنية |
 | `docs/KNOWN_LIMITATIONS.md` | القيود المعروفة |
-| `docs/TEST_RESULTS.md` | نتائج الاختبارات الحالية (367 اختباراً) |
+| `docs/TEST_RESULTS.md` | نتائج الاختبارات الحالية (398 اختباراً؛ أحدث قسم 10.23) |
 | `.github/workflows/ci.yml` | CI عبر GitHub Actions (مضاف ومُتحقق منه محلياً فقط؛ لم يُشغَّل على GitHub بعد) |
 | `android/README.md` | تفاصيل تطبيق الأندرويد وبناءه |
 | `install.ps1` + `installer/*.ps1` | مثبّتات Windows (تحتاج PowerShell بصلاحيات Admin) |
@@ -481,7 +482,7 @@ cd D:\HyperDriveX
 
 ### 6.1 `Dashboard`
 - يعرض ملخص الخدمة والهاتف والـ driver bridge (سيكون `Not configured` / غير نشط لأننا لم نثبّت درايفر) والخزنة وبطاقة `iSCSI target`.
-- أزرار: `Refresh status`، `Copy diagnostics` (ينسخ تقريراً نصياً كاملاً — ستحتاج هذه القيمة في القسم 10)، `Open Gaming Mode`، وروابط `Manage` و`Open iSCSI Target`.
+- أزرار: `Refresh status`، `Copy diagnostics` (ينسخ تقريراً نصياً كاملاً — ستحتاج هذه القيمة في القسم 10)، `Open Game Optimizer`، وروابط `Manage` و`Open iSCSI Target`.
 - **المتوقع:** `Phone connection`/`Remote connection` = `Connected`.
 
 ### 6.2 `Remote Disk` — اختبار القراءة/الكتابة عبر HDP
@@ -510,12 +511,55 @@ cd D:\HyperDriveX
 - **قيود مهمة:** وضع DPAPI مربوط بحساب Windows الذي أنشأ الخزنة (الخدمة المثبتة تعمل كـ `LocalSystem`، ووضع console يعمل بحسابك)؛ لا يمكن فتح خزنة أنشأتها في وضع console من خدمة SCM بالـ DPAPI. استخدم `Password (Argon2id)` إن كنت ستنتقل بين الوضعين.
 - الخزنة المحلية format-v2 مشفرة فعلياً (AES-256-GCM)؛ وعلى الهاتف تُنشئ النسخة الحالية من التطبيق مخازن جديدة مشفّرة format-v2 أيضاً بمفتاح حجم ملفوف بـAndroid Keystore، بينما تبقى المخازن القديمة (format v1) نصية بلا ترحيل تلقائي (تعديلات Kotlin غير مترجمة/غير مختبرة على جهاز هنا).
 
-### 6.4 `Gaming Mode` — بصدق
+### 6.4 `Game Optimizer` — إعداد Gaming Mode ومخبر توليد الإطارات (تجريبي محلي)
+
+يضم هذا القسم بطاقتين رئيسيتين:
+
+**أ) `Frame Generation Lab (experimental, PC-local)` — يعمل دون اتصال بالخدمة:**
+1. `Source cadence`: اختر 10–60 FPS (مثلاً 30).
+2. `Intermediate factor`: اختر `2x` أو `3x` أو `4x` (مثلاً 2x مع 30 = هدف 60 FPS). لا يمكن تغيير الإعدادين أثناء التشغيل؛ أوقف ثم شغّل من جديد.
+3. اضغط `Start frame lab` → تظهر شارة `RUNNING` ولوحة اختبار إجرائية 320x180 مع إطارات وسطية مدمجة خطياً على CPU هذا الكمبيوتر.
+4. اقرأ القياسات:
+   - `Displayed FPS (lab canvas frames shown)`: الإطارات التي عُرضت فعلاً على لوحة المخبر.
+   - `Generated FPS (in-between frames inserted)`: الإطارات الوسطية التي حُسبت فعلاً.
+   - `Cumulative frames: presented / generated / source`، و`Skipped output slots (UI could not present in time)`، و`Interpolation compute (PC CPU, software blend)` (متوسط زمن الحساب).
+5. `Stop frame lab` يوقف المخبر، و`Reset frame lab` يمسح النتيجة (متاح بعد الإيقاف).
+
+- **قياس محلي فعلي (2026-12-30 على شاشة 60Hz):** عند 2x (30 مصدر → هدف 60) ظهر `Displayed FPS` = `60.0` و`Generated FPS` = `30.0–30.2` مع 6 slots متخطاة ومتوسط `347 us` فوق 947 إطاراً مولّداً. عند 3x (هدف 90) ظهر `Displayed FPS` = `60.0` و`Generated FPS` = `60.5` مع **232 slot متخطى** (الجدولة التصقت بمراحل وسطية على شاشة 60Hz)؛ هذا ليس 90 FPS معروضاً.
+- **بصدق:** المخبر للوحة اختبار داخلية فقط؛ لا يلتقط ولا يحقن ولا يعمل overlay داخل ألعاب خارجية (مثل Rocket League)، ولا يتجاوز anti-cheat/DRM، ولا يستخدم motion vectors أو AI أو GPU أو الهاتف، ولا يضمن FPS لأي لعبة. المزج الخطي يسبب ghosting، وتحديث الشاشة/vsync قد يحدّ الإطارات المعروضة، والـ slots المتخطاة لا تُحسب كإطارات مولّدة. الأرقام أعلاه قياسات مخبر محلي وليست FPS لعبة.
+
+**ب) `Gaming Mode latency preset` — يظهر بعد الاتصال بالخدمة:**
 - الزر `Turn Gaming Mode on` / `Turn Gaming Mode off` يحفظ الخيار في `config.json` ويظهر في التشخيصات.
 - **حقيقته:** يغيّر فقط سلوك حلقة الـ driver bridge (يستخدم `yield` بدل النوم 5ms عند الخمول عندما يكون الهاتف متصلاً والـ bridge نشطاً). **لا يسرّع iSCSI ولا Remote Disk** ولا يوجد درايفر مثبت هنا، لذا الـ bridge سيكون `Not configured`/غير نشط. يمكنك تجربة الزر للتحقق من الحفظ في `config.json` فقط.
-- تجنّب ادعاءات FPS/anti-cheat؛ لا يوجد bypass ولا وعود أداء.
+- تجنّب ادعاءات FPS/anti-cheat؛ لا يوجد bypass ولا وعود أداء. بطاقتا `Driver bridge status` و`Install and play games — honest checklist` إرشاديتان فقط.
 
-### 6.5 `Logs`
+### 6.5 `Phone Resources` — ملفات وذاكرة على قرص الهاتف (مهام PC-side صريحة)
+
+> يتطلب قرص هاتف مُركّباً ومُهيأً (مثلاً بعد W3) أو أي مجلد تختاره؛ هذه الصفحة لا تنشئ أقساماً/أحرف أقراص. اختبار 2026-12-30 جرى على مجلدات مؤقتة على هذا الكمبيوتر فقط، ولم يُختبر على هاتف حقيقي عبر USB/Wi-Fi.
+
+**ما هي:** نسخ ملفات من/إلى مسار الهاتف، وضغط/فك ضغط gzip، وتصفح/إنشاء مجلد/حذف ملف، وذاكرة `HyperDriveX-Cache` بحصة محدودة. كل العمليات **صريحة وعلى هذا الكمبيوتر (CPU الخاص به)**؛ ليست cache شفافة لويندوز ولا تشغيلاً لحساب/ضغط على الهاتف.
+
+**الخطوات:**
+1. في `Phone mount & cache folder`:
+   - `Phone mount / folder`: أدخل جذر القرص/المجلد (مثل `H:\` أو `D:\PhoneMount`) ثم `Browse phone`.
+   - `Cache quota`: الحصة بالـ MiB (1..=1,048,576).
+   - `Cache subfolder (relative)`: افتراضياً `HyperDriveX-Cache`؛ `Refresh cache` يعرض الاستخدام، و`Open cache folder` يتصفح مجلد الذاكرة.
+2. من `Transfer, compress, and cache`:
+   - **Local file → phone:** اكتب `Local file` و`Destination on phone (relative; blank = current browser folder + file name)` ثم:
+     - `Copy to phone`: نسخ مباشر.
+     - `Compress to phone (.gz)`: ضغط gzip على هذا الكمبيوتر (يضيف `.gz` إن لم يكن موجوداً).
+     - `Put in cache`: نسخ الملف إلى مجلد الذاكرة؛ يُنشئ المجلد تلقائياً عند أول استخدام، ويُخلي أقدم الملفات فقط عند الحاجة للبقاء ضمن الحصة.
+   - **Phone file → local PC:** `Phone file (relative)` (أو اختر ملفاً من المتصفح بزر `Select`) و`Local folder` ثم `Copy from phone` أو `Decompress from phone (.gz)` (يقبل `.gz` فقط ويكتب الاسم الأصلي؛ gunzip على هذا الكمبيوتر). تُنشأ المجلدات المحلية المطلوبة تلقائياً.
+3. في `Phone browser`: `Up`/`Refresh folder`، و`New folder` + `Create folder` لإنشاء مجلد نسبي، و`Open` لدخول مجلد، و`Select` لملء حقل `Phone file (relative)`، و`Delete...` لملف (يفتح تأكيد `Delete phone file?`؛ لا تُحذف المجلدات أو الروابط).
+4. في `Phone tasks`: قائمة انتظار المهام تعمل بمهمة واحدة متسلسلة على خيط خلفي مع شريط تقدم/حالة (`QUEUED`/`RUNNING`/`DONE`/`FAILED`) و`Clear finished`.
+
+**قيود مهمة:**
+- المسارات على الهاتف **نسبية فقط** إلى الجذر المختار؛ تُرفض المسارات المطلقة و`..`/`.` وروابط symlink/reparse points والملفات الخاصة وأي مسار يخرج عن الجذر. القائمة تُظهر أول 500 عنصر فقط (افتح مجلداً فرعياً لتضييق العرض).
+- الكتابة تمر عبر ملف مؤقت `.hdx-part` (إنشاء حصري، flush ثم `sync_all`، ثم إعادة تسمية)؛ أي `.hdx-part` عالقة تُرفض ولا تُستأنف، والملفات الموجودة خارج الذاكرة لا تُستبدل صامتاً. داخل الذاكرة يُستبدل ملف منتظم بالاسم نفسه إن وُجد، وتُحذف أقدم الملفات (حسب وقت التعديل) فقط عند الحاجة للحصة.
+- الذاكرة إدارة مجلد عادية على المسار المختار؛ ليست cache نظام ملفات ولا تحمي من فكّ القرص/انقطاع الطاقة.
+- لا يتصل هذا القسم بخدمة `hyperdrive-service` ولا ببروتوكول الهاتف؛ إذا كان الهاتف عبر iSCSI/الدرايفر فأنشئ الحجم/الحرف في Disk Management أولاً. الأداء على هاتف حقيقي عبر USB/Wi-Fi غير مُقاس.
+
+### 6.6 `Logs`
 - `Entries` (1..=1000) ثم `Refresh logs`، و`Copy visible logs` ينسخ الجدول (`Seq`, `Timestamp (UTC)`, `Level`, `Message`). نفس السجلات تُكتب في `service.log` داخل مجلد البيانات.
 
 ---
@@ -800,7 +844,9 @@ Get-Volume | Format-Table -Auto DriveLetter, FileSystemLabel, FileSystem, Health
 - [ ] الهاتف: `Paired computers: 1 · Active sessions: 1`.
 - [ ] Remote Disk: Write / Read (النمط في hex) / Flush / Unmap ينجحون والعدّادات تتحرك.
 - [ ] Encrypted Vault (اختياري): Create / Unlock / Write / Read / Flush / Lock.
-- [ ] Gaming Mode: الزر يحفظ القيمة في `config.json` (لا يسرّع iSCSI).
+- [ ] Gaming Mode (داخل Game Optimizer): الزر يحفظ القيمة في `config.json` (لا يسرّع iSCSI).
+- [ ] Game Optimizer — Frame Lab (اختياري، دون اتصال): `Start`/`Stop`/`Reset` تعمل؛ القيم معروضة/مولّدة هي قياسات مخبر محلي فقط وليست FPS لعبة.
+- [ ] Phone Resources (اختياري، على مسار مُركّب): نسخ/ضغط/فك ضغط/ذاكرة مع تحقق SHA-256 وتأكيد الحذف؛ لا تُختبر على هاتف حقيقي في هذا الجهاز.
 - [ ] iSCSI: الزر → `LISTENING`، `127.0.0.1:3260`، `iqn.2026-01.local.hyperdrive:disk0`.
 - [ ] Elevated: `QAddTargetPortal` ثم `QAddTarget` ثم `QLoginTarget` بلا أخطاء قاتلة؛ `SessionList` يُظهر جلسة.
 - [ ] Disk Management: قرص `HYPERDRV`/`X Mobile Disk` بالحجم الصحيح → Online → Initialize GPT → NTFS → حرف قرص.
@@ -819,7 +865,9 @@ Get-Volume | Format-Table -Auto DriveLetter, FileSystemLabel, FileSystem, Health
 - **تشفير تخزين الهاتف:** المخازن الجديدة تُنشأ بصيغة format-v2 مشفّرة (AES-256-GCM) عبر JNI مع مفتاح حجم ملفوف بـAndroid Keystore؛ أما المخازن القديمة (format v1) فتبقى نصية وتُفتح دون ترحيل تلقائي، ومرتكزات التراجع/rekey غير موصولة بالتطبيق. تعديلات Kotlin/Java الأخيرة غير مترجمة وغير مختبرة على جهاز هنا (ولا اختبار Keystore/انقطاع طاقة حقيقي)، وقد يكون Keystore مدعوماً برمجياً فقط على بعض الأجهزة.
 - **قيود Android المعروفة:** فتح الـ host قد يتم على الخيط الرئيسي؛ زر البدء يعتمد على صحة حقل السعة حتى لو كان المخزن موجوداً؛ `Erase local store` يمسح المفتاح الملفوف ويدوّر disk UUID في المصدر غير المترجم هنا؛ حذف بيانات التطبيق/إعادة تثبيته يغيّر هوية TLS ويبطل الاقترانات القديمة؛ لا توجد واجهة إلغاء صلاحية لكمبيوتر واحد (فقط `Forget all`) ولا قائمة جلسات نشطة مفصلة؛ لا يوجد release/R8/توقيع إنتاجي.
 - **الدرايفر `HyperDriveVmd`:** مصدر مكتوب فقط، غير مبني بـ WDK حقيقي وغير مُتحقَّق منه؛ لا تستخدمه خارج VM اختباري.
-- **لا أرقام أداء:** لا throughput/IOPS/زمن استجابة مُقاس؛ التوقع أن الأداء متواضع عبر Wi-Fi/Tethering؛ أي قياس تجريه هو قياس استكشافي أولي.
+- **لا أرقام أداء تخزين:** لا throughput/IOPS/زمن استجابة مُقاس؛ التوقع أن الأداء متواضع عبر Wi-Fi/Tethering؛ أي قياس تجريه هو قياس استكشافي أولي. أرقام `Frame Generation Lab` (مثلاً 2x: معروض `60.0 FPS`/مولّد `30.0–30.2 FPS`؛ و3x على 60Hz: معروض `60.0 FPS`/مولّد `60.5 FPS` مع 232 slot متخطى) هي قياسات لوحة المخبر الداخلية على CPU هذا الكمبيوتر فقط، وليست FPS لعبة ولا أداء تخزين ولا تشغيل GPU/هاتف.
+- **Phone Resources ليست cache شفافة ولا حساباً على الهاتف:** العمليات الصريحة (نسخ، gzip عبر `flate2`، تصفح، حذف بعد تأكيد، ذاكرة `HyperDriveX-Cache` بحصة وإخلاء الأقدم) تجري على CPU/نظام ملفات هذا الكمبيوتر فوق مسار مُركّب مختار، بمسارات نسبية فقط ورفض traversal/symlinks؛ لم تُختبر على هاتف حقيقي/قرص هاتف عبر USB/Wi-Fi.
+- **Frame Generation Lab ليس توليد إطارات لألعاب خارجية:** لا capture/hook/injection ولا anti-cheat/DRM bypass ولا motion vectors/AI/GPU/هاتف؛ مزج خطي يسبب ghosting، تحديث الشاشة قد يحدّ العرض، والـ slots المتخطاة لا تُحسب مولّدة.
 - **مراجع:** [docs/ISCSI_TARGET.md](docs/ISCSI_TARGET.md) (الأقسام 7–9 للأمان والقيود وVerified vs Unverified)، [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md)، [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md)، [docs/INSTALLATION_GUIDE.md](docs/INSTALLATION_GUIDE.md)، [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)، [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---

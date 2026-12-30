@@ -109,6 +109,29 @@ driver-bridge/SCSI/Disk Management/NTFS/IOCTL/I/O/Driver Verifier, VM restart
 recovery, or benchmarks; the installed service binary was not confirmed rebuilt
 from `82caf31` in this run, and the remaining pending items stay pending.
 
+Seventh later-pass note (2026-12-30): the desktop app now has **eight sections**
+with the new **Phone Resources** section (explicit PC-side copy, gzip compress/
+decompress via `flate2`, browse/create-folder, confirmed file-only delete, and
+an app-managed `HyperDriveX-Cache` quota with oldest-first eviction over a
+user-selected mounted phone root; one serialized worker; relative-path/
+symlink/traversal checks; `.hdx-part` staging + rename) and **Game Optimizer**
+(honest Gaming Mode latency preset plus the service-independent PC-local
+experimental Frame Generation Lab with linear alpha-blended intermediates,
+2x-4x scheduling, displayed/generated/skipped lab metrics, and compute time).
+The theme setup now writes the custom palette into both egui theme slots and
+pins the explicit theme. Local `cargo fmt --all -- --check`, workspace clippy
+with `-D warnings`, and `cargo test --workspace` pass (**398 passed, 0 failed,
+0 ignored**; desktop 26); `cargo build --release -p hyperdrive-desktop` produced
+`target/release/hyperdrive-desktop.exe` = 14,751,232 bytes, SHA-256
+`9EAAE3EB883450BB5A132580D8EC65066049944E46748AF3C10BD791CAB2D689` (service
+binaries were not rebuilt). Local UI smoke verified the dark/light palette,
+lab canvas metrics, and Phone Resources tasks on temporary folders on this
+host. This is local desktop evidence only: no real phone disk/pairing/APK/
+Keystore, phone-side compression/cache protocol, live service/VM rerun,
+external-game frame generation/injection, production signing, or independent
+review was added (`TEST_RESULTS.md` section 10.23); prior pending items remain
+pending.
+
 - **User-reported field run (2026-12-19, not reproduced here):** console-mode
   service (`%LOCALAPPDATA%\HyperDriveX-Dev`), 1 GiB phone store
   (`262144 × 4096`-byte blocks) paired over ADB forwarding
@@ -354,6 +377,24 @@ loopback control-API/simulator evidence only: no desktop UI/cross-machine
 pairing, real phone/APK/Keystore/JNI, driver/SCSI/disk/NTFS/I/O/Driver Verifier,
 VM restart recovery, or benchmarks, and the service binary was not confirmed
 rebuilt from `82caf31` in this run.
+
+Later-pass note (2026-12-30): adding `flate2` for PC-side gzip and the desktop
+`phone_resources`/`frame_lab` modules brings the local workspace total to
+**398 passed, 0 failed, 0 ignored**. `hyperdrive-desktop` has **26** unit tests:
+`frame_lab` 5 (slot/interpolation planning, rate accumulation, skip accounting,
+procedural source/format), `phone_resources` 8 (quota parsing, relative-path/
+escape rejection, staging/collision handling, directory listing/create/delete
+bounds, cache quota/eviction, copy/compress/decompress roundtrip, worker event
+ordering/failures), and main 13 (including
+`apply_theme_pins_custom_visuals_to_both_theme_slots`). `cargo fmt --all --
+--check`, `cargo clippy --workspace --all-targets -- -D warnings`, and
+`cargo test --workspace` pass. `cargo build --release -p hyperdrive-desktop`
+produced `target/release/hyperdrive-desktop.exe` = 14,751,232 bytes, SHA-256
+`9EAAE3EB883450BB5A132580D8EC65066049944E46748AF3C10BD791CAB2D689`;
+service binaries were not rebuilt. Local UI smoke verified the dark/light
+theme toggle, Game Optimizer frame lab at 2x/3x, and Phone Resources on
+temporary PC folders; no real phone disk, live service, VM, Android build, or
+external-game test was performed (`TEST_RESULTS.md` section 10.23).
 
 Additional 2026-12-20 CI/JVM validation:
 
@@ -630,6 +671,21 @@ Verified on this host:
   `protocol/jvm-conformance` harness passes all 28 vectors locally with
   OpenJDK 17.0.19 and Gradle wrapper 9.8.2. No GitHub-hosted run or uploaded
   artifact exists yet.
+- 2026-12-30 later pass: `cargo fmt --all -- --check`, workspace clippy with
+  `-D warnings`, and `cargo test --workspace` pass (**398 passed, 0 failed, 0
+  ignored**; desktop 26), and `cargo build --release -p hyperdrive-desktop`
+  produced `target/release/hyperdrive-desktop.exe` = 14,751,232 bytes
+  (SHA-256
+  `9EAAE3EB883450BB5A132580D8EC65066049944E46748AF3C10BD791CAB2D689`);
+  service binaries were not rebuilt. Local automated UI smoke confirmed the
+  dark/light palette and toggle, Game Optimizer/Frame Lab rendering and lab
+  metrics (2x: displayed `60.0 FPS`, generated `30.0-30.2 FPS`, `6` skipped,
+  `347 us` average; 3x on 60 Hz: displayed `60.0 FPS`, generated `60.5 FPS`,
+  `232` skipped), and Phone Resources browse/compress/decompress/cache/select/
+  delete-confirm on temporary PC folders. This does not verify a real phone
+  disk, phone-side compression/cache protocol, USB/Wi-Fi phone path, live
+  service integration, external-game frame generation, VM behavior, or
+  production signing (`TEST_RESULTS.md` section 10.23).
 
 User-reported field run (2026-12-19; not reproduced here, evidence =
 supplied `service.log` + diagnostics):
@@ -951,7 +1007,17 @@ FUA write + flush + readback plus UNMAP-to-zero remote verification
 (`TEST_RESULTS.md` section 10.22); it is control-API/simulator evidence only
 and does not close any real-phone/APK/Keystore/JNI, desktop-UI/cross-machine,
 driver-bridge/SCSI/NTFS/I/O/Driver Verifier, benchmark, production signing,
-HLK/update, or independent-review item above.
+HLK/update, or independent-review item above. Later-pass note (2026-12-30):
+Phone Resources and the Game Optimizer frame lab are local desktop features
+only; still pending are validation of Phone Resources on a real mounted phone
+disk over USB/Wi-Fi (Windows sharing/locking, I/O errors, power loss, and
+performance), any phone-side compression/cache protocol or Android APK work
+(not implemented), frame-lab measurements on other hardware/VM, real-service/
+real-phone desktop tests, and all previously listed phone/APK/Keystore,
+VM/driver/SCSI/IOCTL, real Microsoft iSCSI Initiator/benchmark, production
+signing/HLK/update, and independent security-review items. External-game
+frame generation, capture/injection, and anti-cheat bypass remain out of scope
+and must not be claimed (`TEST_RESULTS.md` section 10.23).
 
 See `TEST_RESULTS.md` for command evidence, `KNOWN_LIMITATIONS.md` for limits,
 `AUDIT_AND_ROADMAP.md` for the full Arabic audit, and `DRIVER_DESIGN.md` +

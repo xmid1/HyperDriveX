@@ -6,11 +6,21 @@
 //! Mode, the loopback iSCSI target, driver-bridge diagnostics, and service
 //! logs. Network and vault operations run on a background worker thread so the
 //! UI never blocks on I/O or Argon2id key derivation.
+//!
+//! The app also hosts explicit Phone Resources tasks (copy, gzip
+//! compression/decompression, browsing, and an app-managed cache folder on a
+//! mounted phone drive) and a PC-local experimental frame-interpolation lab.
+//! Both keep running on background/local resources without claiming
+//! transparent Windows caching, phone computation, or external-game injection.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod frame_lab;
+mod phone_resources;
+
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,6 +39,12 @@ use hyperdrive_control_api::{
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use zeroize::Zeroize;
+
+use frame_lab::FrameLab;
+use phone_resources::{
+    parse_quota_mib, validate_relative, CacheStats, DirListing, PhoneTaskEvent, PhoneTaskRequest,
+    PhoneTaskRunner, DEFAULT_CACHE_SUBDIR,
+};
 
 const VAULT_BLOCK_SIZE: usize = 4096;
 const MAX_VAULT_IO_BLOCKS: u32 = 1024;
@@ -55,17 +71,19 @@ enum Tab {
     Pair,
     Remote,
     Vault,
+    PhoneResources,
     Gaming,
     Iscsi,
     Logs,
 }
 
 impl Tab {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Dashboard,
         Self::Pair,
         Self::Remote,
         Self::Vault,
+        Self::PhoneResources,
         Self::Gaming,
         Self::Iscsi,
         Self::Logs,
@@ -77,7 +95,8 @@ impl Tab {
             Self::Pair => "Pair & Connect",
             Self::Remote => "Remote Disk",
             Self::Vault => "Encrypted Vault",
-            Self::Gaming => "Gaming Mode",
+            Self::PhoneResources => "Phone Resources",
+            Self::Gaming => "Game Optimizer",
             Self::Iscsi => "iSCSI Target",
             Self::Logs => "Logs",
         }
@@ -99,8 +118,11 @@ impl Tab {
             Self::Vault => {
                 "Create, unlock, and exercise the local encrypted format-v2 block store."
             }
+            Self::PhoneResources => {
+                "Copy, compress, browse, and cache files on a mounted phone drive with explicit tasks."
+            }
             Self::Gaming => {
-                "Latency-oriented bridge polling and an honest, verifiable game-library checklist."
+                "PC-local frame-interpolation lab, latency preset, and honest game-library checklist."
             }
             Self::Iscsi => {
                 "Expose the paired phone's block store to Windows' built-in iSCSI Initiator."
@@ -110,15 +132,7 @@ impl Tab {
     }
 
     fn nav_label(self) -> &'static str {
-        match self {
-            Self::Dashboard => "Dashboard",
-            Self::Pair => "Pair & Connect",
-            Self::Remote => "Remote Disk",
-            Self::Vault => "Encrypted Vault",
-            Self::Gaming => "Gaming Mode",
-            Self::Iscsi => "iSCSI Target",
-            Self::Logs => "Logs",
-        }
+        self.label()
     }
 }
 
@@ -175,9 +189,22 @@ impl ResponseKind {
 
 #[derive(Clone, Debug)]
 enum ConfirmAction {
-    ForgetServer { server_id: String, name: String },
-    RemoteUnmap { lba: u64, block_count: u32 },
-    VaultTrim { lba: u64, block_count: u32 },
+    ForgetServer {
+        server_id: String,
+        name: String,
+    },
+    RemoteUnmap {
+        lba: u64,
+        block_count: u32,
+    },
+    VaultTrim {
+        lba: u64,
+        block_count: u32,
+    },
+    PhoneDelete {
+        phone_root: PathBuf,
+        relative: PathBuf,
+    },
 }
 
 impl ConfirmAction {
@@ -186,6 +213,7 @@ impl ConfirmAction {
             Self::ForgetServer { .. } => "Forget paired phone?",
             Self::RemoteUnmap { .. } => "Unmap remote blocks?",
             Self::VaultTrim { .. } => "Trim vault blocks?",
+            Self::PhoneDelete { .. } => "Delete phone file?",
         }
     }
 
@@ -203,6 +231,14 @@ impl ConfirmAction {
                 "Trimming discards the encrypted data for vault blocks {lba}..{} and makes them read back as zeros. This cannot be undone.",
                 lba.saturating_add(u64::from(*block_count))
             ),
+            Self::PhoneDelete {
+                phone_root,
+                relative,
+            } => format!(
+                "This permanently deletes {} from the mounted phone storage at {}. It cannot be undone; folders and symbolic links are never deleted here.",
+                relative.display(),
+                phone_root.display()
+            ),
         }
     }
 
@@ -211,6 +247,7 @@ impl ConfirmAction {
             Self::ForgetServer { .. } => "Forget phone",
             Self::RemoteUnmap { .. } => "Unmap blocks",
             Self::VaultTrim { .. } => "Trim blocks",
+            Self::PhoneDelete { .. } => "Delete file",
         }
     }
 }
@@ -261,6 +298,21 @@ impl Notice {
             error: true,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PhoneTaskState {
+    Queued,
+    Running { done: u64, total: Option<u64> },
+    Finished(String),
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+struct PhoneTaskView {
+    id: u64,
+    label: String,
+    state: PhoneTaskState,
 }
 
 struct Preview {
@@ -355,7 +407,7 @@ fn palette(dark: bool) -> Palette {
     }
 }
 
-fn apply_theme(ctx: &egui::Context, dark: bool) {
+fn app_visuals(dark: bool) -> egui::Visuals {
     let p = palette(dark);
     let mut visuals = if dark {
         egui::Visuals::dark()
@@ -398,7 +450,22 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
     visuals.widgets.active.weak_bg_fill = p.accent_soft;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
-    ctx.set_visuals(visuals);
+    visuals
+}
+
+/// Installs the app palette for both egui theme slots and pins the active
+/// theme to the app's explicit choice. egui keeps separate dark/light styles,
+/// and a `set_visuals` call only changes whichever theme happens to be active
+/// (the OS light theme on Windows by default), so standard widgets would fall
+/// back to default light visuals whenever the system theme changed.
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    ctx.set_visuals_of(egui::Theme::Dark, app_visuals(true));
+    ctx.set_visuals_of(egui::Theme::Light, app_visuals(false));
+    ctx.set_theme(if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
 }
 
 fn soft_color(color: Color32) -> Color32 {
@@ -451,6 +518,30 @@ struct HyperDriveApp {
     vault_durability_index: usize,
     vault_fua: bool,
     vault_preview: Option<Preview>,
+    // Phone Resources tab.
+    phone_runner: Option<PhoneTaskRunner>,
+    phone_tasks: Vec<PhoneTaskView>,
+    next_phone_task_id: u64,
+    phone_root: String,
+    phone_remote_dir: String,
+    phone_new_folder: String,
+    phone_listing: Option<DirListing>,
+    phone_listing_root: String,
+    phone_listing_error: Option<String>,
+    phone_browse_request_id: u64,
+    phone_browse_pending: bool,
+    phone_cache_subdir: String,
+    phone_cache_quota_mib: String,
+    phone_cache_stats: Option<CacheStats>,
+    phone_cache_error: Option<String>,
+    phone_cache_request_id: u64,
+    phone_cache_pending: bool,
+    phone_upload_path: String,
+    phone_dest_relative: String,
+    phone_download_relative: String,
+    phone_local_dir: String,
+    // Game Optimizer frame lab.
+    frame_lab: FrameLab,
     // Logs tab.
     log_limit: String,
 }
@@ -459,7 +550,7 @@ impl HyperDriveApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         apply_theme(&cc.egui_ctx, true);
         let (events_tx, events_rx) = mpsc::channel();
-        Self {
+        let mut app = Self {
             addr: DEFAULT_CONTROL_ADDR.to_owned(),
             token_path: control_token_path(&default_data_dir())
                 .display()
@@ -502,8 +593,35 @@ impl HyperDriveApp {
             vault_durability_index: 0,
             vault_fua: false,
             vault_preview: None,
+            phone_runner: None,
+            phone_tasks: Vec::new(),
+            next_phone_task_id: 0,
+            phone_root: String::new(),
+            phone_remote_dir: String::new(),
+            phone_new_folder: String::new(),
+            phone_listing: None,
+            phone_listing_root: String::new(),
+            phone_listing_error: None,
+            phone_browse_request_id: 0,
+            phone_browse_pending: false,
+            phone_cache_subdir: DEFAULT_CACHE_SUBDIR.to_owned(),
+            phone_cache_quota_mib: "1024".to_owned(),
+            phone_cache_stats: None,
+            phone_cache_error: None,
+            phone_cache_request_id: 0,
+            phone_cache_pending: false,
+            phone_upload_path: String::new(),
+            phone_dest_relative: String::new(),
+            phone_download_relative: String::new(),
+            phone_local_dir: String::new(),
+            frame_lab: FrameLab::new(),
             log_limit: "200".to_owned(),
+        };
+        match PhoneTaskRunner::spawn(cc.egui_ctx.clone()) {
+            Ok(runner) => app.phone_runner = Some(runner),
+            Err(message) => app.set_error(message),
         }
+        app
     }
 
     fn palette(&self) -> Palette {
@@ -651,6 +769,366 @@ impl HyperDriveApp {
     fn poll_events(&mut self) {
         while let Ok(event) = self.events_rx.try_recv() {
             self.handle_event(event);
+        }
+    }
+
+    fn poll_phone_events(&mut self) {
+        let mut events = Vec::new();
+        if let Some(runner) = self.phone_runner.as_ref() {
+            while let Some(event) = runner.try_recv() {
+                events.push(event);
+            }
+        }
+        for event in events {
+            self.handle_phone_event(event);
+        }
+    }
+
+    fn handle_phone_event(&mut self, event: PhoneTaskEvent) {
+        match event {
+            PhoneTaskEvent::Started { id, label } => {
+                if let Some(task) = self.phone_tasks.iter_mut().find(|task| task.id == id) {
+                    task.label = label;
+                    task.state = PhoneTaskState::Running {
+                        done: 0,
+                        total: None,
+                    };
+                }
+            }
+            PhoneTaskEvent::Progress { id, done, total } => {
+                if let Some(task) = self.phone_tasks.iter_mut().find(|task| task.id == id) {
+                    if matches!(task.state, PhoneTaskState::Running { .. }) {
+                        task.state = PhoneTaskState::Running { done, total };
+                    }
+                }
+            }
+            PhoneTaskEvent::Finished { id, summary } => {
+                if let Some(task) = self.phone_tasks.iter_mut().find(|task| task.id == id) {
+                    task.state = PhoneTaskState::Finished(summary);
+                }
+                self.refresh_after_phone_task();
+            }
+            PhoneTaskEvent::Failed { id, message } => {
+                if let Some(task) = self.phone_tasks.iter_mut().find(|task| task.id == id) {
+                    task.state = PhoneTaskState::Failed(message.clone());
+                }
+                self.set_error(format!("Phone task failed: {message}"));
+                self.refresh_after_phone_task();
+            }
+            PhoneTaskEvent::Listing { request_id, result } => {
+                if request_id != self.phone_browse_request_id {
+                    return;
+                }
+                self.phone_browse_pending = false;
+                match result {
+                    Ok(listing) => {
+                        self.phone_listing = Some(listing);
+                        self.phone_listing_error = None;
+                    }
+                    Err(message) => {
+                        self.phone_listing = None;
+                        self.phone_listing_error = Some(message);
+                    }
+                }
+            }
+            PhoneTaskEvent::CacheStats { request_id, result } => {
+                if request_id != self.phone_cache_request_id {
+                    return;
+                }
+                self.phone_cache_pending = false;
+                match result {
+                    Ok(stats) => {
+                        self.phone_cache_stats = Some(stats);
+                        self.phone_cache_error = None;
+                    }
+                    Err(message) => {
+                        self.phone_cache_stats = None;
+                        self.phone_cache_error = Some(message);
+                    }
+                }
+            }
+        }
+    }
+
+    fn refresh_after_phone_task(&mut self) {
+        if self.phone_root.trim().is_empty() {
+            return;
+        }
+        self.refresh_phone_browse();
+        self.refresh_phone_cache();
+    }
+
+    fn refresh_phone_browse(&mut self) {
+        let root_text = self.phone_root.trim().to_owned();
+        if root_text.is_empty() {
+            self.phone_listing = None;
+            self.phone_listing_error =
+                Some("Enter the mounted phone drive or folder path first.".to_owned());
+            return;
+        }
+        let relative_text = self.phone_remote_dir.trim().to_owned();
+        let relative = if relative_text.is_empty() {
+            PathBuf::new()
+        } else {
+            PathBuf::from(relative_text)
+        };
+        self.phone_browse_request_id = self.phone_browse_request_id.wrapping_add(1);
+        let request_id = self.phone_browse_request_id;
+        self.phone_listing_root = root_text.clone();
+        self.phone_browse_pending = true;
+        self.phone_listing_error = None;
+        let result = match self.phone_runner.as_ref() {
+            Some(runner) => runner.submit_browse(request_id, PathBuf::from(root_text), relative),
+            None => Err("Phone resource worker is not available".to_owned()),
+        };
+        if let Err(message) = result {
+            self.phone_browse_pending = false;
+            self.phone_listing_error = Some(message);
+        }
+    }
+
+    fn refresh_phone_cache(&mut self) {
+        let root_text = self.phone_root.trim().to_owned();
+        if root_text.is_empty() {
+            self.phone_cache_stats = None;
+            self.phone_cache_error =
+                Some("Enter the mounted phone drive or folder path first.".to_owned());
+            return;
+        }
+        let subdir = PathBuf::from(self.phone_cache_subdir.trim());
+        self.phone_cache_request_id = self.phone_cache_request_id.wrapping_add(1);
+        let request_id = self.phone_cache_request_id;
+        self.phone_cache_pending = true;
+        self.phone_cache_error = None;
+        let result = match self.phone_runner.as_ref() {
+            Some(runner) => runner.submit_cache_stats(request_id, PathBuf::from(root_text), subdir),
+            None => Err("Phone resource worker is not available".to_owned()),
+        };
+        if let Err(message) = result {
+            self.phone_cache_pending = false;
+            self.phone_cache_error = Some(message);
+        }
+    }
+
+    fn phone_root_path(&mut self) -> Option<PathBuf> {
+        let trimmed = self.phone_root.trim();
+        if trimmed.is_empty() {
+            self.set_error("Enter the mounted phone drive or folder path first");
+            None
+        } else {
+            Some(PathBuf::from(trimmed))
+        }
+    }
+
+    fn submit_phone_task(&mut self, request: PhoneTaskRequest) -> bool {
+        let label = request.label();
+        self.next_phone_task_id = self.next_phone_task_id.wrapping_add(1).max(1);
+        let id = self.next_phone_task_id;
+        let result = match self.phone_runner.as_ref() {
+            Some(runner) => runner.submit(id, request),
+            None => Err("Phone resource worker is not available".to_owned()),
+        };
+        match result {
+            Ok(()) => {
+                if self.phone_tasks.len() >= 30 {
+                    if let Some(index) = self.phone_tasks.iter().rposition(|task| {
+                        matches!(
+                            task.state,
+                            PhoneTaskState::Finished(_) | PhoneTaskState::Failed(_)
+                        )
+                    }) {
+                        self.phone_tasks.remove(index);
+                    }
+                }
+                self.phone_tasks.insert(
+                    0,
+                    PhoneTaskView {
+                        id,
+                        label: label.clone(),
+                        state: PhoneTaskState::Queued,
+                    },
+                );
+                self.set_info(format!("Queued phone task: {label}"));
+                true
+            }
+            Err(message) => {
+                self.set_error(format!("Cannot start phone task: {message}"));
+                false
+            }
+        }
+    }
+
+    fn submit_upload_destination(&mut self) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let phone_root = self.phone_root_path()?;
+        let local_text = self.phone_upload_path.trim().to_owned();
+        if local_text.is_empty() {
+            self.set_error("Choose a local file path first");
+            return None;
+        }
+        let destination = match phone_destination(
+            &self.phone_remote_dir,
+            &self.phone_dest_relative,
+            &local_text,
+        ) {
+            Ok(destination) => destination,
+            Err(message) => {
+                self.set_error(message);
+                return None;
+            }
+        };
+        let relative_dest = match validate_relative(&destination) {
+            Ok(relative) => relative,
+            Err(message) => {
+                self.set_error(message);
+                return None;
+            }
+        };
+        Some((PathBuf::from(local_text), phone_root, relative_dest))
+    }
+
+    fn queue_copy_to_phone(&mut self) {
+        if let Some((local_file, phone_root, relative_dest)) = self.submit_upload_destination() {
+            self.submit_phone_task(PhoneTaskRequest::CopyToPhone {
+                local_file,
+                phone_root,
+                relative_dest,
+            });
+        }
+    }
+
+    fn queue_compress_to_phone(&mut self) {
+        if let Some((local_file, phone_root, relative_dest)) = self.submit_upload_destination() {
+            self.submit_phone_task(PhoneTaskRequest::CompressToPhone {
+                local_file,
+                phone_root,
+                relative_dest,
+            });
+        }
+    }
+
+    fn queue_cache_put(&mut self) {
+        let Some(phone_root) = self.phone_root_path() else {
+            return;
+        };
+        let local_text = self.phone_upload_path.trim().to_owned();
+        if local_text.is_empty() {
+            self.set_error("Choose a local file path first");
+            return;
+        }
+        let cache_subdir = match validate_relative(Path::new(self.phone_cache_subdir.trim())) {
+            Ok(relative) => relative,
+            Err(message) => {
+                self.set_error(format!("Cache subfolder: {message}"));
+                return;
+            }
+        };
+        let quota_bytes = match parse_quota_mib(&self.phone_cache_quota_mib) {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                self.set_error(message);
+                return;
+            }
+        };
+        self.submit_phone_task(PhoneTaskRequest::CachePut {
+            local_file: PathBuf::from(local_text),
+            phone_root,
+            cache_subdir,
+            quota_bytes,
+        });
+    }
+
+    fn queue_copy_from_phone(&mut self) {
+        let Some(phone_root) = self.phone_root_path() else {
+            return;
+        };
+        let relative_text = self.phone_download_relative.trim().to_owned();
+        if relative_text.is_empty() {
+            self.set_error(
+                "Choose a phone file to copy (pick one in the browser or type its relative path)",
+            );
+            return;
+        }
+        let relative_src = match validate_relative(Path::new(&relative_text)) {
+            Ok(relative) => relative,
+            Err(message) => {
+                self.set_error(message);
+                return;
+            }
+        };
+        let local_text = self.phone_local_dir.trim().to_owned();
+        if local_text.is_empty() {
+            self.set_error("Enter a local destination folder first");
+            return;
+        }
+        self.submit_phone_task(PhoneTaskRequest::CopyFromPhone {
+            phone_root,
+            relative_src,
+            local_dir: PathBuf::from(local_text),
+        });
+    }
+
+    fn queue_decompress_from_phone(&mut self) {
+        let Some(phone_root) = self.phone_root_path() else {
+            return;
+        };
+        let relative_text = self.phone_download_relative.trim().to_owned();
+        if relative_text.is_empty() {
+            self.set_error("Choose a .gz phone file to decompress");
+            return;
+        }
+        let relative_src = match validate_relative(Path::new(&relative_text)) {
+            Ok(relative) => relative,
+            Err(message) => {
+                self.set_error(message);
+                return;
+            }
+        };
+        let local_text = self.phone_local_dir.trim().to_owned();
+        if local_text.is_empty() {
+            self.set_error("Enter a local destination folder first");
+            return;
+        }
+        self.submit_phone_task(PhoneTaskRequest::DecompressFromPhone {
+            phone_root,
+            relative_src,
+            local_dir: PathBuf::from(local_text),
+        });
+    }
+
+    fn queue_create_folder(&mut self) {
+        let Some(phone_root) = self.phone_root_path() else {
+            return;
+        };
+        let new_text = self.phone_new_folder.trim().to_owned();
+        if new_text.is_empty() {
+            self.set_error("Enter a relative folder name to create");
+            return;
+        }
+        let new_relative = match validate_relative(Path::new(&new_text)) {
+            Ok(relative) => relative,
+            Err(message) => {
+                self.set_error(message);
+                return;
+            }
+        };
+        let current_text = self.phone_remote_dir.trim();
+        let relative_dir = if current_text.is_empty() {
+            new_relative
+        } else {
+            let current = match validate_relative(Path::new(current_text)) {
+                Ok(relative) => relative,
+                Err(message) => {
+                    self.set_error(message);
+                    return;
+                }
+            };
+            current.join(new_relative)
+        };
+        if self.submit_phone_task(PhoneTaskRequest::CreateFolder {
+            phone_root,
+            relative_dir,
+        }) {
+            self.phone_new_folder.clear();
         }
     }
 
@@ -1049,6 +1527,13 @@ impl HyperDriveApp {
                 .min_size(Vec2::new(ui.available_width(), 34.0));
             if ui.add(button).clicked() {
                 self.tab = tab;
+                if tab != Tab::Gaming {
+                    self.frame_lab.stop();
+                }
+                if tab == Tab::PhoneResources && !self.phone_root.trim().is_empty() {
+                    self.refresh_phone_browse();
+                    self.refresh_phone_cache();
+                }
                 if tab == Tab::Logs && self.connected {
                     self.refresh_logs();
                 }
@@ -1228,7 +1713,7 @@ impl HyperDriveApp {
                         self.set_info("Diagnostics copied to clipboard");
                     }
                     if ui
-                        .add(secondary_button("Open Gaming Mode", p))
+                        .add(secondary_button("Open Game Optimizer", p))
                         .clicked()
                     {
                         self.tab = Tab::Gaming;
@@ -1387,7 +1872,7 @@ impl HyperDriveApp {
                         })
                         .color(p.muted),
                     );
-                    if ui.add(secondary_button("Open Gaming Mode", p)).clicked() {
+                    if ui.add(secondary_button("Open Game Optimizer", p)).clicked() {
                         self.tab = Tab::Gaming;
                     }
                 });
@@ -2205,26 +2690,460 @@ impl HyperDriveApp {
         }
     }
 
+    fn phone_tab(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
+        egui::ScrollArea::vertical()
+            .id_salt("phone_resources_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                card(ui, p, |ui| {
+                    section_title(ui, p, "Phone mount & cache folder");
+                    ui.label(
+                        RichText::new("Phone Resources treats a mounted HyperDrive phone disk (or any folder you choose) as ordinary Windows storage. Copy, gzip compression/decompression, browsing, and cache eviction run as explicit PC-side tasks against that path. It is not a transparent Windows cache, does not run code on the phone, and gzip work runs on this PC's CPU.")
+                            .color(p.text),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("If the phone is exposed through the iSCSI target or the test driver, assign it a drive letter in Disk Management first; this page does not create partitions or volumes.")
+                            .color(p.muted),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Phone mount / folder").color(p.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.phone_root)
+                                .hint_text(r"e.g. E:\ or D:\PhoneMount")
+                                .desired_width(260.0)
+                                .text_color(p.text)
+                                .background_color(p.input),
+                        );
+                        if ui.add(primary_button("Browse phone", p)).clicked() {
+                            self.refresh_phone_browse();
+                            self.refresh_phone_cache();
+                        }
+                        ui.label(RichText::new("Cache quota").color(p.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.phone_cache_quota_mib)
+                                .desired_width(70.0)
+                                .text_color(p.text)
+                                .background_color(p.input),
+                        );
+                        ui.label(RichText::new("MiB").color(p.muted));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Cache subfolder (relative)").color(p.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.phone_cache_subdir)
+                                .desired_width(200.0)
+                                .text_color(p.text)
+                                .background_color(p.input),
+                        );
+                        if ui.add(secondary_button("Refresh cache", p)).clicked() {
+                            self.refresh_phone_cache();
+                        }
+                        if ui
+                            .add(secondary_button("Open cache folder", p))
+                            .on_hover_text("Browse the cache subfolder on the phone mount")
+                            .clicked()
+                        {
+                            self.phone_remote_dir = self.phone_cache_subdir.trim().to_owned();
+                            self.refresh_phone_browse();
+                        }
+                    });
+                    ui.add_space(4.0);
+                    if let Some(error) = &self.phone_cache_error {
+                        ui.colored_label(p.danger, error);
+                    } else if self.phone_cache_pending {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new("Checking cache folder...").color(p.muted));
+                        });
+                    } else if let Some(stats) = self.phone_cache_stats {
+                        if stats.exists {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Cache usage: {} file(s), {} (quota {} MiB). Oldest cache files are evicted only when a new cache file would exceed the quota.",
+                                    stats.files,
+                                    format_size(stats.bytes),
+                                    self.phone_cache_quota_mib.trim()
+                                ))
+                                .color(p.muted),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("Cache folder does not exist yet; it is created automatically by the first Put in cache task.")
+                                    .color(p.muted),
+                            );
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("Enter the phone mount path and click Browse phone to check the cache folder.")
+                                .color(p.muted),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Each cached file is copied to a .hdx-part staging name, flushed, then renamed. Same-named cache entries are replaced; existing files elsewhere are never overwritten.")
+                            .small()
+                            .color(p.muted),
+                    );
+                });
+                ui.add_space(12.0);
+
+                card(ui, p, |ui| {
+                    section_title(ui, p, "Transfer, compress, and cache");
+                    ui.label(RichText::new("Local file -> phone").strong().color(p.text));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Local file").color(p.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.phone_upload_path)
+                                .hint_text(r"C:\Users\me\Downloads\file.bin")
+                                .desired_width(420.0)
+                                .text_color(p.text)
+                                .background_color(p.input),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Destination on phone (relative; blank = current browser folder + file name)")
+                                .color(p.muted),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.phone_dest_relative)
+                                .hint_text("Inbox/file.bin")
+                                .desired_width(240.0)
+                                .text_color(p.text)
+                                .background_color(p.input),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(primary_button("Copy to phone", p)).clicked() {
+                            self.queue_copy_to_phone();
+                        }
+                        if ui
+                            .add(primary_button("Compress to phone (.gz)", p))
+                            .clicked()
+                        {
+                            self.queue_compress_to_phone();
+                        }
+                        if ui.add(secondary_button("Put in cache", p)).clicked() {
+                            self.queue_cache_put();
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Compression uses gzip on this PC and appends .gz when missing. Put in cache copies the local file into the cache subfolder above and evicts the oldest cached files only if needed to stay within the quota.")
+                            .small()
+                            .color(p.muted),
+                    );
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Phone file -> local PC").strong().color(p.text));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Phone file (relative)").color(p.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.phone_download_relative)
+                                .hint_text("Inbox/file.bin.gz (or Select a file in the browser)")
+                                .desired_width(380.0)
+                                .text_color(p.text)
+                                .background_color(p.input),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Local folder").color(p.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.phone_local_dir)
+                                .hint_text(r"C:\Users\me\Downloads\HyperDriveFromPhone")
+                                .desired_width(380.0)
+                                .text_color(p.text)
+                                .background_color(p.input),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(primary_button("Copy from phone", p)).clicked() {
+                            self.queue_copy_from_phone();
+                        }
+                        if ui
+                            .add(secondary_button("Decompress from phone (.gz)", p))
+                            .clicked()
+                        {
+                            self.queue_decompress_from_phone();
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Decompression only accepts a .gz phone file and writes the original name into the local folder; gunzip runs on this PC. Existing local or phone files are never overwritten.")
+                            .small()
+                            .color(p.muted),
+                    );
+                });
+                ui.add_space(12.0);
+
+                card(ui, p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        section_title(ui, p, "Phone browser");
+                        if self.phone_browse_pending {
+                            ui.spinner();
+                            ui.label(RichText::new("Loading...").color(p.muted));
+                        }
+                        let at_root = self.phone_remote_dir.trim().is_empty();
+                        if ui
+                            .add_enabled(!at_root, secondary_button("Up", p))
+                            .clicked()
+                        {
+                            let current = PathBuf::from(self.phone_remote_dir.trim());
+                            self.phone_remote_dir = current
+                                .parent()
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            self.refresh_phone_browse();
+                        }
+                        if ui.add(secondary_button("Refresh folder", p)).clicked() {
+                            self.refresh_phone_browse();
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Current folder").color(p.muted));
+                        if self.phone_remote_dir.trim().is_empty() {
+                            ui.monospace("(phone root)");
+                        } else {
+                            ui.monospace(self.phone_remote_dir.trim());
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("New folder").color(p.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.phone_new_folder)
+                                .hint_text("Inbox or Archive/2026")
+                                .desired_width(220.0)
+                                .text_color(p.text)
+                                .background_color(p.input),
+                        );
+                        if ui.add(secondary_button("Create folder", p)).clicked() {
+                            self.queue_create_folder();
+                        }
+                    });
+                    if let Some(error) = &self.phone_listing_error {
+                        ui.colored_label(p.danger, error);
+                    }
+                    let mut open_dir: Option<PathBuf> = None;
+                    let mut select_file: Option<PathBuf> = None;
+                    let mut delete_file: Option<PathBuf> = None;
+                    if let Some(listing) = &self.phone_listing {
+                        let root = if self.phone_listing_root.trim().is_empty() {
+                            "(phone root)"
+                        } else {
+                            self.phone_listing_root.trim()
+                        };
+                        let relative = if listing.relative.as_os_str().is_empty() {
+                            "(root)".to_owned()
+                        } else {
+                            listing.relative.display().to_string()
+                        };
+                        ui.label(
+                            RichText::new(format!("Location: {root} / {relative}"))
+                                .color(p.muted),
+                        );
+                        if listing.truncated {
+                            ui.colored_label(
+                                p.warning,
+                                "Showing the first 500 entries only; open a subfolder to narrow the listing.",
+                            );
+                        }
+                        if listing.entries.is_empty() {
+                            ui.label(RichText::new("This folder is empty.").color(p.muted));
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("phone_listing_scroll")
+                                .max_height(380.0)
+                                .show(ui, |ui| {
+                                    egui::Grid::new("phone_listing_grid")
+                                        .num_columns(4)
+                                        .striped(true)
+                                        .spacing([14.0, 5.0])
+                                        .show(ui, |ui| {
+                                            for label in ["Name", "Type", "Size", "Actions"] {
+                                                ui.label(RichText::new(label).strong().color(p.muted));
+                                            }
+                                            ui.end_row();
+                                            for entry in &listing.entries {
+                                                ui.label(RichText::new(&entry.name).strong());
+                                                ui.label(if entry.is_dir { "Folder" } else { "File" });
+                                                if entry.is_dir {
+                                                    ui.label("-");
+                                                } else {
+                                                    ui.label(format_size(entry.size));
+                                                }
+                                                ui.horizontal(|ui| {
+                                                    if entry.is_dir {
+                                                        if ui.small_button("Open").clicked() {
+                                                            open_dir =
+                                                                Some(entry.relative.clone());
+                                                        }
+                                                    } else {
+                                                        if ui.small_button("Select").clicked() {
+                                                            select_file =
+                                                                Some(entry.relative.clone());
+                                                        }
+                                                        if ui
+                                                            .add(
+                                                                danger_button("Delete...", p)
+                                                                    .small(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            delete_file =
+                                                                Some(entry.relative.clone());
+                                                        }
+                                                    }
+                                                });
+                                                ui.end_row();
+                                            }
+                                        });
+                                });
+                        }
+                    } else if !self.phone_browse_pending && self.phone_listing_error.is_none() {
+                        ui.label(
+                            RichText::new("No folder listing loaded yet. Enter the phone mount path above and click Browse phone.")
+                                .color(p.muted),
+                        );
+                    }
+
+                    if let Some(relative) = open_dir {
+                        self.phone_remote_dir = relative.to_string_lossy().into_owned();
+                        self.refresh_phone_browse();
+                    }
+                    if let Some(relative) = select_file {
+                        self.phone_download_relative = relative.to_string_lossy().into_owned();
+                        self.set_info(format!("Selected phone file: {}", relative.display()));
+                    }
+                    if let Some(relative) = delete_file {
+                        let root_text = self.phone_listing_root.trim().to_owned();
+                        if root_text.is_empty() {
+                            self.set_error("Browse the phone mount before deleting a file");
+                        } else {
+                            self.confirm = Some(ConfirmAction::PhoneDelete {
+                                phone_root: PathBuf::from(root_text),
+                                relative,
+                            });
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+
+                card(ui, p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        section_title(ui, p, "Phone tasks");
+                        let has_finished = self.phone_tasks.iter().any(|task| {
+                            matches!(
+                                task.state,
+                                PhoneTaskState::Finished(_) | PhoneTaskState::Failed(_)
+                            )
+                        });
+                        if ui
+                            .add_enabled(has_finished, secondary_button("Clear finished", p))
+                            .clicked()
+                        {
+                            self.phone_tasks.retain(|task| {
+                                !matches!(
+                                    task.state,
+                                    PhoneTaskState::Finished(_) | PhoneTaskState::Failed(_)
+                                )
+                            });
+                        }
+                        ui.label(
+                            RichText::new("Tasks run one at a time on a background worker.")
+                                .color(p.muted),
+                        );
+                    });
+                    if self.phone_tasks.is_empty() {
+                        ui.label(RichText::new("No phone tasks yet.").color(p.muted));
+                    } else {
+                        for task in &self.phone_tasks {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&task.label).strong().color(p.text));
+                                match &task.state {
+                                    PhoneTaskState::Queued => {
+                                        badge(ui, p, "QUEUED", p.muted);
+                                    }
+                                    PhoneTaskState::Running { done, total } => {
+                                        ui.spinner();
+                                        if let Some(total) = total.filter(|value| *value > 0) {
+                                            let fraction =
+                                                (*done as f32 / total as f32).clamp(0.0, 1.0);
+                                            ui.add(
+                                                egui::ProgressBar::new(fraction)
+                                                    .desired_width(160.0)
+                                                    .show_percentage(),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} / {}",
+                                                    format_size(*done),
+                                                    format_size(total)
+                                                ))
+                                                .color(p.muted),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} processed",
+                                                    format_size(*done)
+                                                ))
+                                                .color(p.muted),
+                                            );
+                                        }
+                                    }
+                                    PhoneTaskState::Finished(summary) => {
+                                        badge(ui, p, "DONE", p.success);
+                                        ui.label(RichText::new(summary).color(p.success));
+                                    }
+                                    PhoneTaskState::Failed(message) => {
+                                        badge(ui, p, "FAILED", p.danger);
+                                        ui.label(RichText::new(message).color(p.danger));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+    }
+
     fn gaming_tab(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
-        let Some(status) = self.status.clone() else {
-            card(ui, p, |ui| {
-                ui.label(
-                    RichText::new(
-                        "Connect to the service to inspect Gaming Mode and the driver bridge.",
-                    )
-                    .color(p.muted),
-                );
-            });
-            return;
-        };
+        let status = self.status.clone();
         egui::ScrollArea::vertical()
             .id_salt("gaming_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 card(ui, p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        section_title(ui, p, "Frame Generation Lab (experimental, PC-local)");
+                        let (state_label, state_color) = if self.frame_lab.is_running() {
+                            ("RUNNING", p.accent)
+                        } else {
+                            ("IDLE", p.muted)
+                        };
+                        badge(ui, p, state_label, state_color);
+                    });
+                    ui.add_space(4.0);
+                    self.frame_lab.ui(ui);
+                });
+                ui.add_space(12.0);
+                let Some(status) = status.as_ref() else {
+                    card(ui, p, |ui| {
+                        ui.label(
+                            RichText::new(
+                                "Connect to the service to inspect Game Optimizer latency presets, the driver bridge, and the game-library checklist. The frame lab above works without a service connection.",
+                            )
+                            .color(p.muted),
+                        );
+                    });
+                    return;
+                };
+                card(ui, p, |ui| {
                     ui.horizontal(|ui| {
-                        section_title(ui, p, "Gaming Mode");
+                        section_title(ui, p, "Gaming Mode latency preset");
                         badge(
                             ui,
                             p,
@@ -2627,6 +3546,16 @@ impl HyperDriveApp {
                             ControlCommand::VaultTrim { lba, block_count },
                         );
                     }
+                    ConfirmAction::PhoneDelete {
+                        phone_root,
+                        relative,
+                    } => {
+                        self.set_info(format!("Deleting {} from the phone...", relative.display()));
+                        let _ = self.submit_phone_task(PhoneTaskRequest::DeleteFile {
+                            phone_root,
+                            relative_file: relative,
+                        });
+                    }
                 }
             }
             Some(false) => self.confirm = None,
@@ -2647,6 +3576,10 @@ impl Drop for HyperDriveApp {
 impl eframe::App for HyperDriveApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_events();
+        self.poll_phone_events();
+        if self.tab != Tab::Gaming {
+            self.frame_lab.stop();
+        }
 
         if self.connected
             && self.auto_refresh
@@ -2696,6 +3629,7 @@ impl eframe::App for HyperDriveApp {
                     Tab::Pair => self.pair_tab(ui),
                     Tab::Remote => self.remote_tab(ui),
                     Tab::Vault => self.vault_tab(ui),
+                    Tab::PhoneResources => self.phone_tab(ui),
                     Tab::Gaming => self.gaming_tab(ui),
                     Tab::Iscsi => self.iscsi_tab(ui),
                     Tab::Logs => self.logs_tab(ui),
@@ -2913,6 +3847,36 @@ fn truncate(text: &str, max_chars: usize) -> String {
     } else {
         text.to_owned()
     }
+}
+
+/// Resolves the destination for a local-file upload. A non-empty destination
+/// field is used as the full relative path on the phone; otherwise the local
+/// file name is placed in the current phone browser folder.
+fn phone_destination(
+    remote_dir: &str,
+    dest_field: &str,
+    local_file: &str,
+) -> Result<PathBuf, String> {
+    let local = local_file.trim();
+    if local.is_empty() {
+        return Err("Choose a local file path first".to_owned());
+    }
+    let trimmed_local = local.trim_end_matches(['/', '\\']);
+    let file_name = trimmed_local
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| "Local file path has no file name".to_owned())?;
+    let dest_text = dest_field.trim();
+    if !dest_text.is_empty() {
+        return validate_relative(Path::new(dest_text));
+    }
+    let base_text = remote_dir.trim();
+    if base_text.is_empty() {
+        return validate_relative(Path::new(file_name));
+    }
+    let base = validate_relative(Path::new(base_text))?;
+    Ok(base.join(file_name))
 }
 
 fn format_size(bytes: u64) -> String {
@@ -3708,5 +4672,79 @@ mod tests {
         };
         assert!(trim.message().contains("5..7"));
         assert_eq!(trim.confirm_label(), "Trim blocks");
+
+        let delete = ConfirmAction::PhoneDelete {
+            phone_root: PathBuf::from(r"E:\"),
+            relative: PathBuf::from("Inbox").join("file.bin"),
+        };
+        assert_eq!(delete.title(), "Delete phone file?");
+        assert_eq!(delete.confirm_label(), "Delete file");
+        assert!(delete.message().contains("Inbox"));
+        assert!(delete.message().contains("cannot be undone"));
+        assert!(delete.message().contains("never deleted"));
+    }
+
+    #[test]
+    fn apply_theme_pins_custom_visuals_to_both_theme_slots() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, true);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert_eq!(
+            ctx.style_of(egui::Theme::Dark).visuals.extreme_bg_color,
+            palette(true).input
+        );
+        assert_eq!(
+            ctx.style_of(egui::Theme::Light).visuals.extreme_bg_color,
+            palette(false).input
+        );
+        assert_eq!(
+            ctx.style_of(egui::Theme::Dark)
+                .visuals
+                .widgets
+                .inactive
+                .bg_fill,
+            Color32::from_rgb(31, 47, 72)
+        );
+
+        apply_theme(&ctx, false);
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+        assert_eq!(
+            ctx.style_of(egui::Theme::Light).visuals.panel_fill,
+            palette(false).bg
+        );
+        assert_eq!(
+            ctx.style_of(egui::Theme::Dark)
+                .visuals
+                .widgets
+                .inactive
+                .bg_fill,
+            Color32::from_rgb(31, 47, 72)
+        );
+    }
+
+    #[test]
+    fn phone_destination_uses_explicit_path_or_current_folder() {
+        assert_eq!(
+            phone_destination("Inbox", "", r"C:\Users\me\file.bin").unwrap(),
+            PathBuf::from("Inbox").join("file.bin")
+        );
+        assert_eq!(
+            phone_destination("", "", r"C:\Users\me\file.bin").unwrap(),
+            PathBuf::from("file.bin")
+        );
+        assert_eq!(
+            phone_destination("Inbox", "Archive/renamed.bin", r"C:\file.bin").unwrap(),
+            PathBuf::from("Archive").join("renamed.bin")
+        );
+        assert_eq!(
+            phone_destination("Inbox", "   ", r"C:\file.bin").unwrap(),
+            PathBuf::from("Inbox").join("file.bin")
+        );
+        assert!(phone_destination("Inbox", "/", r"C:\file.bin").is_err());
+        assert!(phone_destination("Inbox", "", "  ").is_err());
+        assert!(phone_destination("Inbox", "", "/").is_err());
+        assert!(phone_destination("../escape", "", r"C:\file.bin").is_err());
+        assert!(phone_destination("Inbox", "../escape.bin", r"C:\file.bin").is_err());
+        assert!(phone_destination("Inbox", r"C:\absolute.bin", r"C:\file.bin").is_err());
     }
 }

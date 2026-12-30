@@ -49,6 +49,39 @@ exists.
   (not a benchmark or compatibility guarantee), and the kernel-driver disk
   path remains unverified. The field run had `gaming_mode=false`, so it does
   not validate Gaming Mode.
+- **Phone Resources (2026-12-30) is explicit PC-side file handling only.** The
+  desktop tab operates on a user-selected, already-mounted phone folder/disk
+  path using this PC's filesystem and PC CPU: copy files to/from the path,
+  gzip compress/decompress with `flate2`, browse/create/delete files (delete
+  asks for confirmation and never removes folders or symlinks), and maintain
+  an app-managed `HyperDriveX-Cache` subfolder with a bounded quota
+  (1..=1,048,576 MiB) and oldest-first eviction. It is **not** a transparent
+  Windows cache, does not run compression, caching, or helper code on the
+  phone, and has no phone-side protocol/APK changes. Phone-relative paths only:
+  absolute paths, `..` traversal, symlinks/reparse points, special files, and
+  overwrites outside the cache are rejected; stale `.hdx-part` staging files
+  are cleaned/rejected rather than resumed. Tasks run serially on one worker
+  thread and folder listings stop at 500 entries. Local UI smoke used temporary
+  folders on this PC; no real phone disk, USB/Wi-Fi mount, Windows file
+  sharing/locking behavior, throughput, or corruption/power-loss behavior was
+  verified on a phone.
+- **Game Optimizer / Frame Generation Lab (2026-12-30) is an internal lab
+  only and makes no game FPS claim.** It keeps the narrow Gaming Mode latency
+  preset and adds an egui-canvas experiment that renders its own procedural
+  320x180 scene, schedules output slots at `source FPS * factor` (10-60 source
+  FPS, 2x/3x/4x), and computes linear alpha-blended intermediate frames on
+  this PC's CPU, reporting lab-side displayed/generated rates, cumulative
+  presented/generated/source counts, skipped slots, and average compute time.
+  It does **not** capture, hook, overlay, or inject into external games, does
+  not read game frame buffers or motion vectors, has no AI/GPU/phone compute,
+  and does not bypass anti-cheat/DRM; it is not compatible with, or a
+  performance guarantee for, any game. Blending causes ghosting. Presentation
+  is capped by UI/display/vsync cadence, and skipped output slots are not
+  counted as generated; on the local 60 Hz display the 3x/90 FPS target skipped
+  232 slots and reported displayed `60.0 FPS` with generated `60.5 FPS` as
+  measured lab output, not 90 displayed FPS. Only a local Windows host smoke
+  exists; other hardware/VM measurements are pending (`TEST_RESULTS.md` section
+  10.23).
 
 ## 2. Windows service, desktop, and installer
 
@@ -162,7 +195,16 @@ exists.
   - Has 11 unit tests plus launch/close smoke; there is no automated UI
     integration test against a live service/phone, and the rendered appearance
     of the new light/dark palette and layout in a real window is not verified
-    beyond launching successfully.
+    beyond launching successfully. (2026-12-30 later pass: 26 desktop unit
+    tests — 5 `frame_lab`, 8 `phone_resources`, 13 main — and local automated
+    UI smoke confirmed the dark/light custom palette and theme toggle, Game
+    Optimizer/Frame Lab rendering and metrics, and Phone Resources browse/
+    compress/decompress/cache/select/delete-confirm on temporary PC folders.
+    `apply_theme` now writes the custom visuals to both egui theme slots and
+    pins the explicit theme, fixing standard widgets reverting to default
+    light visuals under an OS light theme. There is still no automated UI
+    integration test against a live service or real phone, and the smoke
+    covered this host only; `TEST_RESULTS.md` section 10.23.)
   - On Windows the wgpu instance is restricted to DirectX 12 (with WARP
     software fallback) to avoid OpenGL and Vulkan driver issues; the earlier
     `glow` build failed on the disposable RDP/Hyper-V VM with
@@ -177,7 +219,16 @@ exists.
     use is unverified by this build environment.
   - The Gaming Mode tab's does/does-not list and install/play checklist are
     guidance only; they cannot make the unverified driver work and are not a
-    performance guarantee.
+    performance guarantee. (2026-12-30 later pass: Gaming Mode is now the
+    latency preset inside the Game Optimizer section, alongside the
+    PC-local experimental Frame Generation Lab; see §1 for both features'
+    limits.)
+  - Phone Resources runs PC-side copy/gzip/cache/delete operations against an
+    explicitly selected path and requires a valid path relative to that root;
+    it does not integrate with the driver, iSCSI, or phone app protocol and
+    has not been exercised on a mounted phone disk. Frame Generation Lab uses
+    its own canvas only, works disconnected from the service, and is not a
+    game-overlay or external-game feature (`TEST_RESULTS.md` section 10.23).
   - Secrets are zeroized on clear/drop/token auth, but diagnostic/log clipboard
     exports intentionally contain service logs and status and should be shared
     with care.
@@ -676,6 +727,15 @@ exists.
 - Gaming Mode's `thread::yield_now()` idle loop keeps one CPU core busy while
   enabled, connected, and idle; the latency benefit and CPU/battery cost are
   unmeasured and must be benchmarked before any performance claim.
+- The 2026-12-30 Frame Generation Lab numbers are local lab-canvas
+  measurements only: on this Windows host at 2x (30 source FPS, target 60 FPS)
+  the lab reported displayed `60.0 FPS`, generated `30.0-30.2 FPS`, `6`
+  skipped slots, and `347 us` average PC-CPU interpolation time over 947
+  generated frames; at 3x (target 90 FPS on a 60 Hz display) it reported
+  displayed `60.0 FPS`, generated `60.5 FPS`, and `232` skipped slots
+  (latest-due-slot scheduling phase-locked onto intermediate sub-phases).
+  These are not game FPS, not external-game frame generation, and not
+  storage/transport/phone-GPU benchmarks; no general performance claim follows.
 
 ## 9. Build and test environment
 
@@ -760,3 +820,15 @@ exists.
   installed service binary was not confirmed rebuilt from `82caf31` in that
   run. No full workspace release build or Linux/cross-platform CI run was
   performed on the VM for this pass.
+- Later-pass note (2026-12-30): adding `flate2` for PC-side gzip plus the
+  desktop `phone_resources` and `frame_lab` modules brings the local workspace
+  total to **398 passed, 0 failed, 0 ignored** (desktop 26: `frame_lab` 5,
+  `phone_resources` 8, main 13); `cargo fmt --all -- --check`, workspace clippy
+  with `-D warnings`, and workspace tests pass. `cargo build --release -p
+  hyperdrive-desktop` produced `target/release/hyperdrive-desktop.exe` =
+  14,751,232 bytes (SHA-256
+  `9EAAE3EB883450BB5A132580D8EC65066049944E46748AF3C10BD791CAB2D689`);
+  service binaries were not rebuilt. Local UI smoke covered Phone Resources on
+  temporary PC folders and the frame lab, not a real phone disk, live service
+  backend, external game, VM, Android build, or production signing
+  (`TEST_RESULTS.md` section 10.23).

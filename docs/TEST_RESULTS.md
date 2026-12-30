@@ -2591,3 +2591,121 @@ Linux/cross-platform CI run, uninstall/reinstall, benchmark, or power-loss test
 was performed. The simulator's plain-file identity/volume-key custody remains
 test-only and does not change the production security model; section 10.21 and
 the remaining pending items are unchanged.
+
+### 10.23 Phone Resources, Game Optimizer frame lab, theme fix, and release desktop UI smoke (2026-12-30; local host only, real phone/VM pending)
+
+On the primary Windows development host (non-administrator; no real Android
+phone, Android SDK/NDK, or VM session used), the desktop app gained two new
+modules and an eight-section layout:
+
+- `windows/desktop/src/phone_resources.rs` (new; `flate2` gzip dependency):
+  explicit PC-side copy/compress/decompress/browse/create-folder/file-delete
+  and an app-managed cache on a user-selected mounted root. The worker is one
+  serialized thread with request/event channels; phone-relative paths reject
+  absolute/`..`/`.`/root/prefix components, symlinks/reparse points, special
+  files, and canonical paths escaping the root. Writes use a `create_new`
+  `.hdx-part` staging file, flush/`sync_all`, and rename into place; stale
+  staging files are rejected, existing destinations are refused outside the
+  cache, and failure removes the staging file. Cache quota parsing accepts
+  1..=1,048,576 MiB; oldest-modified regular files are evicted until the new
+  file fits; sources inside the cache are refused; same-name regular cache
+  entries may be replaced. Delete is regular-file-only and requires the UI
+  confirmation modal; folders/links are never deleted. Folder listings skip
+  non-file/non-directory entries and cap at 500 entries. No Android/protocol,
+  driver, iSCSI, or service-control changes were made.
+- `windows/desktop/src/frame_lab.rs` (new): a service-independent PC-local
+  experimental frame-interpolation canvas. It renders a procedural 320x180
+  scene in software, schedules output slots at `source FPS * factor` (source
+  10-60 FPS; factors 2x/3x/4x), maps slot `n` to source index `n / factor` and
+  sub-phase `n % factor`, computes linear alpha-blended intermediates on the
+  PC CPU for non-zero sub-phases, and uploads presented canvas frames to an
+  egui texture. The rate window reports displayed FPS (canvas frames actually
+  presented), generated FPS (intermediates actually computed), cumulative
+  presented/generated/source counts, skipped output slots (latest-due-slot
+  scheduling; skipped slots are not counted as generated), and average
+  interpolation compute time.
+- `windows/desktop/src/main.rs`: eight sections (Dashboard, Pair & Connect,
+  Remote Disk, Encrypted Vault, Phone Resources, Game Optimizer, iSCSI Target,
+  Logs); Gaming Mode is now the latency preset inside Game Optimizer;
+  Dashboard label is `Open Game Optimizer`. `apply_theme` was fixed to call
+  `set_visuals_of(Theme::Dark, ...)` and `set_visuals_of(Theme::Light, ...)`
+  and then pin `set_theme(...)`, fixing egui standard widgets reverting to
+  default light visuals under an OS light theme. A unit test
+  (`apply_theme_pins_custom_visuals_to_both_theme_slots`) checks both slots
+  and pinned theme preference.
+
+Commands run locally (2026-12-30):
+
+- `cargo fmt --all -- --check`: PASS.
+- `cargo clippy --workspace --all-targets -- -D warnings`: PASS.
+- `cargo test --workspace`: PASS, **398 passed, 0 failed, 0 ignored**.
+  `hyperdrive-desktop` has **26** tests: `frame_lab` 5 (slot timing/interpolation
+  plan, endpoint/midpoint interpolation and errors, deterministic opaque
+  moving procedural frames, rate-window measurement, lab-step intermediates and
+  skipped-slot accounting), `phone_resources` 8 (relative-path validation,
+  copy/compress/decompress/restore roundtrip, directory listing/create/delete
+  bounds, cache quota/eviction, staging collisions/file ancestors, quota
+  bounds, runner finished/failed events, ordered browse/cache requests), and
+  main 13 (existing helper tests plus the new theme test).
+- `cargo build --release -p hyperdrive-desktop`: PASS.
+  `target/release/hyperdrive-desktop.exe` = **14,751,232 bytes**, SHA-256
+  `9EAAE3EB883450BB5A132580D8EC65066049944E46748AF3C10BD791CAB2D689`.
+  Service binaries were not rebuilt in this pass.
+
+Local desktop UI smoke (release build; physical 1920x1080 display at 125% DPI;
+automation moved the window to `(60,40)` size `1720x980`, client origin about
+`69,67`, and used DPI-aware mouse/keyboard input; app closed afterward):
+
+- Dark theme confirmed on Dashboard and the Game Optimizer card; placeholder
+  and lab canvas rendered dark; warning text amber. Toggling the theme button
+  showed consistent custom light colors across the window, then toggling back
+  restored dark; standard widgets no longer reverted to default light styling.
+- Game Optimizer showed the Frame Generation Lab card and the Gaming Mode
+  latency preset/checklist; the disconnected card appeared without a service
+  connection.
+- Frame lab 2x (source cadence 30 FPS, target 60 FPS): first sample showed
+  `60.0 FPS` displayed, `30.0 FPS` generated, cumulative presented/generated/
+  source `881 / 441 / 440`, `6` skipped slots, and `347 us` average over 441
+  generated frames; a later sample showed `60.0 FPS` displayed, `30.2 FPS`
+  generated, cumulative `1893 / 947 / 946`, `6` skipped, `347 us` average over
+  947 generated frames. Blended/ghosted frames were visible in the canvas.
+  `Stop frame lab` returned to `IDLE`; `Reset frame lab` cleared the
+  placeholder.
+- Frame lab 3x (source 30 FPS, target 90 FPS) on the same 60 Hz display:
+  after about 7 s it showed `60.0 FPS` displayed and `60.5 FPS` generated,
+  cumulative presented/generated/source `464 / 463 / 1`, `232` skipped slots,
+  `344 us` average over 463 generated frames, with a UI warning that 232
+  scheduled slots were skipped by the UI/renderer and not counted as
+  generated. Latest-due-slot scheduling phase-locked onto intermediate
+  sub-phases at this ratio; the scheduler behavior was kept as implemented and
+  is documented rather than presented as 90 displayed FPS.
+- Phone Resources on temporary PC fixtures (`...\opencode\v2_phone_root`,
+  `v2_phone_src`, `v2_phone_out`): mount path entry and `Browse phone` worked;
+  `Compress to phone (.gz)` from `v2_phone_src\sample.bin` (4096 bytes) created
+  `v2_phone_root\sample.bin.gz` (327 bytes); `Decompress from phone (.gz)` of
+  `sample.bin.gz` into `v2_phone_out` created `sample.bin` (4096 bytes) whose
+  SHA-256 matched the source; `Refresh folder` listed `sample.bin.gz` (327 B);
+  `Select` filled the phone-file field; `Delete...` opened the `Delete phone
+  file?` modal explaining the action cannot be undone and that folders/symlinks
+  are never deleted; `Delete file` removed it and the root was empty.
+- Earlier smoke on the same temp-fixture setup covered `Put in cache` +
+  `Refresh cache`: local `sample.txt` (6120 bytes) produced
+  `HyperDriveX-Cache\sample.txt.gz` (104 bytes) and cache stats reported 1
+  file / 6.0 KiB.
+
+Scope and limits: this section is local Windows desktop evidence only. It does
+not verify a real phone pairing/APK/JNI/Keystore, phone-side compression/cache
+protocol (none was implemented), a mounted phone disk over USB/Wi-Fi, Windows
+sharing/locking/error behavior on such a disk, desktop UI against a live
+service plus real phone, VM rebuild/redeploy/launch, Android SDK/NDK/Gradle
+builds, the kernel driver/Driver Verifier/`CONFIGURE_DEVICE`, real Microsoft
+iSCSI Initiator/disk/NTFS/I/O/flush/UNMAP evidence, storage benchmarks,
+production signing/attestation/HLK/updates, or independent security review.
+Phone Resources is explicit PC-side filesystem/gzip work (PC CPU) on a selected
+path, not a transparent Windows cache and not phone CPU/GPU offload. The frame
+lab is an internal procedural canvas experiment: no external-game capture,
+hook, overlay, injection, motion vectors, AI, GPU/phone compute, or
+anti-cheat/DRM bypass exists or was tested, and its measurements are lab-side
+canvas rates (with visible ghosting and 60 Hz presentation caps), not game FPS
+or a game-compatibility/performance guarantee. All previously pending items in
+sections 10.14-10.22 remain pending.

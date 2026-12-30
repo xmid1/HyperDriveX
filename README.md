@@ -34,10 +34,11 @@ a Windows computer as the virtual disk host.
 >   iSCSI Initiator without installing a kernel driver or test-signing;
 > - a redesigned Windows desktop app (`windows/desktop`, `eframe`/`egui` 0.38
 >   with the `wgpu` renderer, DirectX 12 on Windows, replacing the original
->   `glow` backend) with a seven-section sidebar (Dashboard, Pair & Connect,
->   Remote Disk, Encrypted Vault, Gaming Mode, iSCSI Target, Logs), light/dark
->   palette, confirmation dialogs for destructive actions, and zeroized
->   secrets;
+>   `glow` backend) with an eight-section sidebar (Dashboard, Pair & Connect,
+>   Remote Disk, Encrypted Vault, Phone Resources, Game Optimizer, iSCSI
+>   Target, Logs), explicit PC-side phone-cache/file tasks, an experimental
+>   PC-local frame-interpolation lab, light/dark palette, confirmation dialogs
+>   for destructive actions, and zeroized secrets;
 > - the versioned Windows IOCTL ABI (`shared/windows-abi`,
 >   `driver/interfaces/hyperdrive_ioctl.h`), the **0.3.0 multi-queue** (64-slot
 >   FIFO) Storport virtual miniport C source (`driver/virtual_disk`), INF/project
@@ -134,6 +135,60 @@ a Windows computer as the virtual disk host.
 > Verifier evidence; the installed service binary was not confirmed rebuilt
 > from `82caf31` in this run, and the pending items remain pending
 > (`docs/TEST_RESULTS.md` section 10.22).
+>
+> **Later-pass status (2026-12-30):** the desktop app now has **eight sections**
+> with the new **Phone Resources** section and **Game Optimizer** section
+> (`Gaming Mode` is now the latency preset inside `Game Optimizer`):
+>
+> - **Phone Resources (explicit PC-side tasks):** copy files between a
+>   user-selected mounted phone folder/disk and this PC, run PC-side gzip
+>   compression/decompression, browse/create-folder/delete (delete requires a
+>   confirmation modal; folders and symlinks are never deleted), and maintain
+>   an app-managed `HyperDriveX-Cache` subfolder with a bounded quota
+>   (1..=1,048,576 MiB) and oldest-first eviction. All phone paths are relative
+>   to the selected root; traversal, absolute paths, symlinks/reparse points,
+>   special files, stale `.hdx-part` staging files, and silent overwrites
+>   outside the cache are rejected. Writes stage in `.hdx-part`, flush/sync,
+>   then rename; a single worker thread serializes tasks and folder listings
+>   are capped at 500 entries. This is **not** a transparent Windows cache,
+>   does not offload compression to the phone, and uses this PC's CPU/`flate2`
+>   for gzip. Local UI smoke ran against temporary folders on this PC; no real
+>   phone disk, USB/Wi-Fi path, or phone-side protocol was tested.
+> - **Game Optimizer / Frame Generation Lab:** preserves the Gaming Mode
+>   latency preset and adds an experimental PC-local lab that runs disconnected
+>   from the service. It renders a procedural 320x180 scene in its own egui
+>   canvas, schedules output slots at `source FPS * factor` (10-60 source FPS,
+>   2x/3x/4x), generates linearly alpha-blended intermediates on the PC CPU,
+>   and reports lab-side displayed FPS (canvas frames actually presented),
+>   generated FPS (intermediates actually computed), cumulative presented/
+>   generated/source counts, skipped output slots, and average interpolation
+>   compute time. It does not capture, hook, or inject into external games,
+>   perform anti-cheat/DRM bypass, use motion vectors/AI/GPU, or run compute on
+>   the phone, and it is not a game FPS guarantee. On a 60 Hz display, the
+>   3x/90 FPS target can skip most slots; skipped slots are not counted as
+>   generated.
+> - **Theme fix:** `apply_theme` now writes the custom palette into both egui
+>   theme slots (`set_visuals_of` Dark/Light) and pins the explicit theme with
+>   `set_theme`, fixing standard widgets reverting to default light visuals
+>   under an OS light theme.
+>
+> Local validation (2026-12-30, primary Windows host): `cargo fmt --all --
+> --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and
+> `cargo test --workspace` pass with **398 passed, 0 failed, 0 ignored**
+> (desktop 26: `frame_lab` 5, `phone_resources` 8, main 13). `cargo build
+> --release -p hyperdrive-desktop` rebuilt
+> `target/release/hyperdrive-desktop.exe` = 14,751,232 bytes, SHA-256
+> `9EAAE3EB883450BB5A132580D8EC65066049944E46748AF3C10BD791CAB2D689`;
+> service binaries were not rebuilt. Local UI smoke covered the dark/light
+> theme toggle, Game Optimizer and the frame lab at 2x (displayed `60.0 FPS`,
+> generated `30.0-30.2 FPS`, `6` skipped slots, `347 us` average over 947
+> generated frames) and 3x (target 90 FPS; displayed `60.0 FPS`, generated
+> `60.5 FPS`, `232` skipped slots), and Phone Resources browse/compress/
+> decompress/cache/select/delete-confirm on temporary folders. These are local
+> host desktop results only; real phone pairing/APK/Keystore/phone-side
+> compression, a mounted phone disk, VM rerun, external-game frame generation,
+> production signing, and independent security review remain unverified
+> (`docs/TEST_RESULTS.md` section 10.23).
 
 ## What exists
 
@@ -226,10 +281,14 @@ a Windows computer as the virtual disk host.
   errors to SCSI sense. Disconnected phones make SCSI media commands return
   NOT READY (`02/04/02`); reconnect queues a medium-changed unit attention
   (`06/28/00`).
-- `windows/desktop`: `hyperdrive-desktop.exe` redesigned egui app with seven
-  sections (Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Gaming
-  Mode, iSCSI Target, Logs), live iSCSI status/metrics, toggle, and copyable
-  elevated Windows attach commands.
+- `windows/desktop`: `hyperdrive-desktop.exe` redesigned egui app with eight
+  sections (Dashboard, Pair & Connect, Remote Disk, Encrypted Vault, Phone
+  Resources, Game Optimizer, iSCSI Target, Logs), live iSCSI status/metrics,
+  toggle, copyable elevated Windows attach commands, explicit PC-side Phone
+  Resources copy/compress/decompress/browse/delete/cache tasks (`flate2` gzip),
+  and Game Optimizer with the Gaming Mode latency preset plus the PC-local
+  experimental Frame Generation Lab. 26 unit tests; local UI smoke evidence is
+  in `docs/TEST_RESULTS.md` section 10.23.
 - `tools/virtual-phone`: **test-only** file-backed virtual phone
   (`hyperdrive-virtual-phone`) for local pairing/connect/remote-I/O tests with
   the Windows service, plus `scripts/virtual-phone.ps1`. Plain-file
@@ -567,3 +626,9 @@ scripts/                 Environment check, test, vector helpers, virtual-phone 
    only); fix any environment-specific failures before adding dependency/secret
    scanning and signing jobs. The uploaded Windows binaries are unsigned test
    builds and the APK is debug-signed test-only, not production releases.
+6. Validate Phone Resources on a real mounted phone disk over USB/Wi-Fi and
+   measure copy/gzip/cache behavior under Windows sharing/locking; phone-side
+   compression or cache protocol changes would require separate APK/protocol
+   work and are not implemented. Record Frame Generation Lab numbers on other
+   hardware (and the VM) as lab-canvas measurements only; external-game
+   capture/injection and anti-cheat bypass remain out of scope.
