@@ -51,9 +51,25 @@ use crate::runtime::Runtime;
 const INVALID_DEVICE_INFO_SET: HDEVINFO = -1;
 /// Upper bound for a single device registry property buffer.
 const MAX_DEVICE_PROPERTY_BYTES: usize = 65_536;
+/// Normal idle poll interval when Gaming Mode is off or no phone is connected.
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(5);
+/// Requested idle poll interval when Gaming Mode is on and a phone is
+/// connected. This is a cooperative sleep, not a busy spin; the actual wake
+/// granularity still depends on Windows timer resolution.
+const GAMING_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(1);
 const STATE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const OPEN_RETRY_INTERVAL: Duration = Duration::from_millis(1000);
+
+/// Chooses the idle poll sleep interval for the current Gaming Mode and
+/// connection state. Gaming Mode only shortens the requested sleep from 5 ms
+/// to 1 ms while a phone is connected; it never busy-spins a CPU core.
+fn idle_poll_interval(gaming_mode: bool, connected: bool) -> Duration {
+    if gaming_mode && connected {
+        GAMING_IDLE_POLL_INTERVAL
+    } else {
+        IDLE_POLL_INTERVAL
+    }
+}
 
 /// Errors from the kernel driver IOCTL bridge.
 #[derive(Debug)]
@@ -462,9 +478,11 @@ impl Drop for DriverBridge {
 /// `STATE_POLL_INTERVAL` while idle, and publishes open/error/counter state to
 /// the runtime so the control API can report it.
 ///
-/// When Gaming Mode is enabled and a phone is connected, the idle poll yields
-/// to the scheduler instead of sleeping `IDLE_POLL_INTERVAL`, which removes a
-/// timer sleep from the request wake-up path at the cost of CPU while idle.
+/// When Gaming Mode is enabled and a phone is connected, the idle poll sleeps
+/// for the shorter requested `GAMING_IDLE_POLL_INTERVAL` (1 ms) instead of
+/// `IDLE_POLL_INTERVAL` (5 ms). The thread stays cooperative and consumes
+/// almost no CPU while idle; the actual sleep granularity depends on Windows
+/// timer resolution, so no exact latency is promised.
 pub fn run_bridge_loop(runtime: &Runtime, stop: &AtomicBool) {
     let mut bridge: Option<DriverBridge> = None;
     let mut last_config: Option<HdxDeviceConfig> = None;
@@ -613,13 +631,8 @@ pub fn run_bridge_loop(runtime: &Runtime, stop: &AtomicBool) {
                         }
                     }
                 }
-                if runtime.gaming_mode() && runtime.is_connected() {
-                    // Gaming Mode: skip the idle sleep quantum on the request
-                    // wake-up path. Trade-off: one core stays busy while idle.
-                    thread::yield_now();
-                } else {
-                    thread::sleep(IDLE_POLL_INTERVAL);
-                }
+                let interval = idle_poll_interval(runtime.gaming_mode(), runtime.is_connected());
+                thread::sleep(interval);
             }
             Err(error) => {
                 let message = format!("driver request fetch failed: {error}; reopening");
@@ -651,4 +664,18 @@ pub fn spawn_bridge_loop(
 #[must_use]
 pub fn describe_abi_error(error: &AbiError) -> String {
     error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaming_mode_shortens_idle_sleep_only_when_connected() {
+        assert_eq!(idle_poll_interval(false, false), Duration::from_millis(5));
+        assert_eq!(idle_poll_interval(false, true), Duration::from_millis(5));
+        assert_eq!(idle_poll_interval(true, false), Duration::from_millis(5));
+        assert_eq!(idle_poll_interval(true, true), Duration::from_millis(1));
+        assert!(GAMING_IDLE_POLL_INTERVAL > Duration::ZERO);
+    }
 }

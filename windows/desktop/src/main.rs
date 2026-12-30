@@ -9,13 +9,15 @@
 //!
 //! The app also hosts explicit Phone Resources tasks (copy, gzip
 //! compression/decompression, browsing, and an app-managed cache folder on a
-//! mounted phone drive) and a PC-local experimental frame-interpolation lab.
-//! Both keep running on background/local resources without claiming
-//! transparent Windows caching, phone computation, or external-game injection.
+//! mounted phone drive), a PC-local experimental frame-interpolation lab, and
+//! a view over the service's ETW present-cadence FPS monitor. They keep
+//! running on background/local resources without claiming transparent Windows
+//! caching, phone computation, or external-game injection.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod fps_monitor;
 mod frame_lab;
 mod phone_resources;
 
@@ -31,15 +33,16 @@ use eframe::egui::{self, Align, Color32, CornerRadius, RichText, Stroke, Vec2};
 use hyperdrive_control_api::{
     control_token_path, default_data_dir, ApiError, ConnectResult, ConnectionSummary,
     ControlClient, ControlClientError, ControlCommand, DisconnectResult, DriverBridgeStatus,
-    GamingModeResult, IscsiMetrics, IscsiStatus, IscsiToggleResult, LogEntry, PairResult,
-    PairedServerSummary, PingResult, RemoteFlushResult, RemoteReadResult, RemoteUnmapResult,
-    RemoteWriteResult, StatusReport, VaultFlushResult, VaultReadResult, VaultStatus,
-    VaultTrimResult, VaultWriteResult, DEFAULT_CONTROL_ADDR,
+    FpsMonitorStatus, GamingModeResult, IscsiMetrics, IscsiStatus, IscsiToggleResult, LogEntry,
+    PairResult, PairedServerSummary, PingResult, RemoteFlushResult, RemoteReadResult,
+    RemoteUnmapResult, RemoteWriteResult, StatusReport, VaultFlushResult, VaultReadResult,
+    VaultStatus, VaultTrimResult, VaultWriteResult, DEFAULT_CONTROL_ADDR,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use zeroize::Zeroize;
 
+use fps_monitor::{FpsMonitorAction, FpsMonitorView};
 use frame_lab::FrameLab;
 use phone_resources::{
     parse_quota_mib, validate_relative, CacheStats, DirListing, PhoneTaskEvent, PhoneTaskRequest,
@@ -63,7 +66,9 @@ NTFS volume, and assign a drive letter. Windows then writes game files through t
 4. In Steam/Epic/Xbox, add a library folder on that drive and install the game there.\n\
 5. Prefer 5 GHz Wi-Fi or USB tethering, keep the phone charging, and avoid interrupting writes.\n\
 6. Benchmark before relying on it: a remote virtual disk is slower than local NVMe. Kernel \
-anti-cheat/DRM may reject remote or virtual disks; no bypass is offered or promised.\n";
+anti-cheat/DRM may reject remote or virtual disks; no bypass is offered or promised.\n\
+7. For real FPS readings, open Game Optimizer, press Start FPS monitor, and read the per-process \
+ETW present-call cadence; it measures DXGI/D3D9 Present calls, not GPU frame time or scanout.\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -122,7 +127,7 @@ impl Tab {
                 "Copy, compress, browse, and cache files on a mounted phone drive with explicit tasks."
             }
             Self::Gaming => {
-                "PC-local frame-interpolation lab, latency preset, and honest game-library checklist."
+                "ETW present-cadence FPS monitor, PC-local frame-interpolation lab, latency preset, and honest game-library checklist."
             }
             Self::Iscsi => {
                 "Expose the paired phone's block store to Windows' built-in iSCSI Initiator."
@@ -158,6 +163,9 @@ enum ResponseKind {
     VaultTrim,
     SetGamingMode,
     SetIscsi,
+    StartFpsMonitor,
+    StopFpsMonitor,
+    FpsMonitorStatus,
 }
 
 impl ResponseKind {
@@ -183,6 +191,9 @@ impl ResponseKind {
             Self::VaultTrim => "Vault trim",
             Self::SetGamingMode => "Set Gaming Mode",
             Self::SetIscsi => "Set iSCSI target",
+            Self::StartFpsMonitor => "Start FPS monitor",
+            Self::StopFpsMonitor => "Stop FPS monitor",
+            Self::FpsMonitorStatus => "FPS monitor status",
         }
     }
 }
@@ -257,7 +268,13 @@ enum WorkerCommand {
         kind: ResponseKind,
         command: ControlCommand,
     },
-    Shutdown,
+    Shutdown {
+        /// Best-effort final command run before the worker exits, used to
+        /// stop the service-side ETW FPS monitor when the UI disconnects or
+        /// closes.
+        final_command: Option<ControlCommand>,
+        done: Option<Sender<()>>,
+    },
 }
 
 enum WorkerEvent {
@@ -540,7 +557,8 @@ struct HyperDriveApp {
     phone_dest_relative: String,
     phone_download_relative: String,
     phone_local_dir: String,
-    // Game Optimizer frame lab.
+    // Game Optimizer FPS monitor view and frame lab.
+    fps_monitor: FpsMonitorView,
     frame_lab: FrameLab,
     // Logs tab.
     log_limit: String,
@@ -614,6 +632,7 @@ impl HyperDriveApp {
             phone_dest_relative: String::new(),
             phone_download_relative: String::new(),
             phone_local_dir: String::new(),
+            fps_monitor: FpsMonitorView::new(),
             frame_lab: FrameLab::new(),
             log_limit: "200".to_owned(),
         };
@@ -653,6 +672,7 @@ impl HyperDriveApp {
     }
 
     fn refresh_status(&mut self) {
+        self.last_refresh = Instant::now();
         self.send(ResponseKind::Status, ControlCommand::Status);
     }
 
@@ -680,6 +700,63 @@ impl HyperDriveApp {
         self.remote_preview = None;
         self.vault_preview = None;
         self.confirm = None;
+        self.fps_monitor.clear();
+    }
+
+    fn shutdown_worker(&mut self, final_command: Option<ControlCommand>) {
+        let Some(tx) = self.commands_tx.take() else {
+            return;
+        };
+        let (done_tx, done_rx) = mpsc::channel();
+        if tx
+            .send(WorkerCommand::Shutdown {
+                final_command,
+                done: Some(done_tx),
+            })
+            .is_ok()
+        {
+            // Best-effort wait so window close/disconnect can deliver the
+            // final StopFpsMonitor before the process exits.
+            let _ = done_rx.recv_timeout(Duration::from_millis(500));
+        }
+    }
+
+    fn start_fps_monitor(&mut self) {
+        if !self.connected {
+            self.set_error("Connect to the service before starting the FPS monitor");
+            return;
+        }
+        if self.in_flight > 0 {
+            return;
+        }
+        self.fps_monitor.mark_start_requested();
+        self.set_info("Starting FPS monitor (ETW present cadence)...");
+        self.send(
+            ResponseKind::StartFpsMonitor,
+            ControlCommand::StartFpsMonitor,
+        );
+    }
+
+    fn stop_fps_monitor(&mut self) {
+        if !self.connected {
+            self.fps_monitor.clear();
+            return;
+        }
+        if self.in_flight > 0 {
+            return;
+        }
+        self.set_info("Stopping FPS monitor...");
+        self.send(ResponseKind::StopFpsMonitor, ControlCommand::StopFpsMonitor);
+    }
+
+    fn stop_fps_monitor_on_leave(&mut self) {
+        self.fps_monitor.clear();
+        if self.connected {
+            // Idempotent in the service; always sent when leaving the tab so
+            // a monitor left running by an abrupt earlier client is stopped
+            // even before its status was loaded here.
+            self.send(ResponseKind::StopFpsMonitor, ControlCommand::StopFpsMonitor);
+        }
     }
 
     fn toggle_gaming_mode(&mut self, enabled: bool) {
@@ -755,9 +832,12 @@ impl HyperDriveApp {
     }
 
     fn disconnect(&mut self) {
-        if let Some(tx) = self.commands_tx.take() {
-            let _ = tx.send(WorkerCommand::Shutdown);
-        }
+        let final_command = if self.connected {
+            Some(ControlCommand::StopFpsMonitor)
+        } else {
+            None
+        };
+        self.shutdown_worker(final_command);
         self.connected = false;
         self.connecting = false;
         self.in_flight = 0;
@@ -1177,12 +1257,23 @@ impl HyperDriveApp {
                 if api.code == "not_connected" {
                     self.refresh_status();
                 }
+                if kind == ResponseKind::StartFpsMonitor {
+                    self.fps_monitor.start_failed();
+                }
                 self.set_error(format!(
                     "{} failed: {} ({})",
                     kind.label(),
                     api.message,
                     api.code
                 ));
+                if kind == ResponseKind::StartFpsMonitor && self.connected {
+                    // Refresh status so the card shows the service's
+                    // honest `last_error` and support state.
+                    self.send(
+                        ResponseKind::FpsMonitorStatus,
+                        ControlCommand::FpsMonitorStatus,
+                    );
+                }
                 return;
             }
         };
@@ -1392,9 +1483,9 @@ impl HyperDriveApp {
             ResponseKind::SetGamingMode => match parse_value::<GamingModeResult>(value) {
                 Ok(result) => {
                     self.set_info(if result.enabled {
-                        "Gaming Mode enabled. The driver bridge will yield on idle polls while a phone is connected; one CPU core may stay busy while idle."
+                        "Gaming Mode enabled. The driver bridge requests a 1 ms idle sleep while a phone is connected (no busy CPU core; actual timer granularity depends on Windows timer resolution)."
                     } else {
-                        "Gaming Mode disabled. The driver bridge uses its normal 5 ms idle poll interval."
+                        "Gaming Mode disabled. The driver bridge requests its normal 5 ms idle sleep."
                     });
                     self.refresh_status();
                     self.refresh_logs();
@@ -1410,6 +1501,42 @@ impl HyperDriveApp {
                     });
                     self.refresh_status();
                     self.refresh_logs();
+                }
+                Err(message) => self.set_error(message),
+            },
+            ResponseKind::StartFpsMonitor => match parse_value::<FpsMonitorStatus>(value) {
+                Ok(status) => {
+                    if self.connected && self.tab == Tab::Gaming {
+                        let message = format!(
+                            "FPS monitor started: ETW session `{}` capturing DXGI/D3D9 Present-call cadence over a {}-ms rolling window.",
+                            status.session_name, status.window_ms
+                        );
+                        self.fps_monitor.apply_status(status);
+                        self.set_info(message);
+                    } else {
+                        self.fps_monitor.clear();
+                    }
+                }
+                Err(message) => self.set_error(message),
+            },
+            ResponseKind::StopFpsMonitor => match parse_value::<FpsMonitorStatus>(value) {
+                Ok(status) => {
+                    if self.connected && self.tab == Tab::Gaming {
+                        self.fps_monitor.apply_status(status);
+                        self.set_info("FPS monitor stopped.");
+                    } else {
+                        self.fps_monitor.clear();
+                    }
+                }
+                Err(message) => self.set_error(message),
+            },
+            ResponseKind::FpsMonitorStatus => match parse_value::<FpsMonitorStatus>(value) {
+                Ok(status) => {
+                    if self.connected && self.tab == Tab::Gaming {
+                        self.fps_monitor.apply_status(status);
+                    } else {
+                        self.fps_monitor.clear();
+                    }
                 }
                 Err(message) => self.set_error(message),
             },
@@ -1526,9 +1653,13 @@ impl HyperDriveApp {
                 })
                 .min_size(Vec2::new(ui.available_width(), 34.0));
             if ui.add(button).clicked() {
+                let previous = self.tab;
                 self.tab = tab;
                 if tab != Tab::Gaming {
                     self.frame_lab.stop();
+                    if previous == Tab::Gaming {
+                        self.stop_fps_monitor_on_leave();
+                    }
                 }
                 if tab == Tab::PhoneResources && !self.phone_root.trim().is_empty() {
                     self.refresh_phone_browse();
@@ -1866,9 +1997,9 @@ impl HyperDriveApp {
                     });
                     ui.label(
                         RichText::new(if status.gaming_mode {
-                            "Idle driver-bridge polls yield to the scheduler while a phone is connected, trading one busy core for lower wake-up latency."
+                            "Idle driver-bridge polls request a 1 ms sleep while a phone is connected instead of the normal 5 ms sleep. No busy CPU core; actual timer granularity depends on Windows timer resolution."
                         } else {
-                            "Standard polling: the driver bridge sleeps 5 ms between idle polls. No link throughput, GPU, or anti-cheat effects are claimed."
+                            "Standard polling: the driver bridge requests a 5 ms sleep between idle polls. No link throughput, GPU, or anti-cheat effects are claimed."
                         })
                         .color(p.muted),
                     );
@@ -3130,11 +3261,27 @@ impl HyperDriveApp {
                     self.frame_lab.ui(ui);
                 });
                 ui.add_space(12.0);
+                let mut fps_action = FpsMonitorAction::None;
+                card(ui, p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        section_title(ui, p, "Game FPS Monitor (ETW present cadence)");
+                        let (state_label, state_color) = self.fps_monitor.state_badge(p);
+                        badge(ui, p, state_label, state_color);
+                    });
+                    ui.add_space(4.0);
+                    fps_action = self.fps_monitor.ui(ui, p, self.connected, self.in_flight);
+                });
+                match fps_action {
+                    FpsMonitorAction::Start => self.start_fps_monitor(),
+                    FpsMonitorAction::Stop => self.stop_fps_monitor(),
+                    FpsMonitorAction::None => {}
+                }
+                ui.add_space(12.0);
                 let Some(status) = status.as_ref() else {
                     card(ui, p, |ui| {
                         ui.label(
                             RichText::new(
-                                "Connect to the service to inspect Game Optimizer latency presets, the driver bridge, and the game-library checklist. The frame lab above works without a service connection.",
+                                "Connect to the service to inspect the FPS monitor, Game Optimizer latency presets, the driver bridge, and the game-library checklist. The frame lab above works without a service connection.",
                             )
                             .color(p.muted),
                         );
@@ -3156,12 +3303,12 @@ impl HyperDriveApp {
                         );
                     });
                     ui.label(
-                        RichText::new("Gaming Mode is a small, honest latency preset. When enabled, the service's driver bridge thread yields to the scheduler on idle polls instead of sleeping 5 ms, but only while a phone is connected and the driver bridge is running.")
+                        RichText::new("Gaming Mode is a small, honest latency preset. When enabled, the service's driver bridge thread requests a 1 ms idle sleep instead of the normal 5 ms sleep, but only while a phone is connected and the driver bridge is running.")
                             .color(p.text),
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Trade-off: it can reduce request wake-up delay, but one CPU core may stay busy while the bridge is idle and Gaming Mode is enabled. It is persisted in the service config.json.")
+                        RichText::new("No busy CPU core: this is still a cooperative sleep, so the thread yields between polls. Shorter sleeps can slightly improve wake-up responsiveness, but actual granularity depends on Windows timer resolution. It is persisted in the service config.json.")
                             .color(p.muted),
                     );
                     ui.add_space(6.0);
@@ -3187,11 +3334,12 @@ impl HyperDriveApp {
 
                 card(ui, p, |ui| {
                     section_title(ui, p, "What Gaming Mode does and does not do");
-                    bullet(ui, p, p.success, "Does: yields on idle bridge polls for lower wake-up latency when connected.");
+                    bullet(ui, p, p.success, "Does: requests a 1 ms sleep on idle bridge polls (instead of 5 ms) for potentially lower wake-up latency when connected; it does not busy-spin a CPU core.");
                     bullet(ui, p, p.success, "Does: persists across service restarts and is reported in diagnostics.");
                     bullet(ui, p, p.warning, "Does not: add bandwidth, network parallelism, encryption, or a larger driver queue.");
                     bullet(ui, p, p.warning, "Does not: alter GPU/CPU/network priorities, bypass Windows caching/flush rules, or defeat anti-cheat/DRM.");
                     bullet(ui, p, p.warning, "Does not: guarantee higher FPS, lower ping, or stability on a Wi-Fi/USB-tethered remote disk.");
+                    bullet(ui, p, p.warning, "Does not: start the FPS monitor, keep an ETW session running, or keep a CPU core spinning.");
                 });
                 ui.add_space(12.0);
 
@@ -3237,6 +3385,7 @@ impl HyperDriveApp {
                     step(ui, p, "4", "Keep HyperDrive Mobile running with its foreground notification, keep the phone charging, and prefer 5 GHz Wi-Fi or USB tethering over congested 2.4 GHz links.");
                     step(ui, p, "5", "Benchmark first. A tethered remote block store is slower than local NVMe; expect longer loads and possible stutter. Kernel anti-cheat or DRM may reject virtual/remote disks — no bypass is offered or promised.");
                     step(ui, p, "6", "Do not interrupt writes or disconnect the phone during updates/installs. Link loss surfaces as I/O errors to Windows; keep backups of important game saves.");
+                    step(ui, p, "7", "For FPS readings, press Start FPS monitor above and read the per-process ETW present-call cadence. It measures DXGI/D3D9 Present calls, not GPU frame time or display scanout.");
                 });
             });
     }
@@ -3566,6 +3715,9 @@ impl HyperDriveApp {
 
 impl Drop for HyperDriveApp {
     fn drop(&mut self) {
+        if self.commands_tx.is_some() && (self.connected || self.fps_monitor.should_stop()) {
+            self.shutdown_worker(Some(ControlCommand::StopFpsMonitor));
+        }
         self.token_override.zeroize();
         self.pairing_offer.zeroize();
         self.vault_password.zeroize();
@@ -3579,6 +3731,22 @@ impl eframe::App for HyperDriveApp {
         self.poll_phone_events();
         if self.tab != Tab::Gaming {
             self.frame_lab.stop();
+        }
+
+        if self.connected && self.in_flight == 0 && self.tab == Tab::Gaming {
+            let now = Instant::now();
+            let poll = if self.fps_monitor.status().is_none() {
+                self.fps_monitor.initial_poll_due(now)
+            } else {
+                self.fps_monitor.poll_due(now)
+            };
+            if poll {
+                self.fps_monitor.mark_polled(now);
+                self.send(
+                    ResponseKind::FpsMonitorStatus,
+                    ControlCommand::FpsMonitorStatus,
+                );
+            }
         }
 
         if self.connected
@@ -3637,8 +3805,25 @@ impl eframe::App for HyperDriveApp {
             });
         self.show_confirm_modal(&ctx);
 
-        if self.connected || self.connecting {
-            ctx.request_repaint_after(Duration::from_millis(150));
+        // No unconditional UI repaint loop: wake only when the next
+        // auto-refresh or FPS status poll is actually due. The frame lab
+        // schedules its own repaint while running, and worker events request
+        // a repaint when responses arrive.
+        let mut wake: Option<Duration> = None;
+        if self.connected && self.in_flight == 0 {
+            let now = Instant::now();
+            if self.auto_refresh {
+                let remaining = AUTO_REFRESH_INTERVAL.saturating_sub(self.last_refresh.elapsed());
+                wake = Some(wake.map_or(remaining, |current: Duration| current.min(remaining)));
+            }
+            if self.tab == Tab::Gaming {
+                if let Some(delay) = self.fps_monitor.next_wake(now) {
+                    wake = Some(wake.map_or(delay, |current: Duration| current.min(delay)));
+                }
+            }
+        }
+        if let Some(delay) = wake {
+            ctx.request_repaint_after(delay);
         }
     }
 }
@@ -3703,7 +3888,19 @@ fn spawn_connection(
                             return;
                         }
                     },
-                    Ok(WorkerCommand::Shutdown) | Err(_) => return,
+                    Ok(WorkerCommand::Shutdown {
+                        final_command,
+                        done,
+                    }) => {
+                        if let Some(command) = final_command {
+                            let _ = client.call_value(command);
+                        }
+                        if let Some(done) = done {
+                            let _ = done.send(());
+                        }
+                        return;
+                    }
+                    Err(_) => return,
                 }
                 ctx.request_repaint();
             }

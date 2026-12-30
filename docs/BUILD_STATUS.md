@@ -132,6 +132,36 @@ external-game frame generation/injection, production signing, or independent
 review was added (`TEST_RESULTS.md` section 10.23); prior pending items remain
 pending.
 
+Eighth later-pass note (2026-12-30, FPS monitor and Game Optimizer resource
+pass): the service now hosts a real, explicitly started ETW present-cadence FPS
+monitor (`windows/service/src/present_monitor.rs`; session
+`HyperDriveXFpsMonitor`; DXGI `Present_Start`/`PresentMultiplaneOverlay_Start`
+and D3D9 `Present_Start`; ignores `DXGI_PRESENT_TEST`; rolling 2000 ms per-PID
+aggregation with bounded processes/timestamps and >=2-sample metrics) exposed
+via `StartFpsMonitor`/`StopFpsMonitor`/`FpsMonitorStatus`, with honest
+`fps_monitor_unavailable` on non-Windows/start failure and automatic stop on
+service shutdown. Desktop Game Optimizer adds the `Game FPS Monitor (ETW
+present cadence)` card that never calls ETW/estimates FPS, polls ~1 s only on
+the active connected running tab without in-flight requests, and stops on
+Stop/tab leave/disconnect/window close. Gaming Mode now uses a cooperative
+1 ms sleep instead of 5 ms when connected (replacing the old `yield_now`
+busy-spin, so no busy CPU core); desktop removed its unconditional 150 ms
+repaint loop and uses scheduled wakes. Local fmt/clippy/workspace tests pass
+(**415 passed, 0 failed, 0 ignored**; desktop 30 incl. `fps_monitor` 4; service
+lib 30 incl. 11 `present_monitor` tests; runtime integration 12);
+`cargo build --release -p hyperdrive-service -p hyperdrive-desktop` produced
+`target/release/hyperdrive-service.exe` = 2,980,352 bytes (SHA-256
+`5DA6BE7625BEFAA0325D26CC94D904A6584662BFB598F22EAD18986C789A32F7`) and
+`target/release/hyperdrive-desktop.exe` = 14,846,464 bytes (SHA-256
+`26BA0E05748ABF757E420A87D2CC6C05706E37433785E2F59A19DED51411F8B0`). Local
+smokes verified non-elevated `fps_monitor_unavailable` (`access denied (error
+5)`), idempotent stop, no leaked ETW session, and the disconnected release UI
+card; elevated/LocalSystem positive capture with a real DXGI/D3D9
+app/game, real-game FPS comparison, ETW resource overhead, and all prior
+phone/APK/Keystore, mounted-disk, VM/driver/SCSI/iSCSI/benchmark, production
+signing/HLK/update, and independent security-review items remain pending
+(`TEST_RESULTS.md` section 10.24).
+
 - **User-reported field run (2026-12-19, not reproduced here):** console-mode
   service (`%LOCALAPPDATA%\HyperDriveX-Dev`), 1 GiB phone store
   (`262144 × 4096`-byte blocks) paired over ADB forwarding
@@ -186,9 +216,12 @@ pending.
   optional driver-bridge loop with live diagnostics (`StatusReport.driver_bridge`
   / `driver_bridge_active`), malformed-packet salvage (`INVALID_REQUEST`), a
   persisted **Gaming Mode** toggle (`SetGamingMode` / `set_gaming_mode`) that
-  switches the connected idle bridge wait to `thread::yield_now()` (honest
-  low-latency polling hint; one busy CPU core while idle; no FPS/anti-cheat
-  claims), and an optional **loopback iSCSI target** (`iscsi_enabled`,
+  requests a cooperative 1 ms idle bridge sleep instead of 5 ms when connected
+  (later-pass note 2026-12-30: replaces the earlier `yield_now()` busy-spin;
+  no busy CPU core, actual timer granularity depends on Windows; no
+  FPS/anti-cheat claims), an explicit service-side ETW FPS monitor
+  (`present_monitor.rs`; honest `fps_monitor_unavailable`, no auto-start), and
+  an optional **loopback iSCSI target** (`iscsi_enabled`,
   `iscsi_bind_addr`, `iscsi_target_name`, `iscsi_read_only`, `SetIscsi`,
   `IscsiStatus`, `--iscsi`/`--iscsi-bind` console overrides). The service
   enables HDP heartbeats (`Timeouts::default()`, 2 s interval / 10 s timeout)
@@ -395,6 +428,28 @@ service binaries were not rebuilt. Local UI smoke verified the dark/light
 theme toggle, Game Optimizer frame lab at 2x/3x, and Phone Resources on
 temporary PC folders; no real phone disk, live service, VM, Android build, or
 external-game test was performed (`TEST_RESULTS.md` section 10.23).
+
+Later-pass note (2026-12-30, FPS monitor and resource pass): the local
+workspace total is **415 passed, 0 failed, 0 ignored**. `hyperdrive-desktop`
+has **30** unit tests: `fps_monitor` 4 (formatting without inventing numbers,
+sorting, status application/selection pruning, start/failure flags),
+`frame_lab` 5, `phone_resources` 8, and main 13. Service library tests are 30
+(incl. 11 `present_monitor` tests and `gaming_mode_shortens_idle_sleep_only_when_connected`)
+and runtime integration tests are 12 (incl.
+`fps_monitor_is_not_auto_started_and_reports_honest_status`). `cargo fmt --all
+-- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and
+`cargo test --workspace` pass; `cargo build --release -p hyperdrive-service -p
+hyperdrive-desktop` produced service 2,980,352 bytes (SHA-256
+`5DA6BE7625BEFAA0325D26CC94D904A6584662BFB598F22EAD18986C789A32F7`) and
+desktop 14,846,464 bytes (SHA-256
+`26BA0E05748ABF757E420A87D2CC6C05706E37433785E2F59A19DED51411F8B0`). Local
+non-elevated console API smoke confirmed `fps_monitor_unavailable` (`access
+denied (error 5)`), `last_error` surfacing, idempotent stop, no
+`HyperDriveXFpsMonitor` ETW session left behind, and clean exit; local release
+UI smoke showed the `Game FPS Monitor (ETW present cadence)` card, explanation/
+limits, and disabled Start without status. The elevated/LocalSystem positive
+ETW capture path, real-game FPS capture, and ETW resource cost remain
+unverified (`TEST_RESULTS.md` section 10.24).
 
 Additional 2026-12-20 CI/JVM validation:
 
@@ -686,6 +741,27 @@ Verified on this host:
   disk, phone-side compression/cache protocol, USB/Wi-Fi phone path, live
   service integration, external-game frame generation, VM behavior, or
   production signing (`TEST_RESULTS.md` section 10.23).
+- 2026-12-30 later pass (FPS monitor / resource): `cargo fmt --all -- --check`,
+  workspace clippy with `-D warnings`, and `cargo test --workspace` pass
+  (**415 passed, 0 failed, 0 ignored**; desktop 30). `cargo build --release -p
+  hyperdrive-service -p hyperdrive-desktop` produced
+  `target/release/hyperdrive-service.exe` = 2,980,352 bytes (SHA-256
+  `5DA6BE7625BEFAA0325D26CC94D904A6584662BFB598F22EAD18986C789A32F7`) and
+  `target/release/hyperdrive-desktop.exe` = 14,846,464 bytes (SHA-256
+  `26BA0E05748ABF757E420A87D2CC6C05706E37433785E2F59A19DED51411F8B0`).
+  Non-elevated console API smoke on an isolated temp data dir confirmed
+  stopped/zero initial status, controlled `fps_monitor_unavailable` on start
+  (`access denied (error 5): ETW real-time sessions require the LocalSystem
+  service account or an elevated administrator`), `last_error` in subsequent
+  status, idempotent stop, `logman query -ets HyperDriveXFpsMonitor` finding
+  no session, and service exit 0. Release desktop UI smoke connected to that
+  console service, opened Game Optimizer, and displayed the `Game FPS Monitor
+  (ETW present cadence)` card with `IDLE`, explanation/limitations, and
+  disabled Start when no status was available, without panic. This does not
+  verify elevated/LocalSystem positive ETW capture, a real presenting game/app,
+  real-game FPS comparison, ETW CPU/memory overhead, or any previously pending
+  real-phone/APK/Keystore, mounted-disk, VM/driver/iSCSI/benchmark, production
+  signing/HLK, or independent-review item (`TEST_RESULTS.md` section 10.24).
 
 User-reported field run (2026-12-19; not reproduced here, evidence =
 supplied `service.log` + diagnostics):
@@ -1017,7 +1093,16 @@ real-phone desktop tests, and all previously listed phone/APK/Keystore,
 VM/driver/SCSI/IOCTL, real Microsoft iSCSI Initiator/benchmark, production
 signing/HLK/update, and independent security-review items. External-game
 frame generation, capture/injection, and anti-cheat bypass remain out of scope
-and must not be claimed (`TEST_RESULTS.md` section 10.23).
+and must not be claimed (`TEST_RESULTS.md` section 10.23). Later-pass note
+(2026-12-30): the service-side ETW FPS monitor and Gaming Mode 1 ms cooperative
+sleep are implemented and locally tested at the unit/API/non-elevated-failure
+level (`TEST_RESULTS.md` section 10.24); still pending are elevated/LocalSystem
+positive ETW capture with a real DXGI/D3D9 presenting app/game, real-game FPS
+comparison, ETW CPU/memory overhead, and all previously listed phone/APK/
+Keystore, mounted-disk, VM/driver/SCSI/I/O/Driver Verifier, real Microsoft
+iSCSI Initiator/benchmark, production signing/HLK/update, and independent
+security-review items. No fake FPS, frame generation, GPU/phone offload, or
+anti-cheat bypass was added.
 
 See `TEST_RESULTS.md` for command evidence, `KNOWN_LIMITATIONS.md` for limits,
 `AUDIT_AND_ROADMAP.md` for the full Arabic audit, and `DRIVER_DESIGN.md` +

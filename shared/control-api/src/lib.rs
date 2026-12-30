@@ -28,6 +28,10 @@ pub const DEFAULT_CONTROL_ADDR: &str = "127.0.0.1:47610";
 pub const DEFAULT_ISCSI_BIND_ADDR: &str = "127.0.0.1:3260";
 /// Default IQN exported by the service iSCSI target.
 pub const DEFAULT_ISCSI_TARGET_NAME: &str = "iqn.2026-01.local.hyperdrive:disk0";
+/// ETW real-time session name used by the service's FPS present monitor.
+pub const DEFAULT_FPS_MONITOR_SESSION_NAME: &str = "HyperDriveXFpsMonitor";
+/// Rolling aggregation window for FPS metrics, in milliseconds.
+pub const DEFAULT_FPS_MONITOR_WINDOW_MS: u64 = 2000;
 /// Maximum size of the initial authentication line.
 pub const MAX_AUTH_LINE_BYTES: usize = 4096;
 /// Maximum size of a control request or response line (block payloads are
@@ -205,6 +209,15 @@ pub enum ControlCommand {
     SetIscsi {
         enabled: bool,
     },
+    /// Starts the service-side ETW FPS monitor (application Present-call
+    /// cadence). The session runs only until `StopFpsMonitor`, service
+    /// shutdown, or an explicit desktop stop; it is never auto-started.
+    StartFpsMonitor,
+    /// Stops the ETW FPS monitor if it is running and returns its final
+    /// status snapshot. Idempotent when already stopped.
+    StopFpsMonitor,
+    /// Returns the current FPS monitor state, counters, and process metrics.
+    FpsMonitorStatus,
 }
 
 impl fmt::Debug for ControlCommand {
@@ -463,6 +476,90 @@ pub struct DriverBridgeStatus {
     /// Unix timestamp (milliseconds) when `last_error` was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_unix_ms: Option<u64>,
+}
+
+/// Per-process present-cadence summary from the ETW FPS monitor.
+///
+/// `presented_fps` is the application's Present-call cadence over the rolling
+/// window, not a scanout/GPU-measured display rate. Metrics that need at least
+/// two presents in the window are `None` until enough samples exist.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcessFpsSummary {
+    /// Windows process id that called Present.
+    pub pid: u32,
+    /// Resolved executable base name, or `PID <pid>` when unavailable.
+    pub name: String,
+    /// Present-call cadence over the rolling window, in frames per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presented_fps: Option<f64>,
+    /// Average interval between presents in the rolling window, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_frame_time_ms: Option<f64>,
+    /// 1% low FPS from the slowest 1% of present intervals in the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_1pct_fps: Option<f64>,
+    /// Number of present samples inside the rolling window.
+    pub samples_in_window: u32,
+    /// Cumulative present events counted for this process since monitor start.
+    pub presents_total: u64,
+    /// Age of the most recent counted present, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_present_age_ms: Option<u64>,
+}
+
+/// Live status of the service-side ETW FPS monitor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FpsMonitorStatus {
+    /// True while the ETW real-time session and consumer thread are running.
+    pub running: bool,
+    /// True when this platform/service build supports the ETW monitor.
+    pub supported: bool,
+    /// ETW real-time session name owned by the service.
+    pub session_name: String,
+    /// Rolling aggregation window, in milliseconds.
+    pub window_ms: u64,
+    /// Total ETW events received from the monitored providers.
+    pub events_seen: u64,
+    /// Present events counted toward FPS metrics.
+    pub presents_seen: u64,
+    /// DXGI test presents (`DXGI_PRESENT_TEST`) ignored by the monitor.
+    pub test_presents_ignored: u64,
+    /// Events that matched a provider but had a truncated/invalid payload.
+    pub malformed_events: u64,
+    /// Processes currently tracked (including recently inactive ones).
+    pub tracked_processes: u32,
+    /// Processes with at least one present inside the rolling window.
+    pub active_processes: u32,
+    /// Unix timestamp (milliseconds) when the current/last session started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_unix_ms: Option<u64>,
+    /// Last start/consumer failure, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// Per-process summaries, sorted by FPS descending (None last), then name/pid.
+    pub processes: Vec<ProcessFpsSummary>,
+}
+
+impl Default for FpsMonitorStatus {
+    fn default() -> Self {
+        Self {
+            running: false,
+            supported: false,
+            session_name: DEFAULT_FPS_MONITOR_SESSION_NAME.to_owned(),
+            window_ms: DEFAULT_FPS_MONITOR_WINDOW_MS,
+            events_seen: 0,
+            presents_seen: 0,
+            test_presents_ignored: 0,
+            malformed_events: 0,
+            tracked_processes: 0,
+            active_processes: 0,
+            started_unix_ms: None,
+            last_error: None,
+            processes: Vec::new(),
+        }
+    }
 }
 
 /// Top-level service status report.
@@ -1100,6 +1197,97 @@ mod tests {
         assert_eq!(partial.reads, 3);
         assert_eq!(partial.writes, 0);
         assert_eq!(partial.last_error, None);
+    }
+
+    #[test]
+    fn fps_monitor_command_and_status_wire_format() {
+        for (command, expected) in [
+            (
+                ControlCommand::StartFpsMonitor,
+                r#"{"command":"start_fps_monitor"}"#,
+            ),
+            (
+                ControlCommand::StopFpsMonitor,
+                r#"{"command":"stop_fps_monitor"}"#,
+            ),
+            (
+                ControlCommand::FpsMonitorStatus,
+                r#"{"command":"fps_monitor_status"}"#,
+            ),
+        ] {
+            let line = serde_json::to_string(&command).unwrap();
+            assert_eq!(line, expected);
+            assert_eq!(
+                serde_json::from_str::<ControlCommand>(&line).unwrap(),
+                command
+            );
+        }
+        let request = ControlRequest {
+            id: 9,
+            command: ControlCommand::StartFpsMonitor,
+        };
+        let request_line = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            request_line,
+            r#"{"id":9,"command":{"command":"start_fps_monitor"}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ControlRequest>(&request_line).unwrap(),
+            request
+        );
+        assert!(serde_json::from_str::<ControlRequest>(
+            r#"{"id":9,"command":"start_fps_monitor"}"#
+        )
+        .is_err());
+
+        let status = FpsMonitorStatus {
+            running: true,
+            supported: true,
+            session_name: DEFAULT_FPS_MONITOR_SESSION_NAME.to_owned(),
+            window_ms: DEFAULT_FPS_MONITOR_WINDOW_MS,
+            events_seen: 1200,
+            presents_seen: 1180,
+            test_presents_ignored: 12,
+            malformed_events: 8,
+            tracked_processes: 1,
+            active_processes: 1,
+            started_unix_ms: Some(1_700_000_000_000),
+            last_error: None,
+            processes: vec![ProcessFpsSummary {
+                pid: 4242,
+                name: "game.exe".to_owned(),
+                presented_fps: Some(59.9),
+                avg_frame_time_ms: Some(16.69),
+                low_1pct_fps: Some(54.2),
+                samples_in_window: 120,
+                presents_total: 5000,
+                last_present_age_ms: Some(4),
+            }],
+        };
+        let wire = serde_json::to_string(&status).unwrap();
+        let roundtrip: FpsMonitorStatus = serde_json::from_str(&wire).unwrap();
+        assert_eq!(roundtrip, status);
+
+        // Sparse/older payloads decode with honest defaults.
+        let sparse: FpsMonitorStatus = serde_json::from_str(r#"{"running":true}"#).unwrap();
+        assert!(sparse.running);
+        assert!(!sparse.supported);
+        assert_eq!(
+            sparse.session_name,
+            DEFAULT_FPS_MONITOR_SESSION_NAME.to_owned()
+        );
+        assert_eq!(sparse.window_ms, DEFAULT_FPS_MONITOR_WINDOW_MS);
+        assert_eq!(sparse.processes, Vec::new());
+        let default = FpsMonitorStatus::default();
+        assert!(!default.running);
+        assert!(!default.supported);
+        assert_eq!(default.started_unix_ms, None);
+
+        let partial_process: ProcessFpsSummary =
+            serde_json::from_str(r#"{"pid":7,"name":"app.exe"}"#).unwrap();
+        assert_eq!(partial_process.pid, 7);
+        assert_eq!(partial_process.presented_fps, None);
+        assert_eq!(partial_process.samples_in_window, 0);
     }
 
     #[test]

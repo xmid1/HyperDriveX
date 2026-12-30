@@ -26,6 +26,7 @@ pub enum ServiceError {
     Store(StoreError),
     Internal(String),
     Unsupported(String),
+    FpsMonitorUnavailable(String),
 }
 
 impl ServiceError {
@@ -53,6 +54,7 @@ impl ServiceError {
             },
             Self::Internal(_) => "internal",
             Self::Unsupported(_) => "unsupported",
+            Self::FpsMonitorUnavailable(_) => "fps_monitor_unavailable",
         }
     }
 
@@ -81,6 +83,9 @@ impl fmt::Display for ServiceError {
             Self::Store(error) => write!(formatter, "storage error: {error}"),
             Self::Internal(message) => write!(formatter, "internal error: {message}"),
             Self::Unsupported(message) => write!(formatter, "unsupported: {message}"),
+            Self::FpsMonitorUnavailable(message) => {
+                write!(formatter, "FPS monitor unavailable: {message}")
+            }
         }
     }
 }

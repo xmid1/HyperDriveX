@@ -38,13 +38,16 @@ exists.
   iSCSI-mounted disk; that is a single report, not a compatibility guarantee.
   Some software rejects virtual/remote storage; no bypass is planned.
 - **Gaming Mode is deliberately narrow and honest:** it is a persisted toggle
-  (service `config.json` + control API + desktop tab) that only switches the
-  driver bridge's idle wait from a 5 ms sleep to `thread::yield_now()` when a
-  phone is connected, and adds a UI checklist/guidance. It does **not** change
-  GPU scheduling, network bandwidth, encryption cost, game settings, or
-  anti-cheat behavior, makes no FPS or compatibility claim, and trades one busy
-  CPU core while enabled/connected/idle for lower request wake-up latency. That
-  tradeoff is unmeasured. The user reports Counter-Strike 1.6 installed and
+  (service `config.json` + control API + desktop tab) that only shortens the
+  driver bridge's idle wait from a requested 5 ms sleep to a cooperative
+  requested 1 ms sleep when a phone is connected, and adds a UI
+  checklist/guidance. (2026-12-30 later pass: the earlier
+  `thread::yield_now()` busy loop was replaced by `thread::sleep` so Gaming
+  Mode no longer occupies a busy CPU core; actual wake granularity depends on
+  Windows timer resolution and both latency benefit and CPU cost remain
+  unmeasured.) It does **not** change GPU scheduling, network bandwidth,
+  encryption cost, game settings, or anti-cheat behavior and makes no FPS or
+  compatibility claim. The user reports Counter-Strike 1.6 installed and
   launched from the loopback-iSCSI-mounted disk; this is a single user report
   (not a benchmark or compatibility guarantee), and the kernel-driver disk
   path remains unverified. The field run had `gaming_mode=false`, so it does
@@ -82,6 +85,30 @@ exists.
   measured lab output, not 90 displayed FPS. Only a local Windows host smoke
   exists; other hardware/VM measurements are pending (`TEST_RESULTS.md` section
   10.23).
+- **Game FPS Monitor (2026-12-30) measures real Present-call cadence only, not
+  GPU frame time or display scanout.** The service-owned ETW real-time session
+  `HyperDriveXFpsMonitor` consumes event-ID-filtered `Microsoft-Windows-DXGI`
+  (`Present_Start`, `PresentMultiplaneOverlay_Start`) and
+  `Microsoft-Windows-D3D9` (`Present_Start`) events, ignores
+  `DXGI_PRESENT_TEST`, and aggregates per-PID Present timestamps over a rolling
+  2000 ms window (max 256 processes, max 4096 timestamps per process, stale
+  prune 10 s; average FPS, average frame interval, and 1% low from the slowest
+  1% of intervals require at least 2 samples). It starts only on explicit
+  `Start FPS monitor`, polls about once per second only while the Game
+  Optimizer tab is active/connected/running without an in-flight request, and
+  stops on Stop, tab leave, disconnect, window close, or service shutdown. Only
+  applications presenting through DXGI (D3D10/11/12) or D3D9 are visible;
+  Vulkan, OpenGL, captured/overlay content, and some exclusive/protected paths
+  can be missing or undercounted. There is no injection, hooking, frame
+  generation, or anti-cheat bypass, and no FPS value is invented (missing data
+  is shown as `measuring`). ETW real-time sessions require the LocalSystem
+  service account or an elevated administrator; non-Windows platforms and
+  failed starts return an honest `fps_monitor_unavailable` error. This host
+  only verified non-elevated failure behavior (`access denied (error 5)`), the
+  no-session/no-leak cleanup, unit-tested aggregation, and the desktop card
+  smoke; the elevated/LocalSystem positive capture path with a real presenting
+  game/app, real-game FPS comparison, and ETW CPU/memory overhead remain
+  unverified (`TEST_RESULTS.md` section 10.24).
 
 ## 2. Windows service, desktop, and installer
 
@@ -229,6 +256,17 @@ exists.
     has not been exercised on a mounted phone disk. Frame Generation Lab uses
     its own canvas only, works disconnected from the service, and is not a
     game-overlay or external-game feature (`TEST_RESULTS.md` section 10.23).
+  - Later-pass note (2026-12-30): desktop now has 30 unit tests (adds
+    `fps_monitor` 4 and updates the Game Optimizer card/wake lifecycle; 415
+    workspace tests pass). Local release UI smoke against a non-elevated
+    console service rendered the `Game FPS Monitor (ETW present cadence)` card
+    with `IDLE` and disabled Start when no status was available; no live
+    positive FPS rows were verified. The unconditional 150 ms repaint loop was
+    removed in favor of scheduled wakes (auto-refresh, FPS polling/retry,
+    FrameLab repaint, worker/Phone Resources events), and disconnect/window
+    close performs a best-effort monitor stop with a 500 ms wait before worker
+    exit. No live-service/real-game desktop FPS integration test exists
+    (`TEST_RESULTS.md` section 10.24).
   - Secrets are zeroized on clear/drop/token auth, but diagnostic/log clipboard
     exports intentionally contain service logs and status and should be shared
     with care.
@@ -724,9 +762,15 @@ exists.
   HDP connection mutex. Performance is expected to be modest; no optimization
   should be claimed without benchmarks. Cache/queue defaults and the service's
   reused request buffer / 250 ms idle state poll are unmeasured.
-- Gaming Mode's `thread::yield_now()` idle loop keeps one CPU core busy while
-  enabled, connected, and idle; the latency benefit and CPU/battery cost are
-  unmeasured and must be benchmarked before any performance claim.
+- Earlier Gaming Mode builds used a `thread::yield_now()` idle loop that kept
+  one CPU core busy while enabled, connected, and idle. Later-pass note
+  (2026-12-30): the bridge now requests a cooperative `thread::sleep(1 ms)`
+  instead of 5 ms when Gaming Mode is enabled and a phone is connected, so
+  there is no busy core; actual sleep granularity depends on Windows timer
+  resolution. The latency benefit and CPU/battery cost are still unmeasured
+  and must be benchmarked before any performance claim. The desktop's
+  unconditional 150 ms repaint loop was also removed; scheduled wakes remain
+  for auto-refresh/FPS polling/FrameLab/worker events.
 - The 2026-12-30 Frame Generation Lab numbers are local lab-canvas
   measurements only: on this Windows host at 2x (30 source FPS, target 60 FPS)
   the lab reported displayed `60.0 FPS`, generated `30.0-30.2 FPS`, `6`
@@ -736,6 +780,10 @@ exists.
   (latest-due-slot scheduling phase-locked onto intermediate sub-phases).
   These are not game FPS, not external-game frame generation, and not
   storage/transport/phone-GPU benchmarks; no general performance claim follows.
+- The ETW FPS monitor's own CPU/memory cost while running is unmeasured and it
+  runs only when explicitly started; there is no benchmark comparing its
+  Present-call cadence readings with PresentMon or a game's built-in counter,
+  and no evidenced performance claim is made from it.
 
 ## 9. Build and test environment
 
@@ -832,3 +880,24 @@ exists.
   temporary PC folders and the frame lab, not a real phone disk, live service
   backend, external game, VM, Android build, or production signing
   (`TEST_RESULTS.md` section 10.23).
+- Later-pass note (2026-12-30): adding the service ETW FPS monitor
+  (`windows/service/src/present_monitor.rs`, `windows-sys` ETW APIs) and the
+  desktop `fps_monitor` view plus Gaming Mode 1 ms sleep change brings the
+  local workspace total to **415 passed, 0 failed, 0 ignored** (desktop 30:
+  `fps_monitor` 4, `frame_lab` 5, `phone_resources` 8, main 13; service lib 30
+  incl. 11 `present_monitor` tests and the Gaming Mode idle-sleep test; runtime
+  integration 12). `cargo fmt --all -- --check`, workspace clippy with
+  `-D warnings`, and workspace tests pass. `cargo build --release -p
+  hyperdrive-service -p hyperdrive-desktop` produced
+  `target/release/hyperdrive-service.exe` = 2,980,352 bytes (SHA-256
+  `5DA6BE7625BEFAA0325D26CC94D904A6584662BFB598F22EAD18986C789A32F7`) and
+  `target/release/hyperdrive-desktop.exe` = 14,846,464 bytes (SHA-256
+  `26BA0E05748ABF757E420A87D2CC6C05706E37433785E2F59A19DED51411F8B0`).
+  Non-elevated console API smoke returned `fps_monitor_unavailable` (`access
+  denied (error 5)`) and left no ETW session; local release UI smoke rendered
+  the FPS card while disconnected. The elevated/LocalSystem positive ETW path
+  with a real DXGI/D3D9 presenting app/game, real-game FPS capture, and ETW
+  resource overhead remain unverified locally, as do all prior real-phone/APK/
+  Keystore, mounted-disk, VM/driver/SCSI/I/O, Microsoft iSCSI Initiator raw
+  evidence/benchmarks, production signing/HLK/update, and independent review
+  items (`TEST_RESULTS.md` section 10.24).

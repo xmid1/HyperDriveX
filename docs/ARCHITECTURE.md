@@ -127,7 +127,29 @@ palette, lab metrics (2x: displayed 60.0 FPS, generated 30.0-30.2 FPS; 3x on a
 Phone Resources temporary-folder tasks. Real phone pairing/APK/Keystore/phone
 disk, phone-side compression, VM rerun, external-game frame generation,
 production signing, and independent security review remain unverified
-(`TEST_RESULTS.md` section 10.23).
+(`TEST_RESULTS.md` section 10.23). Seventh later-pass note (2026-12-30): the
+service now hosts an explicit, user-started ETW present-cadence FPS monitor
+(`windows/service/src/present_monitor.rs`; session `HyperDriveXFpsMonitor`,
+DXGI/D3D9 Present events only, rolling 2000 ms per-PID aggregation, bounded
+state, honest `fps_monitor_unavailable` on failure/non-Windows) and exposes
+`StartFpsMonitor`/`StopFpsMonitor`/`FpsMonitorStatus` over the loopback API;
+the desktop gains a `Game FPS Monitor (ETW present cadence)` card that polls
+only on the active connected tab while running, never calls ETW itself, and
+never estimates FPS. Gaming Mode now requests a cooperative 1 ms idle sleep
+instead of 5 ms (no busy CPU core), and the desktop's unconditional 150 ms
+repaint loop was replaced with scheduled wakes. Local fmt/clippy/workspace
+tests pass (**415 passed**, 0 failed, 0 ignored; desktop 30, service lib 30,
+runtime 12); release binaries are `hyperdrive-service.exe` = 2,980,352 bytes
+(SHA-256
+`5DA6BE7625BEFAA0325D26CC94D904A6584662BFB598F22EAD18986C789A32F7`) and
+`hyperdrive-desktop.exe` = 14,846,464 bytes (SHA-256
+`26BA0E05748ABF757E420A87D2CC6C05706E37433785E2F59A19DED51411F8B0`). The
+elevated/LocalSystem positive ETW capture path with a real presenting game/app,
+real-game FPS comparison, and ETW CPU/memory cost remain unverified (local
+smoke covered only the honest non-elevated failure, no leaked session, and
+the disconnected UI card); all prior pending real-phone/APK/Keystore,
+mounted-disk, VM/driver/iSCSI, production signing/HLK, and independent-review
+items remain pending (`TEST_RESULTS.md` section 10.24).
 
 Date: 2026-12-20
 
@@ -375,11 +397,37 @@ Truncated packets that still expose a nonzero request ID are completed with
 0 are logged and dropped. **Gaming Mode** (`gaming_mode` in `config.json`,
 `SetGamingMode` / `set_gaming_mode` over the control API, shown in
 `StatusReport.gaming_mode`) is a persisted low-latency polling hint: when
-enabled and a phone is connected, the idle bridge wait uses
-`thread::yield_now()` instead of a 5 ms sleep. That trades one busy CPU core
-while idle for lower wake-up latency; it makes no FPS, bandwidth, GPU, or
-anti-cheat claim and has not been benchmarked. Only `driver_ioctl.rs` and
-`main.rs` contain `unsafe`; the rest of the service is `forbid(unsafe_code)`.
+enabled and a phone is connected, the idle bridge wait requests a cooperative
+`thread::sleep` of 1 ms instead of the normal 5 ms (later-pass note
+2026-12-30: the earlier `thread::yield_now()` busy spin was removed, so there
+is no busy CPU core). It makes no FPS, bandwidth, GPU, or anti-cheat claim,
+actual wake granularity depends on Windows timer resolution, and it has not
+been benchmarked. Only `driver_ioctl.rs`, `main.rs`, and the scoped Windows ETW
+backend in `present_monitor.rs` contain `unsafe`; the rest of the service is
+`forbid(unsafe_code)`.
+
+The **FPS monitor** (`present_monitor.rs` + `runtime.rs`; control commands
+`StartFpsMonitor`, `StopFpsMonitor`, `FpsMonitorStatus`) is a service-owned
+real-time ETW consumer. It creates session `HyperDriveXFpsMonitor` only on an
+explicit start request, enables event-ID-filtered `Microsoft-Windows-DXGI`
+(`Present_Start` 42, `PresentMultiplaneOverlay_Start` 55) and
+`Microsoft-Windows-D3D9` (`Present_Start` 1) providers (`FilterIn=1`, count,
+ids filter layout), and consumes those events on a dedicated thread with a
+bounded real-time buffer configuration (`Wnode.ClientContext=1`,
+`BufferSize=64`, `MinimumBuffers=32`, `MaximumBuffers=1024`, `FlushTimer=1`).
+The pure aggregator ignores `DXGI_PRESENT_TEST` (`Flags & 1`), records present
+timestamps per PID over a rolling 2000 ms window, caps tracking at 256
+processes and 4096 timestamps per process, prunes stale entries after 10 s,
+and computes average FPS, average frame interval, and 1% low from the slowest
+1% of intervals once at least 2 samples exist in the window. Process display
+names resolve lazily outside the aggregation lock through a small bounded
+cache. Stop/shutdown disables providers, stops the trace, closes the handle,
+and joins the consumer; the monitor is also stopped on runtime shutdown. On
+non-Windows or on ETW start failure the runtime returns `FpsMonitorUnavailable`
+(code `fps_monitor_unavailable`) and records `last_error`; it never fabricates
+FPS. Local verification is unit/integration tests plus a non-elevated
+`access denied (error 5)` smoke; the elevated/LocalSystem positive capture
+path is unverified (`TEST_RESULTS.md` section 10.24).
 
 The **iSCSI target** (`windows/iscsi` + `windows/service/src/iscsi.rs`) is
 wired into the runtime and CLI. `--iscsi` enables the target for the current
@@ -425,8 +473,24 @@ attach steps, a copyable `iscsicli` command block generated from the live
 listen address and target IQN (`iscsi_setup_commands`), and an explicit warning
 that real Microsoft Initiator/NTFS use is unverified by the local build
 environment; the Dashboard adds an iSCSI summary card, diagnostics lines, and
-an `Open Game Optimizer` action. The app has 26 unit tests plus local UI smoke;
+an `Open Game Optimizer` action. The app has 30 unit tests plus local UI smoke
+(2026-12-30 later pass adds `fps_monitor` 4 tests and the FPS monitor card);
 there is still no automated UI integration test against a live service/phone.
+
+The **Game FPS Monitor** view (`windows/desktop/src/fps_monitor.rs`) is a
+display-only client of the service ETW monitor: the desktop `#![forbid(unsafe_code)]`
+crate never calls ETW and never estimates FPS. On entering Game Optimizer it
+fetches `fps_monitor_status`; `Start FPS monitor`/`Stop FPS monitor` send the
+corresponding control commands, and polling runs at ~1 s only while the tab is
+visible, the service is connected, the monitor is running, and no control
+request is in flight. Rows sort by presented FPS descending (unmeasured rows
+last), then case-insensitive name/exact name/PID, and missing values render as
+`measuring`. Leaving the tab, disconnecting, window close, or service shutdown
+stops the monitor; disconnect/window close uses a best-effort `StopFpsMonitor`
+with a bounded 500 ms ack wait through the worker's shutdown command. Desktop
+wakeups are scheduled only for auto-refresh due time, FPS status polling/retry,
+FrameLab repaint, and worker/Phone Resources events (the old unconditional
+150 ms repaint loop was removed).
 
 `apply_theme` writes the custom palette into both egui theme slots with
 `set_visuals_of(Theme::Dark/Light)` and pins the explicit choice with
@@ -718,8 +782,13 @@ memory, long-run stability. Bounded queues and backpressure are mandatory. The
 driver queues up to 64 requests in FIFO order, the service bridge reuses one
 request buffer and polls device state at most every 250 ms while idle, while
 the connection still handles one in-flight operation at a time; large
-operations are split at negotiated limits. Gaming Mode's `yield_now` idle wait
-trades one busy CPU core for wake-up latency. The iSCSI path adds loopback TCP,
+operations are split at negotiated limits. Gaming Mode's idle wait requests a
+cooperative 1 ms sleep instead of 5 ms while connected (no busy CPU core; wake
+granularity depends on Windows timer resolution; unmeasured). The desktop
+schedules repaints only when needed instead of a fixed 150 ms loop, and the
+ETW FPS monitor's consumer thread runs only after explicit user start with
+bounded buffers/state; its CPU/memory cost has not been measured. The iSCSI
+path adds loopback TCP,
 CRC-32C digests, PDU/SCSI parsing, sequential SCSI execution per connection,
 and the shared HDP connection mutex on top of the same single-in-flight HDP
 connection; large SCSI transfers are split at phone/HDP limits. No performance
@@ -791,6 +860,16 @@ rates, no external-game capture/injection); desktop 26 / workspace **398**
 tests pass, and local UI smoke was limited to this host
 (`TEST_RESULTS.md` section 10.23). Real-phone/APK/mounted-disk verification,
 VM rerun, external-game frame generation, and benchmarks remain open.
+Later-pass note (2026-12-30): the service-side ETW present-cadence FPS monitor
+(explicitly started, DXGI/D3D9 only, bounded rolling aggregation, honest
+`fps_monitor_unavailable`) and Gaming Mode's cooperative 1 ms sleep are
+implemented; desktop 30 / workspace **415** tests pass, and local smoke
+covered non-elevated ETW start failure (no leaked session) plus the
+disconnected FPS card (`TEST_RESULTS.md` section 10.24). The elevated/
+LocalSystem positive ETW path with a real presenting app/game, real-game FPS
+comparison, ETW resource overhead, real-phone/APK/mounted-disk verification,
+VM rerun, external-game frame generation, storage/transport benchmarks, and
+all prior pending driver/signing/security-review items remain open.
 
 ## 14. Principal risks
 

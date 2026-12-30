@@ -2709,3 +2709,132 @@ anti-cheat/DRM bypass exists or was tested, and its measurements are lab-side
 canvas rates (with visible ghosting and 60 Hz presentation caps), not game FPS
 or a game-compatibility/performance guarantee. All previously pending items in
 sections 10.14-10.22 remain pending.
+
+### 10.24 Service-side ETW FPS monitor, Gaming Mode idle-sleep fix, and desktop wake scheduling (2026-12-30; local host only, elevated positive ETW path unverified)
+
+On the primary Windows development host (non-administrator Medium-integrity
+shell; no installed/running `HyperDriveXService`; no elevated session and no
+running DXGI/D3D9 game), the service and desktop gained the following:
+
+- `shared/control-api/src/lib.rs`: new constants/commands/types
+  `DEFAULT_FPS_MONITOR_SESSION_NAME` (`HyperDriveXFpsMonitor`),
+  `DEFAULT_FPS_MONITOR_WINDOW_MS` (`2000`), `StartFpsMonitor`,
+  `StopFpsMonitor`, `FpsMonitorStatus`, `ProcessFpsSummary`, and
+  `FpsMonitorStatus` (default-compatible serde). Tests include the nested
+  control wire format `{"id":1,"command":{"command":"status"}}` and rejection
+  of flat payloads, plus FPS status serialization/round-trip.
+- `windows/service/src/present_monitor.rs` (new; scoped `unsafe` only in the
+  `#[cfg(windows)]` ETW backend): service-owned explicit real-time ETW session
+  `HyperDriveXFpsMonitor` created only on start, event-ID-filtered
+  `Microsoft-Windows-DXGI`
+  `{CA11C036-0102-4A2D-A6AD-F03CFED5D3C9}` IDs 42/55
+  (`Present_Start`, `PresentMultiplaneOverlay_Start`) and
+  `Microsoft-Windows-D3D9` `{783ACA0A-790E-4D7F-8451-AA850511C6B9}` ID 1
+  (`Present_Start`), `FilterIn=1` event-id filter words, and real-time buffer
+  settings `Wnode.ClientContext=1`, `BufferSize=64`, `MinimumBuffers=32`,
+  `MaximumBuffers=1024`, `FlushTimer=1`. The pure aggregator ignores
+  `DXGI_PRESENT_TEST` (`Flags & 1` at the pointer-sized payload offset),
+  aggregates real Present timestamps per PID over a rolling 2000 ms window,
+  caps tracking at 256 processes and 4096 timestamps per process, prunes stale
+  entries after 10 s, and computes average FPS, average frame interval, and 1%
+  low from the slowest 1% of intervals only when at least 2 samples exist in
+  the window. Stop order disables providers, calls
+  `ControlTraceW(..., STOP)`, closes the trace handle, and joins the consumer
+  thread. Non-Windows platforms return an honest `FpsMonitorUnavailable`
+  (code `fps_monitor_unavailable`); ETW start failures surface the OS error,
+  including the non-elevated `access denied (error 5)` explanation. No
+  injection, hooking, frame generation, or anti-cheat interaction exists.
+- `windows/service/src/{runtime.rs,error.rs,main.rs,lib.rs}` and
+  `windows/service/Cargo.toml`: runtime owns a `PresentMonitor`, exposes
+  `fps_monitor_status`, `start_fps_monitor`, `stop_fps_monitor`, handles the
+  new control commands, and stops the monitor on service shutdown. The monitor
+  is never auto-started. `windows/service/tests/runtime.rs` adds
+  `fps_monitor_is_not_auto_started_and_reports_honest_status`.
+- `windows/service/src/driver_ioctl.rs`: the old Gaming Mode
+  `thread::yield_now()` busy spin was replaced by `idle_poll_interval`, which
+  returns a cooperative `thread::sleep` request of 1 ms only when Gaming Mode
+  is enabled and a phone is connected, and 5 ms otherwise. Unit test
+  `gaming_mode_shortens_idle_sleep_only_when_connected` asserts 5/5/5/1 ms and
+  that the Gaming interval is greater than zero. Actual sleep granularity
+  depends on Windows timer resolution; no busy CPU core remains. Gaming Mode
+  logs and UI copy were updated to match.
+- `windows/desktop/src/fps_monitor.rs` (new; desktop crate remains
+  `#![forbid(unsafe_code)]`): display-only client state, formatting helpers
+  that never invent values (missing/non-finite render as `measuring`),
+  FPS-descending/name/PID sorting, top-process selection/pruning, and UI for
+  the `Game FPS Monitor (ETW present cadence)` card with an explanation and
+  explicit limits. The desktop never calls ETW and never estimates FPS.
+- `windows/desktop/src/main.rs`: Game Optimizer renders the FPS monitor card;
+  `Start FPS monitor` sends `StartFpsMonitor`, `Stop FPS monitor` sends
+  `StopFpsMonitor`, and initial/periodic status polling (~1 s) occurs only
+  while the Game Optimizer tab is active, the service is connected, the
+  monitor is running, and no control request is in flight. The monitor is
+  stopped on Stop, leaving the tab, disconnect, window close, and service
+  shutdown; disconnect/window close sends a best-effort `StopFpsMonitor`
+  through `WorkerCommand::Shutdown { final_command, done }` with a bounded
+  500 ms ack wait before the worker exits. The unconditional 150 ms repaint
+  loop was removed; repaints are scheduled only for auto-refresh due time,
+  FPS polling/retry, FrameLab's own repaint, and worker/Phone Resources
+  events. Gaming Mode UI copy now says 1 ms cooperative sleep / no busy CPU
+  core and notes Windows timer-resolution dependence.
+
+Commands run locally (2026-12-30):
+
+- `cargo fmt --all -- --check`: PASS.
+- `cargo clippy --workspace --all-targets -- -D warnings`: PASS.
+- `cargo test --workspace`: PASS, **415 passed, 0 failed, 0 ignored**.
+  `hyperdrive-desktop` has **30** tests: `fps_monitor` 4 (formatting helpers,
+  process sorting, status application/selection pruning, start/failure flags),
+  `frame_lab` 5, `phone_resources` 8, and main 13. Service library tests are
+  30 (including 11 `present_monitor` tests covering filter words,
+  classification/malformed events, rolling-window aggregation, 1% low,
+  out-of-order/eviction/name handling, initial status/idempotent stop, and
+  non-Windows honest failure; plus the Gaming Mode idle-sleep unit test) and
+  service runtime integration tests are 12.
+- `cargo build --release -p hyperdrive-service -p hyperdrive-desktop`: PASS.
+  `target/release/hyperdrive-service.exe` = **2,980,352 bytes**, SHA-256
+  `5DA6BE7625BEFAA0325D26CC94D904A6584662BFB598F22EAD18986C789A32F7`;
+  `target/release/hyperdrive-desktop.exe` = **14,846,464 bytes**, SHA-256
+  `26BA0E05748ABF757E420A87D2CC6C05706E37433785E2F59A19DED51411F8B0`.
+
+Non-elevated console control-API smoke (isolated temporary `--data-dir` outside
+the repo, `--bind-addr 127.0.0.1:47613`, release service):
+
+- `fps_monitor_status` initial result: `running:false`, `supported:true`,
+  `session_name:"HyperDriveXFpsMonitor"`, `window_ms:2000`, `processes:[]`,
+  zero counters.
+- `start_fps_monitor` returned an error with code `fps_monitor_unavailable`
+  and message ``FPS monitor unavailable: could not start ETW session
+  `HyperDriveXFpsMonitor` (access denied (error 5): ETW real-time sessions
+  require the LocalSystem service account or an elevated administrator)``.
+- Subsequent `fps_monitor_status` reported `running:false` with `last_error`
+  set to that reason and zero counters; `stop_fps_monitor` succeeded
+  idempotently (also after stop).
+- `logman query -ets HyperDriveXFpsMonitor` found no session after the failed
+  start/stop, confirming no leaked ETW session; `logs` showed the controlled
+  failure path; the service exited with code 0 on `stop`.
+
+Release desktop UI smoke (connected to that console service on an isolated
+temporary data dir, physical display automation, processes/temp state cleaned
+up afterward):
+
+- Game Optimizer rendered the new `Game FPS Monitor (ETW present cadence)`
+  card with the `IDLE` badge, explanation and limitations text, and disabled
+  `Start FPS monitor` when disconnected/no status was available. No panic
+  occurred. Real per-process FPS rows could not be captured because the host
+  is non-elevated and no presenting game was run.
+
+Scope and limits: this is local unit/integration/API/UI-card evidence plus the
+honest non-elevated ETW failure path only. The elevated or `LocalSystem` ETW
+real-time positive capture path with a real DXGI/D3D9 presenting application
+or game was **not** verified; Present-call cadence was not compared with
+PresentMon or a game counter; ETW CPU/memory overhead was not measured; no
+real-game FPS capture exists. Present-call cadence is not GPU frame time,
+rendering throughput, or display scanout, and Vulkan/OpenGL/overlay/captured/
+protected paths can be missing or undercounted. Gaming Mode's 1 ms sleep
+latency/CPU/battery benefit remains unmeasured. All prior pending items in
+sections 10.14-10.23 remain pending: real phone pairing/APK/Keystore/JNI/
+`CONFIGURE_DEVICE`, SCSI/disk/NTFS/Driver Verifier, raw VM diagnostics, real
+Microsoft iSCSI Initiator evidence/benchmarks, production
+signing/attestation/HLK/updates, Linux/cross-platform CI rerun, and independent
+security review.

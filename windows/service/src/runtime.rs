@@ -12,9 +12,10 @@ use hdp::payload::SESSION_FLAG_ALLOW_TRIM;
 use hdp::session::{ClientConfig, SessionState, Timeouts};
 use hyperdrive_control_api::{
     ConnectResult, ConnectionSummary, ControlCommand, DisconnectResult, DriverBridgeStatus,
-    GamingModeResult, IscsiStatus, IscsiToggleResult, PairResult, PairedServerSummary, PingResult,
-    RemoteFlushResult, RemoteReadResult, RemoteUnmapResult, RemoteWriteResult, StatusReport,
-    VaultFlushResult, VaultReadResult, VaultTrimResult, VaultWriteResult,
+    FpsMonitorStatus, GamingModeResult, IscsiStatus, IscsiToggleResult, PairResult,
+    PairedServerSummary, PingResult, RemoteFlushResult, RemoteReadResult, RemoteUnmapResult,
+    RemoteWriteResult, StatusReport, VaultFlushResult, VaultReadResult, VaultTrimResult,
+    VaultWriteResult,
 };
 use hyperdrive_iscsi::{
     BlockBackend, IscsiServer, ServerConfig as IscsiServerConfig, ServerError as IscsiServerError,
@@ -42,6 +43,7 @@ use crate::paired::{
     load_paired, normalize_server_name, save_paired, upsert_pairing, PairedServerRecord,
 };
 use crate::pairing::pair_with_offer;
+use crate::present_monitor::PresentMonitor;
 use crate::vault::{VaultCreateParams, VaultKeyMode, VaultManager};
 
 /// Maximum number of blocks accepted in a single remote or vault I/O request.
@@ -112,6 +114,7 @@ pub struct Runtime {
     gaming_mode: AtomicBool,
     iscsi_backend: Arc<ServiceIscsiBackend>,
     iscsi: Mutex<IscsiRuntimeState>,
+    fps_monitor: PresentMonitor,
 }
 
 impl fmt::Debug for Runtime {
@@ -184,6 +187,7 @@ impl Runtime {
                 server: None,
                 error: None,
             }),
+            fps_monitor: PresentMonitor::new(),
         };
         if iscsi_enabled {
             runtime.start_iscsi_at_boot();
@@ -370,11 +374,49 @@ impl Runtime {
         updated.save_to(&self.paths.config_file())?;
         self.gaming_mode.store(enabled, Ordering::SeqCst);
         self.logger.info(if enabled {
-            "gaming mode enabled (driver bridge idle polls yield instead of sleeping)"
+            "gaming mode enabled (driver bridge idle polls request a 1 ms sleep instead of the normal 5 ms sleep while connected)"
         } else {
             "gaming mode disabled"
         });
         Ok(GamingModeResult { enabled })
+    }
+
+    /// Returns the FPS monitor state without starting it.
+    #[must_use]
+    pub fn fps_monitor_status(&self) -> FpsMonitorStatus {
+        self.fps_monitor.status()
+    }
+
+    /// Starts the service-side ETW FPS monitor on explicit request. Idempotent
+    /// while already running; cleans a stale session before a fresh start.
+    pub fn start_fps_monitor(&self) -> Result<FpsMonitorStatus, ServiceError> {
+        let status = self.fps_monitor.start()?;
+        self.logger.info(format!(
+            "fps monitor started (ETW session `{}`, {}-window present-call cadence)",
+            status.session_name, status.window_ms
+        ));
+        Ok(status)
+    }
+
+    /// Stops the FPS monitor if running and returns its final status snapshot.
+    pub fn stop_fps_monitor(&self) -> FpsMonitorStatus {
+        let was_running = self.fps_monitor.is_running();
+        let status = self.fps_monitor.stop();
+        if was_running {
+            self.logger.info("fps monitor stopped");
+        }
+        status
+    }
+
+    /// Stops the FPS monitor during service shutdown without logging a stop
+    /// when no session was running.
+    pub fn shutdown_fps_monitor(&self) {
+        let was_running = self.fps_monitor.is_running();
+        self.fps_monitor.shutdown();
+        if was_running {
+            self.logger
+                .info("fps monitor stopped during service shutdown");
+        }
     }
 
     /// Returns whether the iSCSI target is enabled in runtime state.
@@ -795,6 +837,9 @@ impl Runtime {
             }
             ControlCommand::SetGamingMode { enabled } => to_value(self.set_gaming_mode(enabled)?),
             ControlCommand::SetIscsi { enabled } => to_value(self.set_iscsi(enabled)?),
+            ControlCommand::StartFpsMonitor => to_value(self.start_fps_monitor()?),
+            ControlCommand::StopFpsMonitor => to_value(self.stop_fps_monitor()),
+            ControlCommand::FpsMonitorStatus => to_value(self.fps_monitor_status()),
         }
     }
 

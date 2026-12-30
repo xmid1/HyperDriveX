@@ -24,6 +24,7 @@ pub mod legacy;
 pub mod logging;
 pub mod paired;
 pub mod pairing;
+pub mod present_monitor;
 pub mod runtime;
 pub mod vault;
 

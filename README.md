@@ -28,8 +28,11 @@ a Windows computer as the virtual disk host.
 >   format-v2 local
 >   vault (Argon2id password or DPAPI-wrapped random key), an optional
 >   driver-bridge loop with live diagnostics, a persisted **Gaming Mode**
->   setting (a low-latency driver-bridge polling hint; no FPS or anti-cheat
->   claims), and an optional **loopback iSCSI target** (`windows/iscsi` +
+>   setting (a low-latency driver-bridge polling hint that requests a 1 ms
+>   cooperative idle sleep instead of 5 ms; no busy CPU core), a service-side
+>   **ETW present-cadence FPS monitor** (explicitly started from Game
+>   Optimizer; no FPS claims for Gaming Mode), and an optional **loopback
+>   iSCSI target** (`windows/iscsi` +
 >   service backend) that exports the paired phone's disk to the in-box Windows
 >   iSCSI Initiator without installing a kernel driver or test-signing;
 > - a redesigned Windows desktop app (`windows/desktop`, `eframe`/`egui` 0.38
@@ -189,6 +192,74 @@ a Windows computer as the virtual disk host.
 > compression, a mounted phone disk, VM rerun, external-game frame generation,
 > production signing, and independent security review remain unverified
 > (`docs/TEST_RESULTS.md` section 10.23).
+>
+> **Later-pass status (2026-12-30, FPS monitor and Game Optimizer resource
+> pass):**
+>
+> - **Game FPS Monitor (ETW present cadence):** Game Optimizer now exposes a
+>   real, service-side **Game FPS Monitor (ETW present cadence)** card. The
+>   service owns an explicit real-time ETW session `HyperDriveXFpsMonitor`
+>   (started only when the user presses `Start FPS monitor`) that consumes
+>   only event-ID-filtered `Microsoft-Windows-DXGI` `Present_Start` /
+>   `PresentMultiplaneOverlay_Start` events and `Microsoft-Windows-D3D9`
+>   `Present_Start`, ignores `DXGI_PRESENT_TEST`, and aggregates real Present
+>   calls per PID over a rolling 2000 ms window (average FPS, average frame
+>   interval, and 1% low from the slowest 1% of Present intervals; metrics
+>   appear only with at least 2 samples in the window). The desktop never
+>   calls ETW and never estimates FPS: it talks over the loopback control API
+>   (`start_fps_monitor`, `stop_fps_monitor`, `fps_monitor_status`), polls
+>   about once per second only while the Game Optimizer tab is visible, the
+>   service is connected, the monitor is running, and no request is in
+>   flight, and stops the monitor on Stop, tab leave, disconnect, window
+>   close, or service shutdown. Limits: this is Present-call cadence, not GPU
+>   frame time, rendering throughput, or monitor scanout; only DXGI
+>   (D3D10/11/12) and D3D9 Present paths are visible (Vulkan, OpenGL, captured/
+>   overlay content, and some exclusive/protected paths can be missing or
+>   undercounted); it uses no injection, hooking, frame generation, or
+>   anti-cheat bypass. All tracked state is bounded (max 256 processes, 4096
+>   timestamps per process, stale prune 10 s, rolling 2000 ms window). ETW
+>   real-time sessions require the `LocalSystem` service account or an
+>   elevated administrator; other platforms or failures return an honest
+>   `fps_monitor_unavailable` error and the UI shows the error instead of
+>   inventing numbers.
+> - **Game Optimizer resource fix:** Gaming Mode no longer calls
+>   `thread::yield_now()` in a tight loop. The driver bridge now uses a
+>   cooperative `thread::sleep` request of 1 ms (instead of the normal 5 ms)
+>   only when Gaming Mode is enabled and a phone is connected; there is no
+>   busy CPU core. It changes no bandwidth, GPU, encryption, or anti-cheat
+>   behavior, the latency/CPU benefit remains unmeasured, and actual wake
+>   granularity depends on Windows timer resolution; UI copy was updated
+>   accordingly.
+> - **Desktop wakeups and lifecycle:** the unconditional 150 ms repaint loop
+>   was removed. The desktop now schedules wakes only for due auto-refresh,
+>   FPS status polling/retry, FrameLab's own repaint, and worker/Phone
+>   Resources events; disconnect/window close sends a best-effort
+>   `StopFpsMonitor` with a bounded wait before worker shutdown.
+> - **Local validation (2026-12-30):** `cargo fmt --all -- --check`, `cargo
+>   clippy --workspace --all-targets -- -D warnings`, and `cargo test
+>   --workspace` pass with **415 passed, 0 failed, 0 ignored** (desktop 30:
+>   `fps_monitor` 4, `frame_lab` 5, `phone_resources` 8, main 13; service lib
+>   30 incl. `present_monitor` 11 and the Gaming Mode sleep test; runtime
+>   integration 12). `cargo build --release -p hyperdrive-service -p
+>   hyperdrive-desktop` produced `target/release/hyperdrive-service.exe` =
+>   2,980,352 bytes, SHA-256
+>   `5DA6BE7625BEFAA0325D26CC94D904A6584662BFB598F22EAD18986C789A32F7`, and
+>   `target/release/hyperdrive-desktop.exe` = 14,846,464 bytes, SHA-256
+>   `26BA0E05748ABF757E420A87D2CC6C05706E37433785E2F59A19DED51411F8B0`.
+>   Non-elevated console control-API smoke on an isolated temp data dir
+>   confirmed initial stopped/empty status, controlled
+>   `fps_monitor_unavailable` (`access denied (error 5)`) on
+>   `start_fps_monitor`, `last_error` reporting, idempotent stop, no leaked
+>   ETW session (`logman query -ets HyperDriveXFpsMonitor` found none), and
+>   exit 0; release desktop UI smoke against that console service rendered
+>   the `Game FPS Monitor (ETW present cadence)` card with `IDLE` and
+>   disabled Start without status and no panic. **Unverified:** the positive
+>   elevated/`LocalSystem` ETW capture path with a real DXGI/D3D9 presenting
+>   app or game, real-game FPS comparison, and ETW CPU/memory overhead (no
+>   elevated service or presenting app was run here); all prior pending
+>   real-phone/APK/Keystore, mounted-disk, VM/driver/iSCSI, production
+>   signing/HLK, and independent-review items remain pending
+>   (`docs/TEST_RESULTS.md` section 10.24).
 
 ## What exists
 
@@ -268,10 +339,14 @@ a Windows computer as the virtual disk host.
   `hyperdrive-service.exe`. The bridge reuses one request buffer, throttles
   device-state polls to 250 ms while idle, retries a missing device once per
   second, reports live driver diagnostics (`driver_bridge` in `StatusReport`),
-  completes salvageable malformed packets with `INVALID_REQUEST`, and switches
-  its idle wait to `thread::yield_now()` while Gaming Mode is on and a phone is
-  connected (lower wake-up latency at the cost of one busy CPU core while idle).
-  It also hosts the optional loopback iSCSI target: `ServiceConfig` fields
+  completes salvageable malformed packets with `INVALID_REQUEST`, and requests
+  a cooperative 1 ms idle sleep (instead of the normal 5 ms) only while Gaming
+  Mode is on and a phone is connected (no busy CPU core; actual granularity
+  depends on Windows timer resolution). It also hosts the service-side ETW
+  present-cadence FPS monitor (`present_monitor.rs`, explicit real-time session
+  `HyperDriveXFpsMonitor`, bounded per-PID aggregation, honest
+  `fps_monitor_unavailable` outside Windows/elevated contexts) and the optional
+  loopback iSCSI target: `ServiceConfig` fields
   `iscsi_enabled` (default `false`), `iscsi_bind_addr` (default
   `127.0.0.1:3260`), `iscsi_target_name` (default
   `iqn.2026-01.local.hyperdrive:disk0`), and `iscsi_read_only` (default
@@ -286,9 +361,10 @@ a Windows computer as the virtual disk host.
   Resources, Game Optimizer, iSCSI Target, Logs), live iSCSI status/metrics,
   toggle, copyable elevated Windows attach commands, explicit PC-side Phone
   Resources copy/compress/decompress/browse/delete/cache tasks (`flate2` gzip),
-  and Game Optimizer with the Gaming Mode latency preset plus the PC-local
-  experimental Frame Generation Lab. 26 unit tests; local UI smoke evidence is
-  in `docs/TEST_RESULTS.md` section 10.23.
+  and Game Optimizer with the service-side `Game FPS Monitor (ETW present
+  cadence)` card, the Gaming Mode latency preset, and the PC-local
+  experimental Frame Generation Lab. 30 unit tests; local UI smoke evidence is
+  in `docs/TEST_RESULTS.md` sections 10.23-10.24.
 - `tools/virtual-phone`: **test-only** file-backed virtual phone
   (`hyperdrive-virtual-phone`) for local pairing/connect/remote-I/O tests with
   the Windows service, plus `scripts/virtual-phone.ps1`. Plain-file

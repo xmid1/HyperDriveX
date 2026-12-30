@@ -18,6 +18,7 @@
 >   - بناء APK: أفاد المستخدم بنجاحه في Codespaces وتشغيله على الهاتف؛ لم تصل سجلات Gradle/APK الخام بعد، وآخر تعديلات Kotlin لا تزال غير مترجمة على جهاز التطوير هنا.
 >   - مسار الدرايفر `HyperDriveVmd` (غير مُتحقَّق، ولا يحتاجه iSCSI).
 > - **⚠️ لا تشغّل مسار الدرايفر (`HyperDriveVmd`) على جهازك الأساسي.** مسار iSCSI في هذا الدليل **لا يحتاج** درايفر ولا test-signing ولا تعطيل Secure Boot.
+> - **دفعة لاحقة (2026-12-30، مراقب FPS حقيقي وتحسين موارد Game Optimizer):** أُضيفت بطاقة `Game FPS Monitor (ETW present cadence)` داخل `Game Optimizer`. الخدمة تدير جلسة ETW حقيقية صريحة باسم `HyperDriveXFpsMonitor` (لا تبدأ إلا بزر `Start FPS monitor`) وتقرأ أحداث `Microsoft-Windows-DXGI` (`Present_Start`/`PresentMultiplaneOverlay_Start`) و`Microsoft-Windows-D3D9` (`Present_Start`) لكل PID خلال نافذة متحركة 2000 ms، مع تجاهل `DXGI_PRESENT_TEST`، وتعرض متوسط FPS ومتوسط زمن الإطار و`1% low` (تظهر القيم بعد عيّنتين على الأقل)؛ Desktop لا يتصل بـETW ولا يقدّر FPS، بل يستعلم عبر control API كل ثانية تقريباً فقط أثناء فتح القسم ووجود اتصال وتشغيل المراقب وعدم وجود طلب قيد التنفيذ، ويوقفه عند `Stop FPS monitor` أو مغادرة القسم/قطع الاتصال/إغلاق النافذة/إيقاف الخدمة. هذا **قياس Present-call cadence وليس زمن إطار GPU أو scanout**؛ مسارات Vulkan/OpenGL/بعض المحتوى المحمي قد لا تظهر، ولا يوجد injection/hook/anti-cheat bypass. جلسات ETW الحقيقية تحتاج `LocalSystem` (خدمة SCM) أو Administrator مرتفعاً؛ في وضع console غير المرتفع يعيد `fps_monitor_unavailable` بصدق. أُصلح أيضاً استهلاك Gaming Mode: استُبدل `thread::yield_now()` بنوم تعاوني 1 ms بدل 5 ms فقط عند تفعيل Gaming Mode واتصال الهاتف (لا نواة CPU مشغولة)، وأُزيلت حلقة إعادة الرسم غير المشروطة 150 ms من Desktop. محلياً: `cargo fmt --all -- --check` و`cargo clippy --workspace --all-targets -- -D warnings` و`cargo test --workspace` ناجحة (**415 ناجحاً، 0 فاشل، 0 متجاهل**؛ Desktop 30)؛ بُني `hyperdrive-service.exe` (2,980,352 بايت، SHA-256 `5DA6BE7625BEFAA0325D26CC94D904A6584662BFB598F22EAD18986C789A32F7`) و`hyperdrive-desktop.exe` (14,846,464 بايت، SHA-256 `26BA0E05748ABF757E420A87D2CC6C05706E37433785E2F59A19DED51411F8B0`). دخان API غير مرتفع تحقق من `fps_monitor_unavailable` وعدم بقاء جلسة ETW؛ **غير مُتحقَّق:** التقاط ETW إيجابي مرتفع/`LocalSystem` مع لعبة/تطبيق DXGI/D3D9 حقيقي، مقارنة FPS حقيقية، وكلفة CPU/RAM للمراقب. التفاصيل في `docs/TEST_RESULTS.md` القسم 10.24.
 > - **دفعة لاحقة (2026-12-30، Desktop محلياً فقط):** أصبح Desktop يعرض **8 أقسام** بإضافة `Phone Resources` و`Game Optimizer` (وأصبح `Gaming Mode` إعداداً فرعياً داخل `Game Optimizer`). `Phone Resources` تنفّذ مهاماً صريحة على هذا الكمبيوتر فوق مجلد/قرص هاتف مُركَّب يختاره المستخدم: نسخ ملفات من/إلى الهاتف، ضغط/فك ضغط gzip على CPU هذا الكمبيوتر عبر `flate2`، تصفّح/إنشاء مجلد/حذف ملف (مع نافذة تأكيد؛ لا حذف للمجلدات أو الروابط)، وذاكرة `HyperDriveX-Cache` بحصة محدودة (1..=1,048,576 MiB) وإخلاء الأقدم أولاً؛ مسارات نسبية فقط مع رفض traversal/الروابط الرمزية/ملفات `.hdx-part` العالقة، وعامل خلفي واحد متسلسل وسقف 500 عنصر للعرض. **ليست** cache شفافة لويندوز ولا تشغيلاً على CPU الهاتف. `Game Optimizer` يحتفظ بإعداد Gaming Mode الصادق ويضيف `Frame Generation Lab` تجريبياً محلياً على PC فقط (لوحة 320x180 إجرائية، توليد إطارات وسطية بمزج خطي على CPU، 2x/3x/4x، قياس FPS المعروض/المولّد محلياً والـ slots المتخطاة وزمن الحساب)؛ لا يلتقط/يحقن/يتصل بألعاب خارجية ولا يتجاوز anti-cheat ولا يستخدم motion vectors/AI/GPU/الهاتف، وليس ضمان FPS لأي لعبة. أُصلح أيضاً `apply_theme` ليكتب اللوحة المخصصة في فتحتي ثيم egui ويثبّت الثيم المختار. محلياً: `cargo fmt --all -- --check` و`cargo clippy --workspace --all-targets -- -D warnings` و`cargo test --workspace` ناجحة (**398 ناجحاً، 0 فاشل، 0 متجاهل**؛ Desktop 26)؛ بُني `hyperdrive-desktop.exe` (14,751,232 بايت، SHA-256 `9EAAE3EB883450BB5A132580D8EC65066049944E46748AF3C10BD791CAB2D689`) ولم تُعَد بناء ثنائيات الخدمة. دخان واجهة محلي على هذا الجهاز تحقق من الثيم الفاتح/الداكن، مخبر الإطارات 2x (معروض `60.0 FPS`، مولّد `30.0-30.2 FPS`، 6 متخطى، `347 us` متوسط فوق 947 إطاراً) و3x على شاشة 60Hz (معروض `60.0 FPS`، مولّد `60.5 FPS`، 232 متخطى؛ ليس 90 FPS معروضاً)، ومهام Phone Resources على مجلدات مؤقتة. **غير مُتحقَّق:** هاتف حقيقي/APK/Keystore، ضغط أو cache على الهاتف، قرص هاتف مُركَّب فعلياً عبر USB/Wi-Fi، إعادة تشغيل VM، توليد إطارات لألعاب خارجية، وتوقيع إنتاجي/مراجعة أمنية مستقلة؛ التفاصيل في `docs/TEST_RESULTS.md` القسم 10.23.
 
 ---
@@ -57,7 +58,7 @@
 | `docs/INSTALLATION_GUIDE.md` | بناء وتثبيت الخدمة والدرايفر |
 | `docs/SECURITY_MODEL.md` | نموذج التهديد والحدود الأمنية |
 | `docs/KNOWN_LIMITATIONS.md` | القيود المعروفة |
-| `docs/TEST_RESULTS.md` | نتائج الاختبارات الحالية (398 اختباراً؛ أحدث قسم 10.23) |
+| `docs/TEST_RESULTS.md` | نتائج الاختبارات الحالية (415 اختباراً؛ أحدث قسم 10.24) |
 | `.github/workflows/ci.yml` | CI عبر GitHub Actions (مضاف ومُتحقق منه محلياً فقط؛ لم يُشغَّل على GitHub بعد) |
 | `android/README.md` | تفاصيل تطبيق الأندرويد وبناءه |
 | `install.ps1` + `installer/*.ps1` | مثبّتات Windows (تحتاج PowerShell بصلاحيات Admin) |
@@ -511,9 +512,9 @@ cd D:\HyperDriveX
 - **قيود مهمة:** وضع DPAPI مربوط بحساب Windows الذي أنشأ الخزنة (الخدمة المثبتة تعمل كـ `LocalSystem`، ووضع console يعمل بحسابك)؛ لا يمكن فتح خزنة أنشأتها في وضع console من خدمة SCM بالـ DPAPI. استخدم `Password (Argon2id)` إن كنت ستنتقل بين الوضعين.
 - الخزنة المحلية format-v2 مشفرة فعلياً (AES-256-GCM)؛ وعلى الهاتف تُنشئ النسخة الحالية من التطبيق مخازن جديدة مشفّرة format-v2 أيضاً بمفتاح حجم ملفوف بـAndroid Keystore، بينما تبقى المخازن القديمة (format v1) نصية بلا ترحيل تلقائي (تعديلات Kotlin غير مترجمة/غير مختبرة على جهاز هنا).
 
-### 6.4 `Game Optimizer` — إعداد Gaming Mode ومخبر توليد الإطارات (تجريبي محلي)
+### 6.4 `Game Optimizer` — إعداد Gaming Mode ومراقب FPS حقيقي ومخبر توليد الإطارات (تجريبي محلي)
 
-يضم هذا القسم بطاقتين رئيسيتين:
+يضم هذا القسم ثلاث بطاقات رئيسية:
 
 **أ) `Frame Generation Lab (experimental, PC-local)` — يعمل دون اتصال بالخدمة:**
 1. `Source cadence`: اختر 10–60 FPS (مثلاً 30).
@@ -528,10 +529,18 @@ cd D:\HyperDriveX
 - **قياس محلي فعلي (2026-12-30 على شاشة 60Hz):** عند 2x (30 مصدر → هدف 60) ظهر `Displayed FPS` = `60.0` و`Generated FPS` = `30.0–30.2` مع 6 slots متخطاة ومتوسط `347 us` فوق 947 إطاراً مولّداً. عند 3x (هدف 90) ظهر `Displayed FPS` = `60.0` و`Generated FPS` = `60.5` مع **232 slot متخطى** (الجدولة التصقت بمراحل وسطية على شاشة 60Hz)؛ هذا ليس 90 FPS معروضاً.
 - **بصدق:** المخبر للوحة اختبار داخلية فقط؛ لا يلتقط ولا يحقن ولا يعمل overlay داخل ألعاب خارجية (مثل Rocket League)، ولا يتجاوز anti-cheat/DRM، ولا يستخدم motion vectors أو AI أو GPU أو الهاتف، ولا يضمن FPS لأي لعبة. المزج الخطي يسبب ghosting، وتحديث الشاشة/vsync قد يحدّ الإطارات المعروضة، والـ slots المتخطاة لا تُحسب كإطارات مولّدة. الأرقام أعلاه قياسات مخبر محلي وليست FPS لعبة.
 
-**ب) `Gaming Mode latency preset` — يظهر بعد الاتصال بالخدمة:**
+**ب) `Game FPS Monitor (ETW present cadence)` — يتطلب اتصالاً بالخدمة:**
+1. اتصل بالخدمة (`Connect`) ثم افتح `Game Optimizer`؛ بطاقة المراقب تظهر حالة `IDLE`/`STOPPED` مع شرح وحدود القياس. زر `Start FPS monitor` معطّل قبل وجود حالة من الخدمة (أو عند عدم الاتصال).
+2. اضغط `Start FPS monitor`. تبدأ الخدمة جلسة ETW حقيقية صريحة باسم `HyperDriveXFpsMonitor` وتقرأ أحداث العرض `Present_Start`/`PresentMultiplaneOverlay_Start` من `Microsoft-Windows-DXGI` و`Present_Start` من `Microsoft-Windows-D3D9`، وتتجاهل `DXGI_PRESENT_TEST`.
+3. شغّل تطبيقاً/لعبة تعرض عبر DXGI (D3D10/11/12) أو D3D9. يعرض الجدول (أعلى 12 عملية) الأعمدة `Process`، `PID`، `Presented FPS`، `Avg frame time`، `1% low FPS`، و`Presents (window / total)`، وعند اختيار صف يظهر تفاصيل آخر `Present` وعمره (`Last present`) خلال نافذة متحركة 2000 ms؛ لا تظهر قيمة FPS حتى تتوفر عيّنتان على الأقل في النافذة، وتظهر القيم المفقودة كـ`measuring`.
+4. `Stop FPS monitor` يوقف الجلسة. المراقب يتوقف أيضاً تلقائياً عند مغادرة قسم `Game Optimizer` أو قطع الاتصال أو إغلاق النافذة أو إيقاف الخدمة؛ لا يبدأ تلقائياً أبداً، ولا يستعلم Desktop إلا نحو مرة كل ثانية أثناء فتح القسم والاتصال والتشغيل وعدم وجود طلب آخر قيد التنفيذ.
+- **بصدق:** هذا **Present-call cadence** حقيقي لكل عملية، وليس زمن إطار GPU ولا معدل عرض الشاشة (scanout). لا يظهر إلا التطبيقات التي تعرض عبر DXGI أو D3D9؛ Vulkan وOpenGL وبعض مسارات الالتقاط/الـoverlay/المحتوى المحمي قد تكون غائبة أو منقوصة. لا يوجد injection/hook/frame generation ولا تجاوز anti-cheat.
+- **الصلاحيات:** جلسات ETW الحقيقية تتطلب حساب خدمة `LocalSystem` (خدمة SCM) أو Administrator مرتفعاً. عند تشغيل `--console` بدون رفع ستحصل على خطأ صادق `fps_monitor_unavailable` (`access denied (error 5)`) ويظهر في `Last FPS monitor error`؛ لا تُختلق أرقام. المسار الموجب المرتفع/`LocalSystem` مع لعبة حقيقية **غير مُتحقَّق منه محلياً بعد** (`docs/TEST_RESULTS.md` القسم 10.24).
+
+**ج) `Gaming Mode latency preset` — يظهر بعد الاتصال بالخدمة:**
 - الزر `Turn Gaming Mode on` / `Turn Gaming Mode off` يحفظ الخيار في `config.json` ويظهر في التشخيصات.
-- **حقيقته:** يغيّر فقط سلوك حلقة الـ driver bridge (يستخدم `yield` بدل النوم 5ms عند الخمول عندما يكون الهاتف متصلاً والـ bridge نشطاً). **لا يسرّع iSCSI ولا Remote Disk** ولا يوجد درايفر مثبت هنا، لذا الـ bridge سيكون `Not configured`/غير نشط. يمكنك تجربة الزر للتحقق من الحفظ في `config.json` فقط.
-- تجنّب ادعاءات FPS/anti-cheat؛ لا يوجد bypass ولا وعود أداء. بطاقتا `Driver bridge status` و`Install and play games — honest checklist` إرشاديتان فقط.
+- **حقيقته:** يغيّر فقط سلوك حلقة الـ driver bridge: عندما يكون Gaming Mode مفعّلاً والهاتف متصلاً، يطلب الـ bridge نوماً تعاونياً 1 ms بدل النوم العادي 5 ms بين استطلاعات الخمول (لا `busy-spin` ولا نواة CPU مشغولة). **لا يسرّع iSCSI ولا Remote Disk** ولا يوجد درايفر مثبت هنا، لذا الـ bridge سيكون `Not configured`/غير نشط. دقة الاستيقاظ الفعلية تعتمد على Windows timer resolution، والاستفادة من زمن الاستجابة غير مُقاسة.
+- Gaming Mode لا يبدأ مراقب FPS ولا يبقي جلسة ETW تعمل. تجنّب ادعاءات FPS/anti-cheat؛ لا يوجد bypass ولا وعود أداء. بطاقتا `Driver bridge status` و`Install and play games — honest checklist` إرشاديتان فقط.
 
 ### 6.5 `Phone Resources` — ملفات وذاكرة على قرص الهاتف (مهام PC-side صريحة)
 
@@ -844,7 +853,8 @@ Get-Volume | Format-Table -Auto DriveLetter, FileSystemLabel, FileSystem, Health
 - [ ] الهاتف: `Paired computers: 1 · Active sessions: 1`.
 - [ ] Remote Disk: Write / Read (النمط في hex) / Flush / Unmap ينجحون والعدّادات تتحرك.
 - [ ] Encrypted Vault (اختياري): Create / Unlock / Write / Read / Flush / Lock.
-- [ ] Gaming Mode (داخل Game Optimizer): الزر يحفظ القيمة في `config.json` (لا يسرّع iSCSI).
+- [ ] Gaming Mode (داخل Game Optimizer): الزر يحفظ القيمة في `config.json`؛ يستخدم نوم 1 ms تعاوني بدل 5 ms للـ bridge المتصل فقط (لا يحرق نواة CPU ولا يسرّع iSCSI).
+- [ ] Game Optimizer — FPS Monitor (مع خدمة `LocalSystem` أو elevated وتطبيق DXGI/D3D9 حقيقي): `Start FPS monitor` → يظهر `RUNNING` وقراءات `Presented FPS`/`Frame interval`/`1% low` حقيقية لكل PID؛ `Stop FPS monitor`/مغادرة القسم/قطع الاتصال يوقف الجلسة؛ في console غير المرتفع تظهر `fps_monitor_unavailable` بصدق.
 - [ ] Game Optimizer — Frame Lab (اختياري، دون اتصال): `Start`/`Stop`/`Reset` تعمل؛ القيم معروضة/مولّدة هي قياسات مخبر محلي فقط وليست FPS لعبة.
 - [ ] Phone Resources (اختياري، على مسار مُركّب): نسخ/ضغط/فك ضغط/ذاكرة مع تحقق SHA-256 وتأكيد الحذف؛ لا تُختبر على هاتف حقيقي في هذا الجهاز.
 - [ ] iSCSI: الزر → `LISTENING`، `127.0.0.1:3260`، `iqn.2026-01.local.hyperdrive:disk0`.
@@ -867,6 +877,7 @@ Get-Volume | Format-Table -Auto DriveLetter, FileSystemLabel, FileSystem, Health
 - **الدرايفر `HyperDriveVmd`:** مصدر مكتوب فقط، غير مبني بـ WDK حقيقي وغير مُتحقَّق منه؛ لا تستخدمه خارج VM اختباري.
 - **لا أرقام أداء تخزين:** لا throughput/IOPS/زمن استجابة مُقاس؛ التوقع أن الأداء متواضع عبر Wi-Fi/Tethering؛ أي قياس تجريه هو قياس استكشافي أولي. أرقام `Frame Generation Lab` (مثلاً 2x: معروض `60.0 FPS`/مولّد `30.0–30.2 FPS`؛ و3x على 60Hz: معروض `60.0 FPS`/مولّد `60.5 FPS` مع 232 slot متخطى) هي قياسات لوحة المخبر الداخلية على CPU هذا الكمبيوتر فقط، وليست FPS لعبة ولا أداء تخزين ولا تشغيل GPU/هاتف.
 - **Phone Resources ليست cache شفافة ولا حساباً على الهاتف:** العمليات الصريحة (نسخ، gzip عبر `flate2`، تصفح، حذف بعد تأكيد، ذاكرة `HyperDriveX-Cache` بحصة وإخلاء الأقدم) تجري على CPU/نظام ملفات هذا الكمبيوتر فوق مسار مُركّب مختار، بمسارات نسبية فقط ورفض traversal/symlinks؛ لم تُختبر على هاتف حقيقي/قرص هاتف عبر USB/Wi-Fi.
+- **مراقب FPS (ETW present cadence) قياس حقيقي لكنه محدود:** يعتمد على أحداث `Microsoft-Windows-DXGI`/`Microsoft-Windows-D3D9` ويمثل معدل استدعاءات `Present` لكل عملية خلال نافذة متحركة 2000 ms؛ ليس زمن إطار GPU ولا scanout، وقد لا يرى Vulkan/OpenGL/بعض المسارات المحمية، ولا يستخدم injection/hook/anti-cheat bypass. جلسات ETW تحتاج `LocalSystem` أو Administrator مرتفعاً؛ في غير ذلك يعيد `fps_monitor_unavailable`، والمسار الموجب المرتفع مع لعبة حقيقية غير مُتحقَّق محلياً بعد. لا يبدأ تلقائياً ولا يعمل بعد مغادرة القسم/قطع الاتصال/إغلاق التطبيق/إيقاف الخدمة.
 - **Frame Generation Lab ليس توليد إطارات لألعاب خارجية:** لا capture/hook/injection ولا anti-cheat/DRM bypass ولا motion vectors/AI/GPU/هاتف؛ مزج خطي يسبب ghosting، تحديث الشاشة قد يحدّ العرض، والـ slots المتخطاة لا تُحسب مولّدة.
 - **مراجع:** [docs/ISCSI_TARGET.md](docs/ISCSI_TARGET.md) (الأقسام 7–9 للأمان والقيود وVerified vs Unverified)، [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md)، [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md)، [docs/INSTALLATION_GUIDE.md](docs/INSTALLATION_GUIDE.md)، [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)، [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -881,7 +892,7 @@ cd D:\HyperDriveX
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-# المتوقع: 367 passed, 0 failed, 0 ignored
+# المتوقع: 415 passed, 0 failed, 0 ignored
 
 # مجموعات iSCSI المركزة
 cargo test -p hyperdrive-iscsi

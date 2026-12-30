@@ -15,10 +15,11 @@ use hdp::session::ServerConfig;
 use hyperdrive_android_transport::{TransportConfig, TransportServer};
 use hyperdrive_control_api::{
     read_json_line, write_json_line, ApiError, AuthRequest, AuthResponse, ConnectResult,
-    ControlClient, ControlClientError, ControlCommand, DisconnectResult, GamingModeResult,
-    LogEntry, PairResult, PairedServerSummary, RemoteFlushResult, RemoteReadResult,
-    RemoteUnmapResult, RemoteWriteResult, VaultFlushResult, VaultReadResult, VaultStatus,
-    VaultTrimResult, VaultWriteResult, MAX_AUTH_LINE_BYTES,
+    ControlClient, ControlClientError, ControlCommand, DisconnectResult, FpsMonitorStatus,
+    GamingModeResult, LogEntry, PairResult, PairedServerSummary, RemoteFlushResult,
+    RemoteReadResult, RemoteUnmapResult, RemoteWriteResult, VaultFlushResult, VaultReadResult,
+    VaultStatus, VaultTrimResult, VaultWriteResult, DEFAULT_FPS_MONITOR_SESSION_NAME,
+    DEFAULT_FPS_MONITOR_WINDOW_MS, MAX_AUTH_LINE_BYTES,
 };
 use hyperdrive_secure_transport::{
     accept_pairing_connection, DeviceIdentity, PairingAcceptance, PairingOffer, PairingServer,
@@ -791,6 +792,78 @@ fn gaming_mode_persists_and_driver_bridge_status_is_reported() {
             .unwrap()
             .gaming_mode
     );
+}
+
+#[test]
+fn fps_monitor_is_not_auto_started_and_reports_honest_status() {
+    let harness = ServiceHarness::start("fps-monitor");
+    let mut client = harness.client();
+
+    let initial: FpsMonitorStatus = client.call(ControlCommand::FpsMonitorStatus).unwrap();
+    assert!(!initial.running);
+    assert_eq!(initial.supported, cfg!(windows));
+    assert_eq!(initial.session_name, DEFAULT_FPS_MONITOR_SESSION_NAME);
+    assert_eq!(initial.window_ms, DEFAULT_FPS_MONITOR_WINDOW_MS);
+    assert_eq!(initial.events_seen, 0);
+    assert_eq!(initial.presents_seen, 0);
+    assert_eq!(initial.test_presents_ignored, 0);
+    assert_eq!(initial.malformed_events, 0);
+    assert_eq!(initial.tracked_processes, 0);
+    assert_eq!(initial.active_processes, 0);
+    assert_eq!(initial.started_unix_ms, None);
+    assert_eq!(initial.last_error, None);
+    assert!(initial.processes.is_empty());
+
+    // Stopping while stopped is idempotent and never starts a session.
+    let stopped: FpsMonitorStatus = client.call(ControlCommand::StopFpsMonitor).unwrap();
+    assert!(!stopped.running);
+    assert_eq!(stopped.started_unix_ms, None);
+    assert_eq!(stopped.last_error, None);
+
+    // Start either succeeds (elevated/service account with ETW access) or
+    // fails honestly with `fps_monitor_unavailable`; it never fabricates data.
+    match client.call_value(ControlCommand::StartFpsMonitor) {
+        Ok(value) => {
+            let started: FpsMonitorStatus =
+                serde_json::from_value(value).expect("decode FpsMonitorStatus");
+            if !cfg!(windows) {
+                panic!("non-Windows must not start the ETW monitor");
+            }
+            assert!(started.running);
+            assert!(started.supported);
+            assert_eq!(started.session_name, DEFAULT_FPS_MONITOR_SESSION_NAME);
+            assert_eq!(started.window_ms, DEFAULT_FPS_MONITOR_WINDOW_MS);
+            assert!(started.started_unix_ms.is_some());
+
+            // Repeated start while running is idempotent.
+            let again: FpsMonitorStatus = client.call(ControlCommand::StartFpsMonitor).unwrap();
+            assert!(again.running);
+            assert_eq!(again.started_unix_ms, started.started_unix_ms);
+
+            let live: FpsMonitorStatus = client.call(ControlCommand::FpsMonitorStatus).unwrap();
+            assert!(live.running);
+            assert_eq!(live.session_name, DEFAULT_FPS_MONITOR_SESSION_NAME);
+
+            let final_status: FpsMonitorStatus =
+                client.call(ControlCommand::StopFpsMonitor).unwrap();
+            assert!(!final_status.running);
+            let stopped_again: FpsMonitorStatus =
+                client.call(ControlCommand::StopFpsMonitor).unwrap();
+            assert!(!stopped_again.running);
+        }
+        Err(error) => {
+            let api = expect_api_error(Err(error));
+            assert_eq!(api.code, "fps_monitor_unavailable", "{api:?}");
+            assert!(api.message.contains("FPS monitor unavailable"), "{api:?}");
+            let after: FpsMonitorStatus = client.call(ControlCommand::FpsMonitorStatus).unwrap();
+            assert!(!after.running);
+            assert!(after.last_error.is_some());
+            assert!(after.processes.is_empty());
+            let stopped_after: FpsMonitorStatus =
+                client.call(ControlCommand::StopFpsMonitor).unwrap();
+            assert!(!stopped_after.running);
+        }
+    }
 }
 
 #[test]

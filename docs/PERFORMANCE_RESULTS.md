@@ -34,7 +34,7 @@ throughput/latency numbers exist.
 | Kotlin/JVM conformance | PASS | 28 vectors, independent JVM CRC32C; re-ran locally 2026-12-20 via checked-in Gradle wrapper 9.8.2 + OpenJDK 17.0.19 (28 vectors PASS; standalone harness, not the Android app and not a GitHub-hosted run) |
 | HDP runtime dependencies | 4 (`crc32c`, `sha2`, `hmac`, `zeroize`) | HDP core uses no async runtime; the standalone secure-transport core adds rustls/rcgen for TLS 1.3/pairing |
 | Codec throughput | not measured | No benchmark harness yet |
-| Windows virtual disk throughput | not measured | No WDK-built/installed driver or VM; driver 0.3.0 C source (64-slot FIFO queue) is unverified. Service bridge buffer reuse, 250 ms idle state poll, and Gaming Mode's `yield_now` idle loop are implemented but unmeasured |
+| Windows virtual disk throughput | not measured | No WDK-built/installed driver or VM; driver 0.3.0 C source (64-slot FIFO queue) is unverified. Service bridge buffer reuse, 250 ms idle state poll, and Gaming Mode's 1 ms cooperative idle sleep (formerly a `yield_now` busy loop; 2026-12-30 later pass) are implemented but unmeasured |
 | Transport throughput/latency | not measured | Loopback TCP + Rustls/TLS transport tests only; no benchmark or real-network/device run; adaptive selection remains sans-I/O |
 | Loopback iSCSI target throughput/latency | not measured | **No iSCSI benchmarks exist.** In-house loopback tests cover correctness only; a user field run on 2026-12-19 supplies `service.log` + diagnostics (active 1 GiB session, 41,326 SCSI commands, reads/writes/2 flushes, zero protocol errors over ADB forwarding) and reports Counter-Strike 1.6 launched at "106+ FPS", which is not a storage measurement. Raw Disk Management/NTFS output, TRIM (`unmaps=0`), reconnect, and copy/`diskspd` timing remain unverified. Each TCP connection executes SCSI commands sequentially, every `ServiceIscsiBackend` operation holds the shared HDP connection mutex, and the underlying connection performs one in-flight operation at a time; large transfers are split into remote requests at phone/HDP limits |
 | Block-store recovery time | not measured | Journal replay exists; no benchmark |
@@ -46,11 +46,14 @@ processing. Cargo's output was cached and the workload is trivial.
 
 The 0.3.0 driver adds a 64-slot FIFO queue and the service bridge reuses one
 request buffer and polls device state at most every 250 ms while idle, but the
-live connection still performs one in-flight operation at a time. **Gaming
-Mode** switches the connected idle bridge wait from a 5 ms sleep to
+live connection still performs one in-flight operation at a time. Earlier
+builds had **Gaming Mode** switch the connected idle bridge wait from 5 ms to
 `thread::yield_now()`, trading one busy CPU core while idle for lower wake-up
-latency; neither the latency benefit nor the CPU/battery cost has been measured.
-The **loopback iSCSI target** (`windows/iscsi`) adds a second, user-mode data
+latency; a 2026-12-30 later pass replaced that busy spin with a cooperative
+1 ms idle sleep request (normal 5 ms), so it no longer occupies a CPU core,
+while actual wake granularity depends on Windows timer resolution. Neither the
+latency benefit nor the CPU/battery cost has been measured; no performance
+claim is made. The **loopback iSCSI target** (`windows/iscsi`) adds a second, user-mode data
 path to the same HDP connection; its in-house tests are correctness-only, and
 the 2026-12-19 user field run reports a game running from the mounted disk but
 supplies no copy timing, `diskspd`, throughput, IOPS, latency, or CPU/memory
@@ -58,6 +61,19 @@ numbers. The reported "106+ FPS" is game-runtime behaviour, not a storage
 benchmark, and is not used here as a performance claim. No throughput, latency,
 or efficiency claim is made for any path until the benchmark matrix below is
 executed.
+
+Later-pass note (2026-12-30): the Gaming Mode idle wait is now a cooperative
+1 ms `thread::sleep` request instead of `thread::yield_now()` (only when
+Gaming Mode is enabled and a phone is connected; 5 ms otherwise), eliminating
+the busy CPU core; its latency/CPU/battery effect is still unmeasured. The
+desktop no longer runs an unconditional 150 ms repaint loop (it schedules
+wakes for auto-refresh, FPS polling/retry, FrameLab repaint, and worker
+events), and the new service-side ETW FPS monitor (`HyperDriveXFpsMonitor`)
+runs only after explicit `Start FPS monitor` with bounded state/buffers. ETW
+CPU/memory cost and real-game Present-cadence accuracy have not been measured
+or benchmarked, and the elevated/LocalSystem positive ETW path remains
+unverified on this host. No storage, transport, iSCSI, or game FPS benchmark
+was added.
 
 ## 2. Measurement principles
 

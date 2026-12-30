@@ -346,6 +346,7 @@ fn run_until_stopped(
     running.runtime.disconnect();
     running.server.shutdown();
     running.runtime.shutdown_iscsi();
+    running.runtime.shutdown_fps_monitor();
     #[cfg(windows)]
     if let Some(handle) = running.bridge_thread {
         let _ = handle.join();
